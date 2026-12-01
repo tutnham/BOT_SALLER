@@ -432,6 +432,31 @@ async def _send_supplier_pick(
     )
 
 
+def peer_wait_reason(remote: dict[str, Any]) -> str | None:
+    """Текст отказа, если парсер ещё не подтвердил, что это бот."""
+    state = str(remote.get("peer_resolve_state") or "")
+    kind = remote.get("peer_kind")
+    if state == "resolved" and kind not in {"bot", "user"}:
+        return render_template("admin_bot_not_ready", reason=str(kind or "не бот"))
+    if state == "failed":
+        code = remote.get("peer_resolve_error") or remote.get("last_error_code") or "не проверен"
+        return render_template("admin_bot_not_ready", reason=str(code))
+    if state != "resolved":
+        return render_template("admin_bot_peer_pending")
+    return None
+
+
+async def _wait_resolved_peer(source_key: str) -> dict[str, Any]:
+    """Проверка идёт в tg-runtime, не в этом запросе. Ждём несколько циклов."""
+    remote = await parser_client.get_bot_source(source_key)
+    for _ in range(5):
+        if str(remote.get("peer_resolve_state") or "") in {"resolved", "failed"}:
+            return remote
+        await asyncio.sleep(2)
+        remote = await parser_client.get_bot_source(source_key)
+    return remote
+
+
 async def _enable(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
@@ -479,16 +504,13 @@ async def _enable(
             if "parser_http_409" not in str(exc):
                 raise
         await parser_client.resolve_bot_peer(key)
-        remote = await parser_client.get_bot_source(key)
+        remote = await _wait_resolved_peer(key)
     except parser_client.ParserClientError as exc:
         await telegram.send_message(chat_id, render_template("admin_bot_sources_error", detail=str(exc)))
         return
-    kind = remote.get("peer_kind")
-    if remote.get("peer_resolve_state") == "resolved" and kind not in {"bot", "user"}:
-        await telegram.send_message(chat_id, render_template("admin_bot_not_ready", reason=str(kind or "не бот")))
-        return
-    if remote.get("peer_resolve_state") != "resolved":
-        await telegram.send_message(chat_id, render_template("admin_bot_not_ready", reason="peer ещё не проверен"))
+    blocked = peer_wait_reason(remote)
+    if blocked is not None:
+        await telegram.send_message(chat_id, blocked)
         return
     await parser_client.patch_bot_source(
         key,

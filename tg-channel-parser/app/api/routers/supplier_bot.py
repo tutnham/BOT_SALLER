@@ -301,6 +301,7 @@ def _source_payload(source: SupplierBotSource) -> dict[str, Any]:
         "bot_title": source.bot_title,
         "peer_kind": source.peer_kind,
         "peer_resolve_state": source.peer_resolve_state,
+        "peer_resolve_error": source.peer_resolve_error,
         "feed_mode": source.feed_mode,
         "enabled": source.enabled,
         "archived_at": source.archived_at.isoformat() if source.archived_at else None,

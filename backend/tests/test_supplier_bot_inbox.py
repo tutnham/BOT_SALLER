@@ -521,10 +521,19 @@ def test_auto_publish_flag_blocks_bot_prices() -> None:
 
 
 def test_enable_needs_supplier_and_feed_passport() -> None:
+    from app.handlers.admin_bot_sources import peer_wait_reason
+
     assert enable_block_reason({}) == "нет поставщика"
     assert enable_block_reason({"supplier_id": 1}) == "не выбран паспорт ленты"
     assert enable_block_reason({"supplier_id": 1, "feed": True}) is None
     assert len(_PARSER_TAB_LABELS) == 3
+    assert peer_wait_reason({"peer_resolve_state": "resolved", "peer_kind": "bot"}) is None
+    pending = peer_wait_reason({"peer_resolve_state": "pending"})
+    assert pending is not None
+    assert "SUPPLIER_BOT_FEED_ENABLED" in pending
+    failed = peer_wait_reason({"peer_resolve_state": "failed", "peer_resolve_error": "peer_not_bot"})
+    assert failed is not None
+    assert "peer_not_bot" in failed
 
 
 @pytest.mark.asyncio
