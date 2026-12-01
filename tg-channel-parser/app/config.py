@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     max_media_bytes: int = 50 * 1024 * 1024
     backfill_on_activate_limit: int = 3
     ai_process_enabled: bool = False
+    supplier_bot_pilot_enabled: bool = False
+    supplier_bot_poll_interval_seconds: float = Field(default=5.0, gt=0)
+    supplier_bot_run_timeout_seconds: int = Field(default=300, gt=0)
+    supplier_bot_lease_seconds: int = Field(default=60, gt=0)
+    supplier_bot_max_actions: int = Field(default=12, gt=0)
 
     # API
     api_auth_token: str = Field(min_length=1)
@@ -62,7 +67,11 @@ class Settings(BaseSettings):
             raise RuntimeError("TELEGRAM_API_ID and TELEGRAM_API_HASH required")
         if not self.telegram_session_string:
             raise RuntimeError("TELEGRAM_SESSION_STRING required (run auth_cli first)")
-        return self.telegram_api_id, self.telegram_api_hash, self.telegram_session_string
+        return (
+            self.telegram_api_id,
+            self.telegram_api_hash,
+            self.telegram_session_string,
+        )
 
     def require_media_storage(self) -> None:
         """Fail fast when an unsupported storage backend is configured."""

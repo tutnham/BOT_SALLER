@@ -5,11 +5,13 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 from typing import Any
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     REAL,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -23,6 +25,7 @@ from sqlalchemy import (
     text as sa_text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -101,7 +104,9 @@ class ParserChannel(Base):
     __tablename__ = "parser_channels"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    channel_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    channel_id: Mapped[int | None] = mapped_column(
+        BigInteger, unique=True, nullable=True
+    )
     username: Mapped[str | None] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(Text)
     purpose: Mapped[ParserChannelPurpose] = mapped_column(
@@ -128,7 +133,11 @@ class ParserChannel(Base):
 
 class ParserPost(Base):
     __tablename__ = "parser_posts"
-    __table_args__ = (UniqueConstraint("channel_id", "message_id", name="uq_parser_posts_channel_message"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_id", "message_id", name="uq_parser_posts_channel_message"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     channel_id: Mapped[int] = mapped_column(
@@ -156,7 +165,9 @@ class ParserPost(Base):
     # Дата последнего редактирования поста в канале (B1): backend перечитывает прайс
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_text: Mapped[str | None] = mapped_column(Text)
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=sa_text("0")
+    )
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -190,7 +201,9 @@ class ParserMediaFile(Base):
     post_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("parser_posts.id", ondelete="CASCADE"), nullable=False
     )
-    media_type: Mapped[ParserMediaType] = mapped_column(parser_media_type_enum, nullable=False)
+    media_type: Mapped[ParserMediaType] = mapped_column(
+        parser_media_type_enum, nullable=False
+    )
     file_unique_id: Mapped[str] = mapped_column(Text, nullable=False)
     file_id: Mapped[str | None] = mapped_column(Text)
     storage_backend: Mapped[ParserStorageBackend] = mapped_column(
@@ -216,7 +229,9 @@ class ParserTask(Base):
     __tablename__ = "parser_tasks"
     __table_args__ = (
         Index("idx_parser_tasks_pickup", "status", "scheduled_at"),
-        Index("idx_parser_tasks_resolve_channel", "status", "task_type", "scheduled_at"),
+        Index(
+            "idx_parser_tasks_resolve_channel", "status", "task_type", "scheduled_at"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -226,12 +241,18 @@ class ParserTask(Base):
     channel_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("parser_channels.id", ondelete="CASCADE"), nullable=True
     )
-    task_type: Mapped[ParserTaskType] = mapped_column(parser_task_type_enum, nullable=False)
+    task_type: Mapped[ParserTaskType] = mapped_column(
+        parser_task_type_enum, nullable=False
+    )
     status: Mapped[ParserStatus] = mapped_column(
         parser_status_enum, nullable=False, server_default=sa_text("'new'")
     )
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
-    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("3"))
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=sa_text("0")
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=sa_text("3")
+    )
     error_text: Mapped[str | None] = mapped_column(Text)
     history_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     scheduled_at: Mapped[datetime] = mapped_column(
@@ -288,9 +309,272 @@ class ParserRuntimeHeartbeat(Base):
     __tablename__ = "parser_runtime_heartbeats"
 
     instance_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
     session_state: Mapped[str] = mapped_column(Text, nullable=False)
     last_channel_reload_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class SupplierBotRunState(str, enum.Enum):
+    pending = "pending"
+    running = "running"
+    waiting_response = "waiting_response"
+    completed = "completed"
+    failed = "failed"
+    timed_out = "timed_out"
+    requires_operator = "requires_operator"
+    cancelled = "cancelled"
+
+
+class SupplierBotActionType(str, enum.Enum):
+    send_text = "send_text"
+    click_callback = "click_callback"
+
+
+class SupplierBotActionState(str, enum.Enum):
+    intent = "intent"
+    sent = "sent"
+    unknown = "unknown"
+    failed = "failed"
+
+
+class SupplierBotDeliveryState(str, enum.Enum):
+    pending = "pending"
+    delivered = "delivered"
+    acknowledged = "acknowledged"
+
+
+supplier_bot_run_state_enum = _pg_enum(SupplierBotRunState, "supplier_bot_run_state")
+supplier_bot_action_type_enum = _pg_enum(
+    SupplierBotActionType, "supplier_bot_action_type"
+)
+supplier_bot_action_state_enum = _pg_enum(
+    SupplierBotActionState, "supplier_bot_action_state"
+)
+supplier_bot_delivery_state_enum = _pg_enum(
+    SupplierBotDeliveryState, "supplier_bot_delivery_state"
+)
+
+
+class SupplierBotSource(Base):
+    __tablename__ = "supplier_bot_sources"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    backend_supplier_id: Mapped[int] = mapped_column(
+        BigInteger, unique=True, nullable=False
+    )
+    bot_username: Mapped[str | None] = mapped_column(Text)
+    bot_peer_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    scenario_version: Mapped[str] = mapped_column(Text, nullable=False)
+    scenario_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    scenario_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    consent_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_by: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sa_text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class SupplierBotRun(Base):
+    __tablename__ = "supplier_bot_runs"
+    __table_args__ = (
+        Index(
+            "uq_supplier_bot_runs_one_active",
+            "source_id",
+            unique=True,
+            postgresql_where=sa_text(
+                "state IN ('pending', 'running', 'waiting_response')"
+            ),
+        ),
+        Index(
+            "idx_supplier_bot_runs_pickup",
+            "state",
+            "next_attempt_at",
+            "lease_until",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    source_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("supplier_bot_sources.id"), nullable=False
+    )
+    scenario_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[SupplierBotRunState] = mapped_column(
+        supplier_bot_run_state_enum,
+        nullable=False,
+        server_default=sa_text("'pending'"),
+    )
+    dry_run: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sa_text("false")
+    )
+    fence: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=sa_text("0")
+    )
+    step_key: Mapped[str | None] = mapped_column(Text)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    baseline_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    operator_reason: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class SupplierBotEvent(Base):
+    __tablename__ = "supplier_bot_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id",
+            "message_id",
+            "revision_key",
+            name="uq_supplier_bot_event_revision",
+        ),
+        Index("idx_supplier_bot_events_run", "run_id", "message_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("supplier_bot_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    revision_key: Mapped[str] = mapped_column(Text, nullable=False)
+    sender_id: Mapped[int | None] = mapped_column(BigInteger)
+    outgoing: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    reply_to_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    grouped_id: Mapped[int | None] = mapped_column(BigInteger)
+    raw_text: Mapped[str | None] = mapped_column(Text)
+    callback_data: Mapped[list[str] | None] = mapped_column(JSONB)
+    raw_metadata: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=sa_text("'{}'::jsonb")
+    )
+    message_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class SupplierBotAction(Base):
+    __tablename__ = "supplier_bot_actions"
+    __table_args__ = (
+        UniqueConstraint("run_id", "step_key", name="uq_supplier_bot_action_step"),
+        Index(
+            "uq_supplier_bot_actions_one_intent",
+            "run_id",
+            unique=True,
+            postgresql_where=sa_text("state = 'intent'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("supplier_bot_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    step_key: Mapped[str] = mapped_column(Text, nullable=False)
+    action_type: Mapped[SupplierBotActionType] = mapped_column(
+        supplier_bot_action_type_enum, nullable=False
+    )
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    state: Mapped[SupplierBotActionState] = mapped_column(
+        supplier_bot_action_state_enum,
+        nullable=False,
+        server_default=sa_text("'intent'"),
+    )
+    random_id: Mapped[int | None] = mapped_column(BigInteger)
+    sent_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=sa_text("0")
+    )
+    error_code: Mapped[str | None] = mapped_column(Text)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class SupplierBotOutbox(Base):
+    __tablename__ = "supplier_bot_outbox"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_id", "source_revision", name="uq_supplier_bot_snapshot_revision"
+        ),
+        CheckConstraint(
+            "delivery_state <> 'acknowledged' OR acknowledged_at IS NOT NULL",
+            name="ck_supplier_bot_ack_timestamp",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("supplier_bot_sources.id"), nullable=False
+    )
+    run_id: Mapped[UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("supplier_bot_runs.id"), nullable=False
+    )
+    source_revision: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    file_refs: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=sa_text("'[]'::jsonb")
+    )
+    delivery_state: Mapped[SupplierBotDeliveryState] = mapped_column(
+        supplier_bot_delivery_state_enum,
+        nullable=False,
+        server_default=sa_text("'pending'"),
+    )
+    delivery_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=sa_text("0")
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

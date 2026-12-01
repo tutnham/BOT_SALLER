@@ -1,0 +1,1 @@
+"""Supplier-bot pilot connector."""

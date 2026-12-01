@@ -12,7 +12,7 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routers import channels, posts
+from app.api.routers import channels, posts, supplier_bot
 from app.config import get_settings
 from app.db.session import dispose_engine, get_db, get_engine
 from app.logging_setup import setup_logging
@@ -31,6 +31,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="tg-channel-parser", version="1.0.0", lifespan=lifespan)
 app.include_router(channels.router)
 app.include_router(posts.router)
+app.include_router(supplier_bot.router)
 
 
 @app.get("/live")

@@ -1,9 +1,10 @@
 # Техническая документация: сервис парсинга Telegram-канала (MTProto, userbot)
 
-Версия: 1.0
-Статус относительно основного проекта («бот закупок»): **отдельный сервис**. Своя БД `tg_parser`, свой Alembic (head `0008_task_history_limit`; цепочка … → `0007_backfill_task_type` → `0008_task_history_limit`). Backend ходит только по HTTP (`PARSER_API_URL`, Bearer `PARSER_API_TOKEN`).
+Версия: 1.1
+Обновлено: 2026-12-01.
+Статус относительно основного проекта («бот закупок»): **отдельный сервис**. Своя БД `tg_parser`, свой Alembic (head `0009_supplier_bot_pilot`; цепочка … → `0007_backfill_task_type` → `0008_task_history_limit` → `0009_supplier_bot_pilot`). Backend ходит только по HTTP (`PARSER_API_URL`, Bearer `PARSER_API_TOKEN`).
 
-**Фактический runtime (2026-10-30):** один процесс `tg-runtime` (`app.mtproto.runtime`: listener, poll задач, heartbeat) и `tg-parser-api`. Отдельных постоянных сервисов `tg-listener` и `tg-worker` в `docker-compose.tg-parser.yml` нет. Разбор прайсов делает backend (`morning-price`). Задачи `ai_process` не ставятся: каталога `app/ai/` нет, флаг `AI_PROCESS_ENABLED` только пишет предупреждение в лог. Схемы ниже, где нарисованы `tg-listener`, `tg-worker` и Ollama, описывают ранний набросок, не текущий compose.
+**Фактический runtime-контракт кода (актуализировано 2026-12-01):** один процесс `tg-runtime` (`app.mtproto.runtime`: listener, poll задач, heartbeat) и `tg-parser-api`. Отдельных постоянных сервисов `tg-listener` и `tg-worker` в `docker-compose.tg-parser.yml` нет. Разбор прайсов делает backend (`morning-price`). Задачи `ai_process` не ставятся: каталога `app/ai/` нет, флаг `AI_PROCESS_ENABLED` только пишет предупреждение в лог. Схемы ниже, где нарисованы `tg-listener`, `tg-worker` и Ollama, описывают ранний набросок, не текущий compose.
 
 ---
 
@@ -16,7 +17,9 @@
 
 ИИ не участвует в получении доступа к каналу и не заменяет MTProto-клиент — он получает только уже извлечённые сервисом данные, и только для каналов с `purpose='monitoring'`.
 
-Вне скоупа: боты (Bot API), заходы в каналы, где аккаунт не состоит, автоматическое взаимодействие с каналом (лайки, комментарии, репосты) — сервис только читает. OCR/распознавание текста на изображениях не реализовано — если канал с `purpose='supplier_price_source'` публикует цены только в виде фото/файла, такой пост сохраняется в `parser_posts`, но его `raw_text` будет пустым — дальше он не распознаётся.
+Отдельный эксперимент — **supplier-bot pilot** (раздел 3.1): получение прайса из стороннего бота поставщика по утверждённому allowlist-сценарию обычного пользователя. Это не Bot API интеграция с чужим ботом. Каркас состояния и API реализован, но live-исполнение намеренно отсутствует. Кандидат первого пилота — `@vsegopomnogu_bot`; `backend_supplier_id`, стабильный peer ID, паспорт источника, consent и сценарий ещё не подтверждены, `SUPPLIER_BOT_PILOT_ENABLED=false`. Источник в БД не создаётся до этих данных.
+
+Вне скоупа: заходы в каналы, где аккаунт не состоит, автоматическое взаимодействие с каналом (лайки, комментарии, репосты), обход CAPTCHA/2FA/ручного одобрения, заказы, резервирования, оплаты и изменения настроек. OCR/распознавание текста на изображениях не реализовано — если канал с `purpose='supplier_price_source'` публикует цены только в виде фото/файла, такой пост сохраняется в `parser_posts`, но его `raw_text` будет пустым — дальше он не распознаётся.
 
 ---
 
@@ -75,7 +78,29 @@ Telethon — равноценная альтернатива (`StringSession`, `
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-Redis/очередь задач (Celery, arq) — не входит в MVP; таблица `parser_tasks` с опросом (polling) закрывает требование «задачи обработки» без дополнительной инфраструктуры. Переход на Redis-очередь возможен позже без изменения схемы БД (раздел 13, пункт «расширение»).
+Redis/очередь задач (Celery, arq) — не входит в MVP; таблица `parser_tasks` с опросом (polling) закрывает требование «задачи обработки» без дополнительной инфраструктуры. Переход на Redis-очередь возможен позже без изменения схемы БД.
+
+### 3.1 Supplier-bot pilot: текущая граница
+
+Пилот использует **ту же** пользовательскую MTProto-сессию и только `tg-runtime`; API/migrate не получают `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_STRING`. Второй MTProto-процесс с той же сессией запрещён из-за риска `AUTH_KEY_DUPLICATED`.
+
+В рабочем дереве на 2026-12-01 реализованы только Phase 0–1. Кандидат `@vsegopomnogu_bot` выбран для будущего пилота, но username не заменяет паспорт: неизвестны `backend_supplier_id`, стабильный peer ID, разрешение поставщика, интерфейс, ожидаемый формат и правило свежести. `/start`, команды, callback, скачивания и создание enabled source запрещены до утверждения паспорта. Read-only reconnaissance допустим только после разрешения и в одном `tg-runtime`.
+
+Реализовано:
+
+- `supplier_bot_sources`: поставщик, bot peer, immutable scenario version/hash/JSON, `consent_ref` и approval;
+- `supplier_bot_runs`: durable states, deadline, lease, fence, step, operator reason; частичный unique index не допускает более одного активного run на source;
+- `supplier_bot_events` и `supplier_bot_actions`: intent/sent/unknown/failed, `random_id`, идемпотентность по run/message/revision и run/step;
+- `supplier_bot_outbox`: snapshot revision, file refs, pending/delivered/acknowledged. `GET /snapshots` только читает и не меняет состояние. Ack completed run ставит `acknowledged` один раз и сохраняет первый `acknowledged_at`. Ack незавершённого run не проходит. `updated_at` у source обновляет ORM `onupdate`; прямой SQL его не двигает;
+- один активный run на source (partial unique) и не больше одного `intent` на run. Claim берёт run через `FOR UPDATE SKIP LOCKED` и только если у source есть `bot_peer_id`. Lease и fence проверяются в SQL (`fence` и `lease_until > now()`). Отдельного advisory lock диалога нет: транзакционный lock заканчивался на commit claim и отправку не держал. Истёкший lease при живом `intent` переводит action в `unknown`, run в `requires_operator` и увеличивает fence. Повтор того же шага — ошибка, не новая отправка. `POST /runs/{id}/cancel` снимает активный run. `claim` при выключенном флаге ничего не берёт;
+- strict Pydantic scenario: только `send_text`/`click_callback`, уникальные шаги. Текст после NFKC: без управляющих и форматных символов, один скрипт, charset без `.` и `@`. Denylist режется по границе буквы, не по подстроке. `callback_data` — печатный ASCII, не больше 64 байт. Hash сценария закрепляется в run;
+- внутренний token-protected API и kill switch; исходники по умолчанию выключены.
+
+**Не реализовано:** утверждение паспорта `@vsegopomnogu_bot`, provisioning источников, worker loop в `runtime.py`, отправка команд/кнопок, сбор и корреляция сообщений/edits/документов, completeness/freshness gate, формирование snapshot, скачивание файлов (`GET /files/{file_id}` пока возвращает 404), backend inbox/ingestion и operator UI. Действия с живым Telegram не выполняются.
+
+Чтение snapshot не означает доставку. `acknowledged_at` ставится только ack-ом и только после commit на стороне будущего backend inbox. Сейчас inbox нет, поэтому выдача snapshot end-to-end не работает. Курсор `after` можно сдвигать только после своего commit: пропущенная из-за блокировки строка при `SKIP LOCKED` терялась бы, поэтому список больше не блокирует строки.
+
+Старое сообщение, полученное сегодня, не является сегодняшним прайсом. В будущем backend должен отдельно хранить Telegram `date`/`edit_date`, fetch time и supplier validity; автоматически в клиентскую цену допускается только `confirmed` snapshot. `unverified` остаётся staff-only/audit. Ручной supplier `/price` сохраняется как fallback.
 
 ---
 
@@ -556,6 +581,14 @@ else:
 | `POST` | `/channels/backfill` | `{"channel_id", "history_limit"?: 3}` → задача `backfill_channel` |
 | `GET` | `/posts/{id}` | один пост |
 | `GET` | `/health` | без auth: `{"status":"ok","db":"ok\|error"}` |
+| `POST` | `/internal/supplier-bot/runs` | pilot skeleton: `{"source_key","dry_run"}` → 201; флаг выключен — 403; нет источника — 404; источник выключен/не утверждён, чужой scenario, слишком длинный сценарий или уже есть активный run — 409. Чужой constraint не маскируется под 409 |
+| `GET` | `/internal/supplier-bot/runs/{run_id}` | состояние run, fence, step, deadline и причина ручного действия; без scenario JSON |
+| `POST` | `/internal/supplier-bot/runs/{run_id}/cancel` | активный run → `cancelled`, fence + 1, висящий intent → `unknown`; терминальный run — 409, неизвестный — 404 |
+| `GET` | `/internal/supplier-bot/snapshots?source_key=&after=&limit=` | только completed runs, курсор по ID, без смены `delivery_state`; источника snapshots пока нет |
+| `POST` | `/internal/supplier-bot/snapshots/ack?source_key=` | ack completed run по `source_revision`; повтор не меняет первый `acknowledged_at`; нет snapshot или run не completed — 404 |
+| `GET` | `/internal/supplier-bot/files/{file_id}` | заглушка: всегда 404 `file_not_available`; скачивание не реализовано |
+
+Supplier-bot API не отправляет команды и не создаёт MTProto Client. `POST /runs` только ставит durable run в очередь; исполняющего цикла пока нет.
 
 ---
 
@@ -563,7 +596,9 @@ else:
 
 Файл: `docker-compose.tg-parser.yml`. Coolify: base directory `tg-channel-parser/`, **без domains**, env через UI.
 
-Сервисы: `tg-parser-postgres`, `tg-parser-migrate` (one-shot Alembic), `tg-runtime` (listener + worker), `tg-parser-api`.
+Сервисы: `tg-parser-postgres`, `tg-parser-migrate` (one-shot Alembic), `tg-runtime` (listener + worker + heartbeat), `tg-parser-api`.
+
+Пользовательская сессия и `api_id`/`api_hash` пробрасываются **только** в `tg-runtime`. Общий `x-app-environment` содержит только DB/API/media/task settings; `tg-parser-api` и `tg-parser-migrate` не имеют ключей авторизации MTProto. Новые supplier-bot настройки имеют безопасные defaults: `SUPPLIER_BOT_PILOT_ENABLED=false`, `SUPPLIER_BOT_POLL_INTERVAL_SECONDS=5`, `SUPPLIER_BOT_RUN_TIMEOUT_SECONDS=300`, `SUPPLIER_BOT_LEASE_SECONDS=60`, `SUPPLIER_BOT_MAX_ACTIONS=12`; compose пока не пробрасывает их отдельно.
 
 Host ports **не** публикуются. Ollama в текущем MVP **не** включён.
 
@@ -626,6 +661,13 @@ AI_RETRY_BACKOFF_BASE_SECONDS=5
 # Backend API
 API_AUTH_TOKEN=
 
+# Supplier-bot pilot (по умолчанию выключен; live executor ещё не реализован)
+SUPPLIER_BOT_PILOT_ENABLED=false
+SUPPLIER_BOT_POLL_INTERVAL_SECONDS=5
+SUPPLIER_BOT_RUN_TIMEOUT_SECONDS=300
+SUPPLIER_BOT_LEASE_SECONDS=60
+SUPPLIER_BOT_MAX_ACTIONS=12
+
 # Прочее
 TZ=Europe/Moscow
 LOG_LEVEL=INFO
@@ -682,21 +724,22 @@ cp .env.example .env
 # compose требует непустой TELEGRAM_SESSION_STRING ещё до auth_cli:
 # в .env поставить TELEGRAM_SESSION_STRING=placeholder, затем:
 docker compose -f docker-compose.tg-parser.yml run --rm -it --no-deps \
-  tg-listener python -m app.mtproto.auth_cli
+  tg-runtime python -m app.mtproto.auth_cli
 # скопировать выведенный session_string в .env и Coolify → TELEGRAM_SESSION_STRING
 
-# 3. Применение миграций
-docker compose run --rm tg-parser-api alembic upgrade head
+# 3. Применение миграций (head 0009_supplier_bot_pilot)
+docker compose run --rm tg-parser-migrate alembic upgrade head
 
 # 4. Первичная загрузка истории (опционально)
-docker compose run --rm tg-listener python -m app.mtproto.backfill \
+docker compose run --rm tg-runtime python -m app.mtproto.backfill \
   --channel "${TARGET_CHANNEL}" --from-date 2026-01-01
 
 # 5. Запуск постоянных сервисов
-docker compose up -d tg-listener tg-worker tg-parser-api ollama
+docker compose up -d tg-runtime tg-parser-api
 
-# 6. Проверка
-curl http://localhost:8081/health
+# 6. Проверка внутри сети/контейнера (host ports не публикуются)
+docker compose exec tg-parser-api python -c \
+  "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health').read().decode())"
 ```
 
 Пул моделей Ollama нужно подготовить отдельно: `docker compose exec ollama ollama pull llama3.1` (или выбранная модель из `OLLAMA_MODEL`).
