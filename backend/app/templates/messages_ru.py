@@ -272,6 +272,7 @@ TEMPLATES: dict[str, str] = {
     "invalid_command": "Неверный формат команды",
     "invalid_command_with_usage": "Неверный формат команды.\n{usage}",
     "access_denied": "Нет доступа",
+    "miniapp_access_denied": "Доступ к мини-приложению только для сотрудников сервиса.",
     "bargain_sent": (
         "Торг по заявке #{request_id}: запрошена цена {target_price} ₽ "
         "у поставщика {supplier_label}"
@@ -575,6 +576,9 @@ TEMPLATES: dict[str, str] = {
     "admin_bot_bound": "Бот {label} привязан к поставщику #{supplier_id} и включён.",
     "admin_bot_taken": "Этот бот уже привязан к другому поставщику.",
     "admin_bot_unbound": "Бот отвязан. Пассивный сбор этого источника выключен.",
+    "admin_bot_deleted": "Бот удалён. Сбор этой ленты остановлен.",
+    "admin_bot_supplier_changed": "Поставщик бота {label}: #{supplier_id}.",
+    "admin_bot_passport_saved": "Паспорт ленты записан: окно вокруг 11:00, старше 8 часов не берём.",
     "admin_bot_paused": "Ленты ботов поставщиков на паузе: {count}.",
     "admin_bot_feed_state": (
         "Источник {source_key}\n"

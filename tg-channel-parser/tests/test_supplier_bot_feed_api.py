@@ -40,6 +40,14 @@ async def test_create_source_requires_bearer_token(client: AsyncClient) -> None:
     assert response.status_code == 401
 
 
+def test_patch_accepts_supplier_change() -> None:
+    from app.api.routers.supplier_bot import FeedSourcePatch
+
+    body = FeedSourcePatch.model_validate({"backend_supplier_id": 9, "archive": True})
+    assert body.backend_supplier_id == 9
+    assert body.archive is True
+
+
 def test_blank_consent_is_stored_as_operator() -> None:
     from app.api.routers.supplier_bot import FeedSourceCreate
 

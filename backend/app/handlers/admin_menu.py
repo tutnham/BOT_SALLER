@@ -2418,7 +2418,7 @@ async def _send_parser_screen(
     if tab == _BOT_TAB_INDEX:
         from app.handlers.admin_bot_sources import bot_tab_rows
 
-        rows.extend(await bot_tab_rows())
+        rows.extend(await bot_tab_rows(session))
     else:
         rows.append([menu_button("▶ Запустить прайс", "parser_run", tab)])
     rows.append(_back_row("price_hub"))

@@ -169,9 +169,24 @@ async def patch_feed_source(
     scenario_version: str | None,
     archive: bool | None,
     settings: Settings,
+    backend_supplier_id: int | None = None,
 ) -> SupplierBotSource:
     source = await _lock_source(session, source_key)
     now = await _db_now(session)
+    if (
+        backend_supplier_id is not None
+        and backend_supplier_id != source.backend_supplier_id
+    ):
+        previous = source.backend_supplier_id
+        source.backend_supplier_id = backend_supplier_id
+        try:
+            async with session.begin_nested():
+                await session.flush()
+        except IntegrityError as exc:
+            source.backend_supplier_id = previous
+            if is_source_conflict(exc):
+                raise DuplicateSourceError() from exc
+            raise
     if archive is True:
         source.archived_at = now
         source.enabled = False

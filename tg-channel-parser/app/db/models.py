@@ -375,13 +375,17 @@ class SupplierBotSource(Base):
             "peer_resolve_state IN ('idle', 'pending', 'resolved', 'failed')",
             name="ck_supplier_bot_source_peer_resolve",
         ),
+        Index(
+            "uq_supplier_bot_sources_supplier_active",
+            "backend_supplier_id",
+            unique=True,
+            postgresql_where=sa_text("archived_at IS NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     source_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
-    backend_supplier_id: Mapped[int] = mapped_column(
-        BigInteger, unique=True, nullable=False
-    )
+    backend_supplier_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     bot_username: Mapped[str | None] = mapped_column(Text)
     bot_peer_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
     scenario_version: Mapped[str] = mapped_column(Text, nullable=False)

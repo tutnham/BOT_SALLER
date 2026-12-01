@@ -135,6 +135,7 @@ def is_source_conflict(exc: IntegrityError) -> bool:
         for name in (
             "supplier_bot_sources_source_key_key",
             "supplier_bot_sources_backend_supplier_id_key",
+            "uq_supplier_bot_sources_supplier_active",
             "supplier_bot_sources_bot_peer_id_key",
             "source_key",
             "backend_supplier_id",

@@ -526,6 +526,10 @@ def test_enable_needs_supplier_and_feed_passport() -> None:
     assert enable_block_reason({}) == "нет поставщика"
     assert enable_block_reason({"supplier_id": 1}) == "не выбран паспорт ленты"
     assert enable_block_reason({"supplier_id": 1, "feed": True}) is None
+    from app.handlers.admin_bot_sources import source_is_listed
+
+    assert source_is_listed({"source_key": "a", "archived_at": None}) is True
+    assert source_is_listed({"source_key": "a", "archived_at": "2026-01-01"}) is False
     assert len(_PARSER_TAB_LABELS) == 3
     assert peer_wait_reason({"peer_resolve_state": "resolved", "peer_kind": "bot"}) is None
     pending = peer_wait_reason({"peer_resolve_state": "pending"})
@@ -676,3 +680,80 @@ async def test_parser_run_tab_two_does_not_start_morning_price(
     )
     assert response.json()["status"] == "ok"
     assert calls == ["feeds"]
+
+
+@pytest.mark.asyncio
+async def test_supplier_bot_card_deletes_the_feed(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.handlers.admin_bot_sources import bot_tab_rows, handle_bot_action
+    from tests.conftest import MockTelegramClient
+
+    supplier = await add_supplier(db_session, name="Прайс", telegram_id=910111)
+    supplier.bot_source_key = "pricebot"
+    supplier.bot_enabled = True
+    await db_session.flush()
+
+    async def _list() -> list[dict]:
+        return [
+            {
+                "source_key": "pricebot",
+                "bot_username": "pricebot",
+                "enabled": True,
+                "archived_at": None,
+                "feed": {"max_age_hours": 8},
+                "backend_supplier_id": supplier.id,
+            }
+        ]
+
+    patched: dict = {}
+
+    async def _patch(key: str, body: dict) -> dict:
+        patched.clear()
+        patched.update(body)
+        return {
+            "source_key": key,
+            "bot_username": "pricebot",
+            "enabled": bool(body.get("enabled", True)),
+            "archived_at": "now" if body.get("archive") else None,
+            "feed": body.get("feed") or {"max_age_hours": 8},
+            "backend_supplier_id": body.get("backend_supplier_id", supplier.id),
+            "bot_peer_id": 5,
+        }
+
+    async def _get(key: str) -> dict:
+        return {
+            "source_key": key,
+            "bot_username": "pricebot",
+            "enabled": True,
+            "archived_at": None,
+            "feed": {"max_age_hours": 8},
+            "backend_supplier_id": supplier.id,
+        }
+
+    async def _ready() -> tuple[bool, dict]:
+        return True, {"status": "ok"}
+
+    monkeypatch.setattr("app.handlers.admin_bot_sources.parser_client.list_bot_sources", _list)
+    monkeypatch.setattr("app.handlers.admin_bot_sources.parser_client.patch_bot_source", _patch)
+    monkeypatch.setattr("app.handlers.admin_bot_sources.parser_client.get_bot_source", _get)
+    monkeypatch.setattr("app.handlers.admin_bot_sources.parser_client.fetch_parser_ready", _ready)
+
+    telegram = MockTelegramClient()
+    rows = await bot_tab_rows(db_session)
+    flat = [button for row in rows for button in row]
+    assert any(button["text"] == "@pricebot" for button in flat)
+    delete = next(button for button in flat if button["text"] == "Удалить")
+    ref_id = int(delete["callback_data"].split(":")[2])
+
+    opened = await handle_bot_action(db_session, telegram, 1, 42, "bot_open", ref_id, 0, 10)
+    assert opened is True
+    labels = [button["text"] for row in telegram.edited[-1][3]["inline_keyboard"] for button in row]
+    assert "Сменить поставщика" in labels
+
+    deleted = await handle_bot_action(db_session, telegram, 1, 42, "bot_del_yes", ref_id, 0, 10)
+    assert deleted is True
+    assert patched["archive"] is True
+    assert patched["enabled"] is False
+    assert supplier.bot_source_key is None
+    assert supplier.bot_enabled is False

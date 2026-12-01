@@ -276,6 +276,7 @@ class FeedSourceCreate(BaseModel):
 class FeedSourcePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool | None = None
+    backend_supplier_id: int | None = Field(default=None, gt=0)
     feed: dict[str, Any] | None = None
     scenario_version: str | None = Field(
         default=None, pattern=r"^[a-z][a-z0-9_.-]{0,63}$"
@@ -379,6 +380,7 @@ async def update_source(
             session,
             source_key=source_key,
             enabled=payload.enabled,
+            backend_supplier_id=payload.backend_supplier_id,
             feed_raw=payload.feed,
             scenario_version=payload.scenario_version,
             archive=payload.archive,

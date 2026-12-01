@@ -79,6 +79,11 @@ def enable_block_reason(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def source_is_listed(source: dict[str, Any]) -> bool:
+    """Архивный бот в меню не показываем: удаление прячет его из списка."""
+    return bool(source.get("source_key")) and not source.get("archived_at")
+
+
 async def parser_bots_block(session: AsyncSession) -> tuple[list[str], list[str]]:
     lines: list[str] = []
     meta: list[str] = []
@@ -102,6 +107,8 @@ async def parser_bots_block(session: AsyncSession) -> tuple[list[str], list[str]
     today = business_date_only()
     unbound = 0
     for source in sources:
+        if not source_is_listed(source):
+            continue
         key = str(source.get("source_key") or "")
         supplier = await session.scalar(select(Supplier).where(Supplier.bot_source_key == key))
         if supplier is None:
@@ -139,16 +146,39 @@ async def parser_bots_block(session: AsyncSession) -> tuple[list[str], list[str]
     return lines, meta
 
 
-async def bot_tab_rows() -> list[list[dict[str, Any]]]:
-    return [
-        [menu_button("▶ Собрать ленты", "parser_run", 2)],
+async def bot_tab_rows(session: AsyncSession) -> list[list[dict[str, Any]]]:
+    rows: list[list[dict[str, Any]]] = []
+    try:
+        sources = await parser_client.list_bot_sources()
+    except parser_client.ParserClientError:
+        sources = []
+    for source in sources:
+        if not source_is_listed(source):
+            continue
+        key = str(source["source_key"])
+        ref = await _source_ref(session, key)
+        username = str(source.get("bot_username") or key).lstrip("@")
+        rows.append(
+            [
+                menu_button(f"@{username}"[:40], "bot_open", ref.id),
+                menu_button("Удалить", "bot_del_ask", ref.id),
+            ]
+        )
+    rows.extend(
         [
-            menu_button("⏸ Пауза всех лент", "bot_pause"),
-            menu_button("▶ Возобновить ленты", "bot_resume"),
-        ],
-        [menu_button("🚫 Запретить клики", "bot_ban"), menu_button("Разрешить клики", "bot_allow")],
-        [menu_button("➕ Добавить бота", "bot_add")],
-    ]
+            [menu_button("▶ Собрать ленты", "parser_run", 2)],
+            [
+                menu_button("⏸ Пауза всех лент", "bot_pause"),
+                menu_button("▶ Возобновить ленты", "bot_resume"),
+            ],
+            [
+                menu_button("🚫 Запретить клики", "bot_ban"),
+                menu_button("Разрешить клики", "bot_allow"),
+            ],
+            [menu_button("➕ Добавить бота", "bot_add")],
+        ]
+    )
+    return rows
 
 
 def _schedule(coro: Any) -> None:
@@ -307,15 +337,31 @@ async def handle_bot_action(
         return True
     dialog = await admin_service.get_dialog(session, owner_id)
     payload = dict(dialog.payload or {}) if dialog is not None else {}
+    if action == "bot_open":
+        await _open_bot(session, telegram, chat_id, owner_id, arg, message_id)
+        return True
+    if action == "bot_del_ask":
+        await _ask_delete(session, telegram, chat_id, arg, message_id)
+        return True
+    if action == "bot_del_yes":
+        await _delete_bot(session, telegram, chat_id, owner_id, arg, message_id)
+        return True
     if action == "bot_bind":
-        await _send_supplier_pick(session, telegram, chat_id, page, message_id)
+        back_ref = int(payload.get("ref_id") or 0) if payload.get("editing") else None
+        await _send_supplier_pick(session, telegram, chat_id, page, message_id, back_ref=back_ref)
         return True
     if action == "bot_bind_pick":
         payload["supplier_id"] = page
         await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
-        await _show_wizard(session, telegram, chat_id, payload, message_id=message_id)
+        if payload.get("editing"):
+            await _rebind_supplier(session, telegram, chat_id, owner_id, payload, message_id)
+        else:
+            await _show_wizard(session, telegram, chat_id, payload, message_id=message_id)
         return True
     if action == "bot_feed":
+        if payload.get("editing"):
+            await _save_passport(session, telegram, chat_id, owner_id, payload, message_id)
+            return True
         payload["feed"] = True
         await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
         await _show_wizard(session, telegram, chat_id, payload, message_id=message_id)
@@ -401,12 +447,250 @@ async def _show_wizard(
     )
 
 
+def _clear_bot_binding(supplier: Supplier) -> None:
+    supplier.bot_enabled = False
+    supplier.bot_source_key = None
+    supplier.bot_peer_id = None
+    supplier.bot_business_connection_id = None
+
+
+async def _open_bot(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    owner_id: int,
+    ref_id: int,
+    message_id: int | None,
+) -> None:
+    ref = await session.get(SupplierBotSourceRef, ref_id)
+    if ref is None:
+        await _send_parser_screen(session, telegram, chat_id, tab=2, message_id=message_id)
+        return
+    try:
+        remote = await parser_client.get_bot_source(ref.source_key)
+    except parser_client.ParserClientError as exc:
+        await telegram.send_message(chat_id, render_template("admin_bot_sources_error", detail=str(exc)))
+        return
+    if not source_is_listed(remote):
+        await _send_parser_screen(
+            session,
+            telegram,
+            chat_id,
+            tab=2,
+            message_id=message_id,
+            notice=render_template("admin_bot_deleted"),
+        )
+        return
+    supplier = await session.scalar(select(Supplier).where(Supplier.bot_source_key == ref.source_key))
+    payload = {
+        "source_key": ref.source_key,
+        "username": remote.get("bot_username") or ref.source_key,
+        "supplier_id": supplier.id if supplier is not None else remote.get("backend_supplier_id"),
+        "feed": bool(remote.get("feed")),
+        "editing": True,
+        "ref_id": ref.id,
+        "enabled": bool(remote.get("enabled")),
+    }
+    await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
+    await _show_bot_card(session, telegram, chat_id, payload, message_id=message_id)
+
+
+async def _show_bot_card(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    payload: dict[str, Any],
+    *,
+    message_id: int | None = None,
+    notice: str | None = None,
+) -> None:
+    supplier_id = payload.get("supplier_id")
+    supplier = await session.get(Supplier, int(supplier_id)) if supplier_id else None
+    who = supplier.name if supplier is not None else "не выбран"
+    state = "включён" if payload.get("enabled") else "выключен"
+    text = (
+        f"Бот @{str(payload.get('username') or payload.get('source_key')).lstrip('@')}\n"
+        f"Поставщик: {who}\n"
+        f"Паспорт ленты: {'записан' if payload.get('feed') else 'нет'}\n"
+        f"Статус: {state}"
+    )
+    if notice:
+        text = f"{notice}\n\n{text}"
+    ref_id = int(payload.get("ref_id") or 0)
+    await _send_or_edit(
+        telegram,
+        chat_id=chat_id,
+        text=text,
+        message_id=message_id,
+        markup=inline_keyboard(
+            [
+                [menu_button("Сменить поставщика", "bot_bind")],
+                [menu_button("Паспорт ленты", "bot_feed")],
+                [menu_button("Включить", "bot_enable")],
+                [menu_button("Удалить", "bot_del_ask", ref_id)],
+                [menu_button("Назад", "parser", 2)],
+            ]
+        ),
+    )
+
+
+async def _ask_delete(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    ref_id: int,
+    message_id: int | None,
+) -> None:
+    ref = await session.get(SupplierBotSourceRef, ref_id)
+    label = ref.source_key if ref is not None else "бота"
+    await _send_or_edit(
+        telegram,
+        chat_id=chat_id,
+        text=f"Удалить @{label}? Лента перестанет читаться.",
+        message_id=message_id,
+        markup=inline_keyboard(
+            [
+                [menu_button("Да, удалить", "bot_del_yes", ref_id)],
+                [menu_button("Нет", "bot_open", ref_id)],
+            ]
+        ),
+    )
+
+
+async def _delete_bot(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    owner_id: int,
+    ref_id: int,
+    message_id: int | None,
+) -> None:
+    ref = await session.get(SupplierBotSourceRef, ref_id)
+    if ref is None:
+        await _send_parser_screen(session, telegram, chat_id, tab=2, message_id=message_id)
+        return
+    key = ref.source_key
+    try:
+        await parser_client.patch_bot_source(key, {"archive": True, "enabled": False})
+    except parser_client.ParserClientError as exc:
+        await telegram.send_message(chat_id, render_template("admin_bot_sources_error", detail=str(exc)))
+        return
+    supplier = await session.scalar(select(Supplier).where(Supplier.bot_source_key == key))
+    if supplier is not None:
+        _clear_bot_binding(supplier)
+    await record_admin_mutation(
+        session,
+        action="supplier_bot_delete",
+        entity_type="supplier_bot",
+        entity_id=key,
+        actor_telegram_id=owner_id,
+        new_state={"source_key": key, "archived": True},
+    )
+    await admin_service.clear_dialog(session, owner_id)
+    await session.flush()
+    await _send_parser_screen(
+        session,
+        telegram,
+        chat_id,
+        tab=2,
+        message_id=message_id,
+        notice=render_template("admin_bot_deleted"),
+    )
+
+
+async def _rebind_supplier(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    owner_id: int,
+    payload: dict[str, Any],
+    message_id: int | None,
+) -> None:
+    key = str(payload.get("source_key") or "")
+    supplier = await session.get(Supplier, int(payload["supplier_id"]))
+    if supplier is None or not key:
+        await telegram.send_message(chat_id, render_template("admin_bot_not_ready", reason="поставщик не найден"))
+        return
+    taken = await session.scalar(
+        select(Supplier).where(Supplier.bot_source_key == key, Supplier.id != supplier.id)
+    )
+    if taken is not None:
+        await telegram.send_message(chat_id, render_template("admin_bot_taken"))
+        return
+    try:
+        remote = await parser_client.patch_bot_source(key, {"backend_supplier_id": supplier.id})
+    except parser_client.ParserClientError as exc:
+        detail = "этот поставщик уже привязан к другому боту" if "409" in str(exc) else str(exc)
+        await telegram.send_message(chat_id, render_template("admin_bot_sources_error", detail=detail))
+        return
+    previous = await session.scalar(select(Supplier).where(Supplier.bot_source_key == key))
+    if previous is not None and previous.id != supplier.id:
+        _clear_bot_binding(previous)
+    supplier.bot_source_key = key
+    supplier.bot_peer_id = remote.get("bot_peer_id")
+    supplier.bot_enabled = bool(remote.get("enabled"))
+    payload["enabled"] = supplier.bot_enabled
+    payload["feed"] = bool(remote.get("feed")) or bool(payload.get("feed"))
+    await record_admin_mutation(
+        session,
+        action="supplier_bot_rebind",
+        entity_type="supplier",
+        entity_id=str(supplier.id),
+        actor_telegram_id=owner_id,
+        new_state={"source_key": key},
+    )
+    await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
+    await session.flush()
+    await _show_bot_card(
+        session,
+        telegram,
+        chat_id,
+        payload,
+        message_id=message_id,
+        notice=render_template("admin_bot_supplier_changed", label=key, supplier_id=supplier.id),
+    )
+
+
+async def _save_passport(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    owner_id: int,
+    payload: dict[str, Any],
+    message_id: int | None,
+) -> None:
+    key = str(payload.get("source_key") or "")
+    if not key:
+        await _show_wizard(session, telegram, chat_id, payload, message_id=message_id)
+        return
+    try:
+        await parser_client.patch_bot_source(
+            key,
+            {"feed": _FEED_PRESET, "scenario_version": "feed.v1"},
+        )
+    except parser_client.ParserClientError as exc:
+        await telegram.send_message(chat_id, render_template("admin_bot_sources_error", detail=str(exc)))
+        return
+    payload["feed"] = True
+    await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
+    await _show_bot_card(
+        session,
+        telegram,
+        chat_id,
+        payload,
+        message_id=message_id,
+        notice=render_template("admin_bot_passport_saved"),
+    )
+
+
 async def _send_supplier_pick(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
     chat_id: int,
     page: int,
     message_id: int | None,
+    *,
+    back_ref: int | None = None,
 ) -> None:
     rows = (await session.scalars(select(Supplier).where(Supplier.active.is_(True)).order_by(Supplier.id))).all()
     start = page * _PAGE_SIZE
@@ -422,7 +706,10 @@ async def _send_supplier_pick(
         nav.append(menu_button("Вперед ▶", "bot_bind", page=page + 1))
     if nav:
         buttons.append(nav)
-    buttons.append([menu_button("Назад", "parser", 2)])
+    if back_ref:
+        buttons.append([menu_button("Назад", "bot_open", back_ref)])
+    else:
+        buttons.append([menu_button("Назад", "parser", 2)])
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -514,7 +801,12 @@ async def _enable(
         return
     await parser_client.patch_bot_source(
         key,
-        {"enabled": True, "feed": _FEED_PRESET, "scenario_version": "feed.v1"},
+        {
+            "enabled": True,
+            "archive": False,
+            "feed": _FEED_PRESET,
+            "scenario_version": "feed.v1",
+        },
     )
     connection = await session.scalar(
         select(BusinessConnection).where(BusinessConnection.is_enabled.is_(True)).limit(1)
