@@ -136,10 +136,8 @@ async def publish_price_list_price(
 ) -> bool:
     """Publish the approved list price once, without contacting suppliers."""
     settings = get_settings()
-    # В режиме без RFQ поиск цены из прайса — единственный источник ответа.
-    lookup_enabled = (
-        settings.price_list_instant_answer_enabled or not settings.supplier_rfq_enabled
-    )
+    # Флаг гасит мгновенный ответ и при выключенном RFQ.
+    lookup_enabled = settings.price_list_instant_answer_enabled
     if not lookup_enabled or not request.canonical_sku_key:
         return False
     if request.status in (RequestStatus.closed, RequestStatus.cancelled):

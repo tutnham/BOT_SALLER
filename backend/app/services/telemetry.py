@@ -229,6 +229,12 @@ class _MetricBundle:
         self.manual_reprice_total = Counter(
             "manual_reprice_total", "Employee confirmed reprices", registry=registry
         )
+        self.price_lookup_miss = Counter(
+            "zakupki_price_lookup_miss",
+            "Price list lookup misses by reason code",
+            labelnames=("code",),
+            registry=registry,
+        )
 
 
 def get_registry() -> CollectorRegistry:
@@ -409,6 +415,10 @@ def record_same_day_price_reuse() -> None:
 
 def record_prev_day_price_rejected() -> None:
     get_metrics().prev_day_price_rejected_total.inc()
+
+
+def record_price_lookup_miss(code: str) -> None:
+    get_metrics().price_lookup_miss.labels(code=code).inc()
 
 
 def record_duplicate_publication_prevented() -> None:

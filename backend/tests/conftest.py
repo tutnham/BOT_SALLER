@@ -65,8 +65,9 @@ def channel_price_flags_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def rfq_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Режим «цены только из прайсов»: рассылка поставщикам отключена."""
+    """Режим «цены только из прайсов»: рассылка выключена, мгновенный ответ включён."""
     monkeypatch.setenv("SUPPLIER_RFQ_ENABLED", "false")
+    monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "true")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

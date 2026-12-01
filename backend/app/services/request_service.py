@@ -320,12 +320,19 @@ async def create_request(
     for request in created:
         category = str((request.normalized_json or {}).get("category") or "unknown")
         if rfq_off:
+            if not get_settings().price_list_instant_answer_enabled:
+                request.price_state = RequestPriceState.unresolved
+                continue
             if await publish_price_list_price_safe(session, request):
+                continue
+            if request.price_state == RequestPriceState.published:
                 continue
             lookup = await lookup_approved_price_list(
                 session, canonical_sku_key=request.canonical_sku_key or ""
             )
-            reason = lookup.reason or Reason("no_approved_price_list")
+            if lookup.reason is None:
+                continue
+            reason = lookup.reason
             request.price_state = RequestPriceState.unresolved
             misses.append((request, reason))
             continue
@@ -397,7 +404,9 @@ async def create_request(
                 telegram=telegram,
                 reply_markup=lookup_miss_keyboard([item for item, _ in misses]),
             )
-        elif created:
+        elif created and all(
+            item.price_state == RequestPriceState.published for item in created
+        ):
             if len(created) == 1:
                 ack = render_template("ask_price_list_answered", request_id=created[0].id)
             else:

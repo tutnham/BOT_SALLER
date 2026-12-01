@@ -14,6 +14,7 @@ from app.db.models import (
     Quote,
     Request,
     RequestPriceSelection,
+    RequestPriceState,
     RequestStatus,
 )
 from app.services import admin_service
@@ -251,7 +252,7 @@ async def handle_employee_callback(
         from app.services.first_price_publication_service import (
             publish_price_list_price_safe,
         )
-        from app.services.parser_diagnostics import Reason, record_lookup_misses
+        from app.services.parser_diagnostics import record_lookup_misses
         from app.services.price_service import lookup_approved_price_list
 
         request = await session.get(Request, data.arg)
@@ -261,13 +262,22 @@ async def handle_employee_callback(
             )
             return "ok"
         published = await publish_price_list_price_safe(session, request)
-        if published:
-            await telegram.send_message(chat_id, render_template("price_lookup_done"))
+        if published or request.price_state == RequestPriceState.published:
+            await telegram.send_message(
+                chat_id,
+                render_template("price_lookup_done", request_id=request.id),
+            )
             return "ok"
         lookup = await lookup_approved_price_list(
             session, canonical_sku_key=request.canonical_sku_key or ""
         )
-        reason = lookup.reason or Reason("no_approved_price_list")
+        if lookup.reason is None:
+            await telegram.send_message(
+                chat_id,
+                render_template("price_lookup_done", request_id=request.id),
+            )
+            return "ok"
+        reason = lookup.reason
         await record_lookup_misses(session, telegram, [(request, reason)])
         await telegram.send_message(
             chat_id,
@@ -447,6 +457,43 @@ async def _apply_price_text(
     )
     if request is None:
         await telegram.send_message(chat_id, render_template("request_not_found", request_id=request_id))
+        return
+    if kind == "req_deal" and supplier_id is None:
+        from app.services.deal_service import (
+            DealAlreadyExistsError,
+            DealNoPriceSourceError,
+            RequestNotOpenError,
+            create_deal_from_selection,
+        )
+
+        try:
+            deal = await create_deal_from_selection(
+                session, request_id=request_id, final_price=price
+            )
+        except DealNoPriceSourceError:
+            await telegram.send_message(
+                chat_id, render_template("deal_no_price_source", request_id=request_id)
+            )
+            return
+        except DealAlreadyExistsError:
+            await telegram.send_message(
+                chat_id, render_template("deal_already_exists", request_id=request_id)
+            )
+            return
+        except RequestNotOpenError:
+            await telegram.send_message(
+                chat_id, render_template("request_not_open", request_id=request_id)
+            )
+            return
+        await telegram.send_message(
+            chat_id,
+            render_template(
+                "deal_closed",
+                request_id=request_id,
+                supplier_id=deal.chosen_supplier_id,
+                final_price=price,
+            ),
+        )
         return
     if supplier_id is None:
         quotes = (

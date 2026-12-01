@@ -376,8 +376,12 @@ async def record_lookup_misses(
     counted: dict[str, int] = {}
     for _obj, reason in misses:
         counted[reason.code] = counted.get(reason.code, 0) + 1
+    from app.services.telemetry import record_price_lookup_miss
+
     for code, add in counted.items():
         await _increment_daily_counter(session, _PRICE_LOOKUP_MISS_PREFIX, code, add)
+        for _ in range(add):
+            record_price_lookup_miss(code)
     await session.flush()
 
     await alert_reasons(

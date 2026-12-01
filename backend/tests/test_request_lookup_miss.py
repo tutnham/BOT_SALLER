@@ -293,3 +293,92 @@ async def test_lookup_retry_miss_records_counter(
 
     counts = await price_lookup_miss_counts(db_session)
     assert counts["no_approved_price_list"] == 2
+    from app.services.telemetry import get_metrics
+
+    assert (
+        get_metrics().price_lookup_miss.labels(code="no_approved_price_list")._value.get()
+        >= 2
+    )
+
+
+@pytest.mark.asyncio
+async def test_lookup_retry_after_hit_does_not_stamp_miss(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    await _approved_draft(db_session)
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 15 256GB Black",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+    request = outcome.requests[0]
+    assert request.price_state == RequestPriceState.published
+    before = await price_lookup_miss_counts(db_session)
+
+    await handle_request_status_callback(
+        db_session,
+        {
+            "id": "cb-lookup-hit",
+            "from": {"id": seed_employee_telegram_id},
+            "data": f"reqstatus:lookup:{request.id}:0",
+            "message": {"chat": {"id": seed_employee_telegram_id, "type": "private"}},
+        },
+        telegram=mock_telegram,
+    )
+
+    assert await price_lookup_miss_counts(db_session) == before
+    assert not any(
+        "нет утверждённого прайса" in text
+        for _chat, text, _m in mock_telegram.sent
+    )
+
+
+@pytest.mark.asyncio
+async def test_instant_flag_off_does_not_publish_or_alert(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "false")
+    get_settings.cache_clear()
+    await _approved_draft(db_session)
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 15 256GB Black",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+
+    request = outcome.requests[0]
+    assert request.price_state == RequestPriceState.unresolved
+    assert (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all() == []
+    assert await price_lookup_miss_counts(db_session) == {}
+    assert not any("отправлена клиенту" in text for _c, text, _m in mock_telegram.sent)

@@ -290,3 +290,39 @@ async def test_create_deal_from_selection_idempotent(
         (await db_session.scalars(select(Deal).where(Deal.request_id == request.id))).all()
     )
     assert len(deals) == 1
+
+
+@pytest.mark.asyncio
+async def test_home_deal_price_only_without_supplier(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+) -> None:
+    from app.handlers.employee_home import _apply_price_text
+    from tests.conftest import MockTelegramClient
+
+    request = Request(
+        group_chat_id=-100123,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+        normalized_json={"model": "iPhone 15"},
+        status=RequestStatus.priced,
+    )
+    db_session.add(request)
+    await db_session.flush()
+    await _seed_published_selection(db_session, request.id, supplier_id=None)
+    telegram = MockTelegramClient()
+
+    await _apply_price_text(
+        db_session,
+        text="99000",
+        payload={"request_id": request.id, "kind": "req_deal", "employee_id": seed_employee.id},
+        chat_id=seed_employee.telegram_id,
+        employee_id=seed_employee.id,
+        is_private_chat=True,
+        telegram=telegram,
+    )
+
+    deal = await db_session.scalar(select(Deal).where(Deal.request_id == request.id))
+    assert deal is not None
+    assert deal.chosen_supplier_id is None
+    assert deal.final_price == Decimal("99000")

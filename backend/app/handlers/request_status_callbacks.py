@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Request, RequestStatus
+from app.db.models import Request, RequestPriceState, RequestStatus
 from app.services.request_card_service import (
     render_all_prices,
     render_request_card,
@@ -129,26 +129,32 @@ async def handle_request_status_callback(
         from app.services.first_price_publication_service import (
             publish_price_list_price_safe,
         )
-        from app.services.parser_diagnostics import Reason, record_lookup_misses
+        from app.services.parser_diagnostics import record_lookup_misses
         from app.services.price_service import lookup_approved_price_list
 
         published = await publish_price_list_price_safe(session, request)
-        if published:
-            await telegram.answer_callback_query(callback_id, text="Цена отправлена клиенту")
+        if published or request.price_state == RequestPriceState.published:
+            await telegram.answer_callback_query(
+                callback_id,
+                text="Цена отправлена клиенту" if published else "Цена уже отправлена клиенту",
+            )
         else:
             lookup = await lookup_approved_price_list(
                 session, canonical_sku_key=request.canonical_sku_key or ""
             )
-            reason = lookup.reason or Reason("no_approved_price_list")
-            await record_lookup_misses(session, telegram, [(request, reason)])
-            await telegram.answer_callback_query(
-                callback_id,
-                text=render_template(
-                    "price_lookup_again",
-                    request_id=request.id,
-                    reason_text=reason.plain(),
-                )[:200],
-            )
+            if lookup.reason is None:
+                await telegram.answer_callback_query(callback_id, text="Цена уже отправлена клиенту")
+            else:
+                reason = lookup.reason
+                await record_lookup_misses(session, telegram, [(request, reason)])
+                await telegram.answer_callback_query(
+                    callback_id,
+                    text=render_template(
+                        "price_lookup_again",
+                        request_id=request.id,
+                        reason_text=reason.plain(),
+                    )[:200],
+                )
         await telegram.send_message(
             chat_id,
             await render_request_card(session, request),

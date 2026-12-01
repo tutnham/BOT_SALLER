@@ -117,7 +117,7 @@ ORDER BY created_at;
   Цвет, память и регион не угадываются; не-iPhone и неизвестные модели дают фолбэк.
 - Клиентская цена — `items[].our_price`, закуп — `review_sources[].purchase`.
   Пустой `review_sources` или отсутствие строки для того же `sku_key` запрещает использование позиции: ручной прайс без наценки содержит закуп и не должен уходить клиенту как розничная цена.
-- Прайс действует до следующего утверждения; отдельного TTL нет.
+- Прайс старше `PRICE_LIST_MAX_AGE_HOURS` (26 часов от `approved_at`) не используется: причина `price_list_stale`.
 - При совпадении создаётся `request_price_selections` (`status='published'`,
   `selection_reason='approved_price_list'`, ключ `request:{id}:price-list`) и одна
   строка outbox `supplier_quote_parsed`. `price_state='published'`, RFQ поставщикам

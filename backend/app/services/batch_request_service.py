@@ -254,17 +254,22 @@ async def confirm_batch(
     for request in sorted(batch.requests, key=lambda r: r.line_no or 0):
         if request.price_state == RequestPriceState.published:
             continue
+        if rfq_off:
+            # Рассылка выключена: цена только из утверждённого прайса.
+            # Порог confidence относится к RFQ, не к точному SKU в прайсе.
+            if (
+                settings.price_list_instant_answer_enabled
+                and request.canonical_sku_key
+                and await publish_price_list_price_safe(session, request)
+            ):
+                continue
+            request.price_state = RequestPriceState.unresolved
+            continue
         conf = request.normalization_confidence or 0.0
         if conf < settings.confidence_threshold:
             request.price_state = RequestPriceState.unresolved
             continue
         if not request.canonical_sku_key:
-            request.price_state = RequestPriceState.unresolved
-            continue
-        if rfq_off:
-            # Рассылка выключена: цена только из утверждённого прайса.
-            if await publish_price_list_price_safe(session, request):
-                continue
             request.price_state = RequestPriceState.unresolved
             continue
         request.quote_deadline_at = deadline
