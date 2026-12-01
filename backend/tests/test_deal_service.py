@@ -5,14 +5,24 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Employee, Request, RequestStatus, Supplier
+from app.db.models import (
+    Deal,
+    Employee,
+    Request,
+    RequestPriceSelection,
+    RequestStatus,
+    Supplier,
+)
 from app.services.deal_service import (
+    DealNoPriceSourceError,
     RequestNotFoundError,
     RequestNotOpenError,
     cancel_request,
     create_deal,
+    create_deal_from_selection,
 )
 
 
@@ -135,3 +145,148 @@ async def test_cancel_request(
 
     cancelled = await cancel_request(db_session, request_id=request.id)
     assert cancelled.status == RequestStatus.cancelled
+
+
+async def _seed_published_selection(
+    db_session: AsyncSession,
+    request_id: int,
+    *,
+    supplier_id: int | None = None,
+    client_price: str | None = "100500.00",
+    purchase_price: str | None = "100000.00",
+) -> RequestPriceSelection:
+    selection = RequestPriceSelection(
+        request_id=request_id,
+        canonical_sku_key="iphone|15|256gb|black|*",
+        status="published",
+        selected_supplier_id=supplier_id,
+        purchase_unit_price=Decimal(purchase_price) if purchase_price else None,
+        client_unit_price=Decimal(client_price) if client_price else None,
+        selection_version=1,
+    )
+    db_session.add(selection)
+    await db_session.flush()
+    return selection
+
+
+@pytest.mark.asyncio
+async def test_create_deal_without_supplier_from_published_selection(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+) -> None:
+    request = Request(
+        group_chat_id=-100123,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+        normalized_json={"model": "iPhone 15"},
+        status=RequestStatus.priced,
+    )
+    db_session.add(request)
+    await db_session.flush()
+    selection = await _seed_published_selection(
+        db_session, request.id, supplier_id=None
+    )
+
+    deal = await create_deal_from_selection(db_session, request_id=request.id)
+
+    assert deal.chosen_supplier_id is None
+    assert deal.selection_id == selection.id
+    assert deal.final_price == Decimal("100500.00")
+    await db_session.refresh(request)
+    assert request.status == RequestStatus.closed
+
+
+@pytest.mark.asyncio
+async def test_create_deal_from_selection_uses_explicit_price(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+    seed_suppliers: list[Supplier],
+) -> None:
+    request = Request(
+        group_chat_id=-100123,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+        normalized_json={"model": "iPhone 15"},
+        status=RequestStatus.priced,
+    )
+    db_session.add(request)
+    await db_session.flush()
+    await _seed_published_selection(
+        db_session, request.id, supplier_id=seed_suppliers[0].id
+    )
+
+    deal = await create_deal_from_selection(
+        db_session, request_id=request.id, final_price=Decimal("99000")
+    )
+
+    assert deal.chosen_supplier_id == seed_suppliers[0].id
+    assert deal.final_price == Decimal("99000")
+
+
+@pytest.mark.asyncio
+async def test_create_deal_from_selection_falls_back_to_purchase_price(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+) -> None:
+    request = Request(
+        group_chat_id=-100123,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+        normalized_json={"model": "iPhone 15"},
+        status=RequestStatus.priced,
+    )
+    db_session.add(request)
+    await db_session.flush()
+    await _seed_published_selection(db_session, request.id, client_price=None)
+
+    deal = await create_deal_from_selection(db_session, request_id=request.id)
+
+    assert deal.final_price == Decimal("100000.00")
+
+
+@pytest.mark.asyncio
+async def test_create_deal_from_selection_without_source(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+) -> None:
+    request = Request(
+        group_chat_id=-100123,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+        normalized_json={"model": "iPhone 15"},
+        status=RequestStatus.priced,
+    )
+    db_session.add(request)
+    await db_session.flush()
+
+    with pytest.raises(DealNoPriceSourceError):
+        await create_deal_from_selection(db_session, request_id=request.id)
+    await db_session.refresh(request)
+    assert request.status == RequestStatus.priced
+
+
+@pytest.mark.asyncio
+async def test_create_deal_from_selection_idempotent(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+) -> None:
+    request = Request(
+        group_chat_id=-100123,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+        normalized_json={"model": "iPhone 15"},
+        status=RequestStatus.priced,
+    )
+    db_session.add(request)
+    await db_session.flush()
+    await _seed_published_selection(db_session, request.id)
+
+    await create_deal_from_selection(db_session, request_id=request.id)
+
+    # Заявка закрыта: статус проверяется раньше поиска существующей сделки.
+    with pytest.raises(RequestNotOpenError):
+        await create_deal_from_selection(db_session, request_id=request.id)
+    deals = (
+        (await db_session.scalars(select(Deal).where(Deal.request_id == request.id))).all()
+    )
+    assert len(deals) == 1

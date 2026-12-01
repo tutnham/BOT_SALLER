@@ -32,11 +32,13 @@ from app.services.bargain_service import (
 from app.services.batch_request_service import create_draft_batch, should_use_batch_flow
 from app.services.deal_service import (
     DealAlreadyExistsError,
+    DealNoPriceSourceError,
     RequestNotFoundError,
     RequestNotOpenError,
     SupplierNotFoundError,
     cancel_request,
     create_deal,
+    create_deal_from_selection,
 )
 from app.services.quote_service import upsert_quote
 from app.services.recheck_service import (
@@ -60,6 +62,11 @@ _SETPRICE_COMMAND_RE = re.compile(
 )
 _DEAL_COMMAND_RE = re.compile(
     r"^/deal(?:@\w+)?\s+(\d+)\s+(\d+)\s+([\d.]+)\s*$",
+    re.IGNORECASE,
+)
+# Форма без поставщика: цена из опубликованной выборки (прайс/котировка).
+_DEAL_NO_SUPPLIER_RE = re.compile(
+    r"^/deal(?:@\w+)?\s+(\d+)\s+([\d.]+)\s*$",
     re.IGNORECASE,
 )
 _STATUS_COMMAND_RE = re.compile(r"^/status(?:@\w+)?\s+(\d+)\s*$", re.IGNORECASE)
@@ -314,6 +321,9 @@ async def _handle_bargain(
     is_private_chat: bool,
     telegram: TelegramClientProtocol,
 ) -> str:
+    if not get_settings().supplier_rfq_enabled:
+        await telegram.send_message(chat_id, render_template("rfq_disabled"))
+        return "ok"
     text = _message_text(message)
     match = _BARGAIN_COMMAND_RE.match(text)
     if not match:
@@ -443,6 +453,9 @@ async def _handle_recheck(
     is_private_chat: bool,
     telegram: TelegramClientProtocol,
 ) -> str:
+    if not get_settings().supplier_rfq_enabled:
+        await telegram.send_message(chat_id, render_template("rfq_disabled"))
+        return "ok"
     text = _message_text(message)
     match = _RECHECK_COMMAND_RE.match(text)
     if not match:
@@ -478,12 +491,15 @@ async def _handle_nl_command(
     if parsed is None:
         return "ignored"
 
+    if (
+        parsed.intent in ("bargain", "recheck")
+        and not get_settings().supplier_rfq_enabled
+    ):
+        await telegram.send_message(chat_id, render_template("rfq_disabled"))
+        return "ok"
+
     if parsed.intent == "deal":
-        if (
-            parsed.request_id is None
-            or parsed.supplier_id is None
-            or parsed.price is None
-        ):
+        if parsed.request_id is None or parsed.price is None:
             await telegram.send_message(
                 chat_id,
                 render_template("deal_need_args"),
@@ -634,7 +650,7 @@ async def _run_deal(
     is_private_chat: bool,
     telegram: TelegramClientProtocol,
     request_id: int,
-    supplier_id: int,
+    supplier_id: int | None,
     final_price: Decimal,
 ) -> str:
     request = await load_request_for_employee(
@@ -652,12 +668,19 @@ async def _run_deal(
         return "ok"
 
     try:
-        deal = await create_deal(
-            session,
-            request_id=request_id,
-            supplier_id=supplier_id,
-            final_price=final_price,
-        )
+        if supplier_id is None:
+            deal = await create_deal_from_selection(
+                session,
+                request_id=request_id,
+                final_price=final_price,
+            )
+        else:
+            deal = await create_deal(
+                session,
+                request_id=request_id,
+                supplier_id=supplier_id,
+                final_price=final_price,
+            )
     except RequestNotFoundError:
         await telegram.send_message(
             chat_id,
@@ -680,6 +703,12 @@ async def _run_deal(
         await telegram.send_message(
             chat_id,
             render_template("deal_already_exists", request_id=request_id),
+        )
+        return "ok"
+    except DealNoPriceSourceError:
+        await telegram.send_message(
+            chat_id,
+            render_template("deal_no_price_source", request_id=request_id),
         )
         return "ok"
 
@@ -708,16 +737,24 @@ async def _handle_deal(
 ) -> str:
     text = _message_text(message)
     match = _DEAL_COMMAND_RE.match(text)
-    if not match:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
-        return "ok"
-
-    request_id = int(match.group(1))
-    supplier_id = int(match.group(2))
-    final_price = _parse_decimal_token(match.group(3))
-    if final_price is None:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
-        return "ok"
+    if match:
+        request_id = int(match.group(1))
+        supplier_id: int | None = int(match.group(2))
+        final_price = _parse_decimal_token(match.group(3))
+        if final_price is None:
+            await telegram.send_message(chat_id, render_template("invalid_command"))
+            return "ok"
+    else:
+        no_supplier_match = _DEAL_NO_SUPPLIER_RE.match(text)
+        if not no_supplier_match:
+            await telegram.send_message(chat_id, render_template("invalid_command"))
+            return "ok"
+        request_id = int(no_supplier_match.group(1))
+        supplier_id = None
+        final_price = _parse_decimal_token(no_supplier_match.group(2))
+        if final_price is None:
+            await telegram.send_message(chat_id, render_template("invalid_command"))
+            return "ok"
 
     return await _run_deal(
         session,
@@ -1027,6 +1064,9 @@ async def handle_employee_message(
         source_text=text_req,
         telegram=telegram,
     )
+    if not get_settings().supplier_rfq_enabled:
+        # create_request уже отправил итог: цена из прайса или сводка промахов.
+        return "ok"
     if len(outcome.requests) == 1 and outcome.requests[0].price_state == RequestPriceState.published:
         ack = render_template(
             "ask_price_list_answered", request_id=outcome.requests[0].id

@@ -14,6 +14,7 @@ from app.services.request_card_service import (
 )
 from app.telegram.client import TelegramClientProtocol
 from app.telegram.keyboards import CallbackData
+from app.templates.messages_ru import render_template
 from app.utils.whitelist import get_employee_by_telegram_id, get_owner_by_telegram_id
 
 
@@ -80,7 +81,17 @@ async def handle_request_status_callback(
         return "ok"
 
     if cd.action == "resend":
-        # A5: повтор рассылки RFQ после нулевой доставки
+        # A5: повтор рассылки RFQ после нулевой доставки.
+        from app.config import get_settings
+
+        if not get_settings().supplier_rfq_enabled:
+            await telegram.answer_callback_query(callback_id, text="Рассылка поставщикам отключена")
+            await telegram.send_message(
+                chat_id,
+                await render_request_card(session, request),
+                reply_markup=request_card_keyboard(request),
+            )
+            return "ok"
         if request.status in (RequestStatus.closed, RequestStatus.cancelled):
             await telegram.answer_callback_query(callback_id, text="Заявка закрыта")
             return "ok"
@@ -101,6 +112,40 @@ async def handle_request_status_callback(
             callback_id,
             text=f"Отправлено: {sent_count}" if sent_count else "Доставка снова не удалась",
         )
+        await telegram.send_message(
+            chat_id,
+            await render_request_card(session, request),
+            reply_markup=request_card_keyboard(request),
+        )
+        return "ok"
+
+    if cd.action == "lookup":
+        # Повторный поиск цены в утверждённом прайсе по кнопке на сводке промахов.
+        if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+            await telegram.answer_callback_query(callback_id, text="Заявка закрыта")
+            return "ok"
+        from app.services.first_price_publication_service import (
+            publish_price_list_price_safe,
+        )
+        from app.services.parser_diagnostics import Reason
+        from app.services.price_service import lookup_approved_price_list
+
+        published = await publish_price_list_price_safe(session, request)
+        if published:
+            await telegram.answer_callback_query(callback_id, text="Цена отправлена клиенту")
+        else:
+            lookup = await lookup_approved_price_list(
+                session, canonical_sku_key=request.canonical_sku_key or ""
+            )
+            reason = lookup.reason or Reason("no_approved_price_list")
+            await telegram.answer_callback_query(
+                callback_id,
+                text=render_template(
+                    "price_lookup_again",
+                    request_id=request.id,
+                    reason_text=reason.plain(),
+                )[:200],
+            )
         await telegram.send_message(
             chat_id,
             await render_request_card(session, request),

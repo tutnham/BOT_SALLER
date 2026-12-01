@@ -172,6 +172,7 @@ async def test_recheck_due_skip_without_quote(
     webhook_client: AsyncClient,
     db_session: AsyncSession,
     seed_employee,
+    seed_employee_telegram_id: int,
     seed_group_chat_id: int,
     seed_suppliers: list[Supplier],
     mock_telegram,
@@ -199,8 +200,13 @@ async def test_recheck_due_skip_without_quote(
     await db_session.refresh(request)
     assert request.recheck_at is None
 
+    # Служебные сообщения идут сотруднику в ЛС, в группу заказчика не попадают.
     group_sends = [txt for cid, txt, *_ in mock_telegram.sent if cid == seed_group_chat_id]
-    assert any("пропущена" in txt for txt in group_sends)
+    assert group_sends == []
+    staff_sends = [
+        txt for cid, txt, *_ in mock_telegram.sent if cid == seed_employee_telegram_id
+    ]
+    assert any("пропущена" in txt for txt in staff_sends)
 
 
 @pytest.mark.asyncio

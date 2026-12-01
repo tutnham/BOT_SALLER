@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.config import get_settings
 from app.db.models import MarkupRule, ProductCategory, Supplier, SupplierCategory
 from app.handlers.supplier_messages import manual_bind_message
 from app.services.markup_service import (
@@ -664,22 +665,16 @@ async def handle_owner_message(
             telegram=telegram,
         )
 
-    if text.startswith("/supplier_cat_add"):
+    if text.startswith("/supplier_cat_add") or text.startswith("/supplier_cat_del"):
+        if not get_settings().supplier_rfq_enabled:
+            await telegram.send_message(int(chat_id), render_template("rfq_disabled"))
+            return "ok"
         return await _handle_supplier_cat_change(
             session,
             chat_id=int(chat_id),
             text=text,
             telegram=telegram,
-            add=True,
-        )
-
-    if text.startswith("/supplier_cat_del"):
-        return await _handle_supplier_cat_change(
-            session,
-            chat_id=int(chat_id),
-            text=text,
-            telegram=telegram,
-            add=False,
+            add=text.startswith("/supplier_cat_add"),
         )
 
     if text.startswith("/supplier_categories"):
@@ -690,6 +685,9 @@ async def handle_owner_message(
         )
 
     if text.startswith("/bind"):
+        if not get_settings().supplier_rfq_enabled:
+            await telegram.send_message(int(chat_id), render_template("rfq_disabled"))
+            return "ok"
         return await _handle_bind(
             session,
             chat_id=int(chat_id),

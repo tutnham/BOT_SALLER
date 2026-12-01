@@ -8,7 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import ClientGroup, Quote, Request, RequestStatus
+from app.config import get_settings
+from app.db.models import (
+    ClientGroup,
+    Quote,
+    Request,
+    RequestPriceSelection,
+    RequestStatus,
+)
 from app.services import admin_service
 from app.services.bargain_service import start_bargain
 from app.services.deal_service import SupplierNotFoundError, create_deal
@@ -203,6 +210,9 @@ async def handle_employee_callback(
         return "ok"
 
     if data.action == "req_recheck":
+        if not get_settings().supplier_rfq_enabled:
+            await telegram.send_message(chat_id, render_template("rfq_disabled"))
+            return "ok"
         updated = await schedule_recheck(
             session, request_id=data.arg, hours=RECHECK_HOURS_DEFAULT
         )
@@ -216,6 +226,10 @@ async def handle_employee_callback(
                 due_at=due_at,
             ),
         )
+        return "ok"
+
+    if data.action == "req_bargain" and not get_settings().supplier_rfq_enabled:
+        await telegram.send_message(chat_id, render_template("rfq_disabled"))
         return "ok"
 
     if data.action in {"req_deal", "req_bargain"}:
@@ -400,11 +414,24 @@ async def _apply_price_text(
         if len(quotes) == 1:
             supplier_id = quotes[0].supplier_id
         else:
-            await telegram.send_message(
-                chat_id,
-                render_template("employee_price_prompt", request_id=request_id),
+            # Котировок нет: берём поставщика из опубликованной цены прайса.
+            selection_supplier_id = await session.scalar(
+                select(RequestPriceSelection.selected_supplier_id)
+                .where(
+                    RequestPriceSelection.request_id == request_id,
+                    RequestPriceSelection.status == "published",
+                )
+                .order_by(RequestPriceSelection.id.desc())
+                .limit(1)
             )
-            return
+            if selection_supplier_id is not None:
+                supplier_id = selection_supplier_id
+            else:
+                await telegram.send_message(
+                    chat_id,
+                    render_template("employee_price_prompt", request_id=request_id),
+                )
+                return
     if kind == "req_deal":
         try:
             deal = await create_deal(

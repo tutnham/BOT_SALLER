@@ -7,7 +7,14 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Deal, Quote, Request, RequestStatus, Supplier
+from app.db.models import (
+    Deal,
+    Quote,
+    Request,
+    RequestPriceSelection,
+    RequestStatus,
+    Supplier,
+)
 from app.services.request_service import create_request
 
 
@@ -235,6 +242,100 @@ async def test_deal_request_not_found(
     assert resp.status_code == 200
     group_sends = [txt for cid, txt, *_ in mock_telegram.sent if cid == seed_group_chat_id]
     assert any("не найдена" in txt for txt in group_sends)
+
+
+@pytest.mark.asyncio
+async def test_deal_without_supplier_uses_price_selection(
+    webhook_client: AsyncClient,
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram,
+) -> None:
+    request = await _create_test_request(
+        db_session,
+        seed_employee=seed_employee,
+        seed_group_chat_id=seed_group_chat_id,
+        mock_telegram=mock_telegram,
+    )
+    db_session.add(
+        RequestPriceSelection(
+            request_id=request.id,
+            canonical_sku_key="iphone|17|256gb|*|*",
+            status="published",
+            selected_supplier_id=None,
+            purchase_unit_price=70000,
+            client_unit_price=96000,
+            selection_version=1,
+        )
+    )
+    await db_session.flush()
+    mock_telegram.sent.clear()
+
+    payload = _employee_command_update(
+        update_id=30009,
+        employee_telegram_id=seed_employee_telegram_id,
+        group_chat_id=seed_group_chat_id,
+        text=f"/deal {request.id} 95000",
+    )
+    resp = await webhook_client.post(
+        "/telegram/webhook",
+        json=payload,
+        headers={"X-Telegram-Bot-Api-Secret-Token": "test-telegram-webhook-secret"},
+    )
+    assert resp.status_code == 200
+
+    await db_session.refresh(request)
+    assert request.status == RequestStatus.closed
+
+    deal = await db_session.scalar(select(Deal).where(Deal.request_id == request.id))
+    assert deal is not None
+    assert deal.final_price == 95000
+    assert deal.chosen_supplier_id is None
+
+    group_sends = [txt for cid, txt, *_ in mock_telegram.sent if cid == seed_group_chat_id]
+    assert any("закрыта" in txt for txt in group_sends)
+
+
+@pytest.mark.asyncio
+async def test_deal_without_supplier_and_without_selection(
+    webhook_client: AsyncClient,
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram,
+) -> None:
+    request = await _create_test_request(
+        db_session,
+        seed_employee=seed_employee,
+        seed_group_chat_id=seed_group_chat_id,
+        mock_telegram=mock_telegram,
+    )
+    mock_telegram.sent.clear()
+
+    payload = _employee_command_update(
+        update_id=30010,
+        employee_telegram_id=seed_employee_telegram_id,
+        group_chat_id=seed_group_chat_id,
+        text=f"/deal {request.id} 95000",
+    )
+    resp = await webhook_client.post(
+        "/telegram/webhook",
+        json=payload,
+        headers={"X-Telegram-Bot-Api-Secret-Token": "test-telegram-webhook-secret"},
+    )
+    assert resp.status_code == 200
+
+    await db_session.refresh(request)
+    assert request.status != RequestStatus.closed
+    assert (
+        await db_session.scalar(select(Deal).where(Deal.request_id == request.id))
+    ) is None
+
+    group_sends = [txt for cid, txt, *_ in mock_telegram.sent if cid == seed_group_chat_id]
+    assert any("источник цены" in txt for txt in group_sends)
 
 
 @pytest.mark.asyncio
