@@ -21,6 +21,26 @@ TEMPLATES: dict[str, str] = {
         "Запрос #{request_id}: цена из утверждённого прайса отправлена клиенту. "
         "Поставщикам запрос не отправлялся."
     ),
+    "rfq_disabled": (
+        "Рассылка поставщикам отключена (режим «цены из прайса»). "
+        "Цена берётся из последнего утверждённого прайса — "
+        "кнопка «Найти цену в прайсе» на карточке заявки."
+    ),
+    "ask_price_list_answered_multi": (
+        "Запросы {request_ids}: цены из утверждённого прайса отправлены клиенту."
+    ),
+    "ask_lookup_miss": (
+        "Цена в прайсе не найдена — клиенту ничего не отправлено:\n{lines_block}"
+    ),
+    "ask_lookup_miss_line": "#{request_id}: {source_text}\nПричина: {reason_text}",
+    "price_lookup_done": (
+        "Заявка #{request_id}: цена из утверждённого прайса отправлена клиенту."
+    ),
+    "price_lookup_again": "Заявка #{request_id}: цена всё ещё не найдена. {reason_text}",
+    "deal_no_price_source": (
+        "Заявка #{request_id}: источник цены из прайса не найден — "
+        "укажите поставщика: /deal {request_id} <поставщик> <цена>"
+    ),
     "cheaper_no_price": "Заявка #{request_id}: свежей цены в прайс-каналах нет.",
     "cheaper_no_better": "Заявка #{request_id}: цены ниже отправленной нет.",
     "cheaper_published_staff": (
@@ -656,11 +676,13 @@ _SUPPLIER_LABEL_TEMPLATES = frozenset(
 )
 
 
-def format_supplier_label(name: str | None, supplier_id: int) -> str:
-    """Format the unified supplier label: ``{name} (#{id})`` or ``#{id}`` if no name."""
-    if name:
+def format_supplier_label(name: str | None, supplier_id: int | None) -> str:
+    """Format the unified supplier label: ``{name} (#{id})``, ``#{id}`` or ``—``."""
+    if name and supplier_id is not None:
         return f"{name} (#{supplier_id})"
-    return f"#{supplier_id}"
+    if supplier_id is not None:
+        return f"#{supplier_id}"
+    return "—"
 
 
 def _format_field(value: Any) -> str:

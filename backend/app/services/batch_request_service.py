@@ -249,6 +249,7 @@ async def confirm_batch(
         raise BatchVersionConflictError(batch.id)
 
     settings = get_settings()
+    rfq_off = not settings.supplier_rfq_enabled
     deadline = datetime.now(UTC) + timedelta(minutes=settings.quote_collection_window_minutes)
     for request in sorted(batch.requests, key=lambda r: r.line_no or 0):
         if request.price_state == RequestPriceState.published:
@@ -258,6 +259,12 @@ async def confirm_batch(
             request.price_state = RequestPriceState.unresolved
             continue
         if not request.canonical_sku_key:
+            request.price_state = RequestPriceState.unresolved
+            continue
+        if rfq_off:
+            # Рассылка выключена: цена только из утверждённого прайса.
+            if await publish_price_list_price_safe(session, request):
+                continue
             request.price_state = RequestPriceState.unresolved
             continue
         request.quote_deadline_at = deadline

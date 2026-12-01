@@ -62,7 +62,11 @@ from app.services.parser_client import (
     iter_posts,
     list_channels,
 )
-from app.services.parser_diagnostics import alert_morning_price, diagnose_morning_price
+from app.services.parser_diagnostics import (
+    Reason,
+    alert_morning_price,
+    diagnose_morning_price,
+)
 from app.services.publish_channel_service import resolve_publish_targets
 from app.telegram.client import TelegramClientProtocol, TelegramSendError
 from app.telegram.keyboards import CallbackData, button, inline_keyboard, menu_button
@@ -904,14 +908,30 @@ class ApprovedPriceListMatch:
     sku_key: str
     client_price: Decimal
     purchase_price: Decimal
+    supplier_id: int | None = None
 
 
-async def find_approved_price_list_price(
+@dataclass(frozen=True)
+class PriceListLookup:
+    """Результат мгновенного поиска цены в утверждённом прайсе."""
+
+    match: ApprovedPriceListMatch | None
+    reason: Reason | None = None
+    draft_id: int | None = None
+    draft_age_hours: float | None = None
+
+
+async def lookup_approved_price_list(
     session: AsyncSession,
     *,
     canonical_sku_key: str,
-) -> ApprovedPriceListMatch | None:
-    """Exact lookup in the latest approved price list, without guessing attrs."""
+    now: datetime | None = None,
+) -> PriceListLookup:
+    """Точный поиск в последнем утверждённом прайсе + код причины промаха."""
+    settings = get_settings()
+    moment = now or datetime.now(UTC)
+    if not canonical_sku_key:
+        return PriceListLookup(match=None, reason=Reason("sku_unparsable"))
     draft = await session.scalar(
         select(PriceListDraft)
         .where(
@@ -921,14 +941,32 @@ async def find_approved_price_list_price(
         .limit(1)
     )
     if draft is None or not draft.review_sources:
-        return None
+        return PriceListLookup(match=None, reason=Reason("no_approved_price_list"))
 
-    purchase_by_sku = {
-        str(row.get("sku_key")): row.get("purchase")
-        for row in draft.review_sources
-        if isinstance(row, dict) and row.get("sku_key")
-    }
+    approved_at = draft.approved_at
+    age_hours: float | None = None
+    if approved_at is not None:
+        approved_moment = approved_at if approved_at.tzinfo else approved_at.replace(tzinfo=UTC)
+        age_hours = (moment - approved_moment).total_seconds() / 3600
+        if age_hours > settings.price_list_max_age_hours:
+            return PriceListLookup(
+                match=None,
+                reason=Reason(
+                    "price_list_stale",
+                    f"утверждён {age_hours:.0f} ч назад, лимит {settings.price_list_max_age_hours} ч",
+                ),
+                draft_id=draft.id,
+                draft_age_hours=age_hours,
+            )
+
+    purchase_by_sku: dict[str, Any] = {}
+    supplier_by_sku: dict[str, int | None] = {}
+    for row in draft.review_sources:
+        if isinstance(row, dict) and row.get("sku_key"):
+            purchase_by_sku[str(row["sku_key"])] = row.get("purchase")
+            supplier_by_sku[str(row["sku_key"])] = row.get("supplier_id")
     matches: list[ApprovedPriceListMatch] = []
+    sku_in_draft = False
     for item in draft.items:
         if not isinstance(item, dict):
             continue
@@ -945,6 +983,7 @@ async def find_approved_price_list_price(
         )
         if canonical != canonical_sku_key:
             continue
+        sku_in_draft = True
         try:
             client_price = Decimal(str(item["our_price"]))
             purchase_raw = purchase_by_sku.get(sku_key)
@@ -959,11 +998,42 @@ async def find_approved_price_list_price(
                 sku_key=sku_key,
                 client_price=client_price,
                 purchase_price=purchase,
+                supplier_id=supplier_by_sku.get(sku_key),
             )
         )
-    if not matches:
-        return None
-    return min(matches, key=lambda match: match.client_price)
+    if matches:
+        return PriceListLookup(
+            match=min(matches, key=lambda match: match.client_price),
+            reason=None,
+            draft_id=draft.id,
+            draft_age_hours=age_hours,
+        )
+    if not sku_in_draft:
+        return PriceListLookup(
+            match=None,
+            reason=Reason("sku_not_in_price_list"),
+            draft_id=draft.id,
+            draft_age_hours=age_hours,
+        )
+    return PriceListLookup(
+        match=None,
+        reason=Reason("sku_no_purchase_source"),
+        draft_id=draft.id,
+        draft_age_hours=age_hours,
+    )
+
+
+async def find_approved_price_list_price(
+    session: AsyncSession,
+    *,
+    canonical_sku_key: str,
+    now: datetime | None = None,
+) -> ApprovedPriceListMatch | None:
+    """Exact lookup in the latest approved price list, without guessing attrs."""
+    lookup = await lookup_approved_price_list(
+        session, canonical_sku_key=canonical_sku_key, now=now
+    )
+    return lookup.match
 
 
 def _amount(value: Any) -> str | None:
@@ -993,6 +1063,7 @@ def build_review_sources(
             {
                 "sku_key": row.get("sku_key"),
                 "title": item.get("title"),
+                "supplier_id": row.get("supplier_id"),
                 "our_price": our_price,
                 "channel": _row_channel_label(
                     row, name_key="supplier_name", username_key="price_channel_username"

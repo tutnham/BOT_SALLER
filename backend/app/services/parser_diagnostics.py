@@ -78,6 +78,11 @@ REASONS: dict[str, str] = {
     "business_not_included": "чат бота не привязан к бизнес-подключению",
     "bot_deleted": "сообщение бота удалено, цена снята",
     "bot_deleted_after_publish": "сообщение бота удалено после публикации клиенту, цену не снимали",
+    "sku_unparsable": "товар не распознан как iPhone (нет модели/памяти) — ключ не построен",
+    "no_approved_price_list": "нет утверждённого прайса — утренний черновик не утверждён",
+    "price_list_stale": "прайс старше лимита PRICE_LIST_MAX_AGE_HOURS — цену клиенту не даём",
+    "sku_not_in_price_list": "этого SKU нет в утверждённом прайсе",
+    "sku_no_purchase_source": "позиция есть в прайсе, но закуп для неё не записан",
 }
 
 
@@ -91,6 +96,10 @@ class Reason:
     def line(self) -> str:
         base = REASONS.get(self.code, self.code)
         return f"• {base} ({self.detail})" if self.detail else f"• {base}"
+
+    def plain(self) -> str:
+        base = REASONS.get(self.code, self.code)
+        return f"{base} ({self.detail})" if self.detail else base
 
 
 def format_reason_lines(reasons: list[Reason]) -> str:
@@ -175,6 +184,32 @@ def diagnose_morning_price(
             reasons.append(Reason("no_prices_today"))
 
     return reasons
+
+
+def classify_price_lookup_miss(
+    *,
+    has_sku_key: bool,
+    draft_found: bool,
+    draft_age_hours: float | None,
+    max_age_hours: int,
+    sku_in_draft: bool,
+    has_purchase_source: bool,
+) -> Reason | None:
+    """Чистая функция: почему мгновенная цена из прайса не нашлась."""
+    if not has_sku_key:
+        return Reason("sku_unparsable")
+    if not draft_found:
+        return Reason("no_approved_price_list")
+    if draft_age_hours is not None and draft_age_hours > max_age_hours:
+        return Reason(
+            "price_list_stale",
+            f"утверждён {draft_age_hours:.0f} ч назад, лимит {max_age_hours} ч",
+        )
+    if not sku_in_draft:
+        return Reason("sku_not_in_price_list")
+    if not has_purchase_source:
+        return Reason("sku_no_purchase_source")
+    return None
 
 
 async def _alert_is_fresh(session: AsyncSession, code: str) -> bool:

@@ -36,12 +36,12 @@ from app.services.price_service import (
     aggregate_today,
     canonical_sku_key,
     find_approved_price_list_price,
+    lookup_approved_price_list,
 )
 from app.services.request_service import create_request
 from tests.conftest import MockLLMClient, MockTelegramClient
 from tests.test_channel_sku_price_projection import (
     KEY_15,
-    TODAY,
     _seed_channel_price,
 )
 
@@ -59,10 +59,11 @@ async def _approved_draft(
     session: AsyncSession,
     *,
     status: str = "approved",
-    approved_at: datetime = TODAY,
+    approved_at: datetime | None = None,
     items: list[dict] | None = None,
     with_sources: bool = True,
 ) -> PriceListDraft:
+    approved_at = approved_at or datetime.now(UTC)
     draft_items = items if items is not None else [
         {"sku_key": DRAFT_SKU, "title": "iPhone 15", "our_price": "100500.00", "currency": "RUB"}
     ]
@@ -274,10 +275,10 @@ async def test_latest_approval_wins_and_publication_is_idempotent(
     seed_group_chat_id: int,
     instant_answer_on: None,
 ) -> None:
-    await _approved_draft(db_session, approved_at=TODAY)
+    await _approved_draft(db_session, approved_at=datetime.now(UTC))
     await _approved_draft(
         db_session,
-        approved_at=TODAY + timedelta(hours=1),
+        approved_at=datetime.now(UTC) + timedelta(hours=1),
         items=[{"sku_key": DRAFT_SKU, "title": "iPhone 15", "our_price": "99900.00", "currency": "RUB"}],
     )
     request = await _request(db_session, seed_employee.id, seed_group_chat_id)
@@ -577,3 +578,81 @@ def test_cheaper_nl_does_not_steal_bargain_synonym() -> None:
     bargain = parse_nl_command("можно дешевле 90000 #12")
     assert bargain is not None
     assert bargain.intent == "bargain"
+
+
+@pytest.mark.asyncio
+async def test_lookup_returns_supplier_id_from_review_sources(
+    db_session: AsyncSession,
+) -> None:
+    draft = await _approved_draft(db_session)
+    draft.review_sources = [
+        {"sku_key": DRAFT_SKU, "purchase": "100000.00", "supplier_id": 777}
+    ]
+    await db_session.flush()
+
+    lookup = await lookup_approved_price_list(db_session, canonical_sku_key=KEY_15)
+
+    assert lookup.match is not None
+    assert lookup.reason is None
+    assert lookup.match.supplier_id == 777
+    assert lookup.match.purchase_price == Decimal("100000.00")
+    assert lookup.draft_id == draft.id
+
+
+@pytest.mark.asyncio
+async def test_lookup_without_supplier_id_still_matches(db_session: AsyncSession) -> None:
+    await _approved_draft(db_session)
+
+    lookup = await lookup_approved_price_list(db_session, canonical_sku_key=KEY_15)
+
+    assert lookup.match is not None
+    assert lookup.match.supplier_id is None
+
+
+@pytest.mark.asyncio
+async def test_lookup_miss_reasons(db_session: AsyncSession) -> None:
+    assert (
+        await lookup_approved_price_list(db_session, canonical_sku_key=KEY_15)
+    ).reason is not None
+    assert (
+        await lookup_approved_price_list(db_session, canonical_sku_key=KEY_15)
+    ).reason.code == "no_approved_price_list"
+
+    empty = await lookup_approved_price_list(db_session, canonical_sku_key="")
+    assert empty.reason is not None
+    assert empty.reason.code == "sku_unparsable"
+
+    draft = await _approved_draft(db_session)
+    draft.review_sources = [{"sku_key": "other|sku|key|here|*", "purchase": "1.00"}]
+    await db_session.flush()
+    no_purchase = await lookup_approved_price_list(
+        db_session, canonical_sku_key=KEY_15
+    )
+    assert no_purchase.reason is not None
+    assert no_purchase.reason.code == "sku_no_purchase_source"
+    assert no_purchase.draft_id == draft.id
+
+    draft.items = [
+        {"sku_key": "other|sku|key|here|*", "title": "Другое", "our_price": "5.00", "currency": "RUB"}
+    ]
+    await db_session.flush()
+    not_in_list = await lookup_approved_price_list(
+        db_session, canonical_sku_key=KEY_15
+    )
+    assert not_in_list.reason is not None
+    assert not_in_list.reason.code == "sku_not_in_price_list"
+
+
+@pytest.mark.asyncio
+async def test_lookup_reports_stale_draft(db_session: AsyncSession) -> None:
+    await _approved_draft(
+        db_session, approved_at=datetime.now(UTC) - timedelta(hours=30)
+    )
+
+    lookup = await lookup_approved_price_list(db_session, canonical_sku_key=KEY_15)
+
+    assert lookup.match is None
+    assert lookup.reason is not None
+    assert lookup.reason.code == "price_list_stale"
+    assert lookup.draft_age_hours is not None
+    assert lookup.draft_age_hours > 26

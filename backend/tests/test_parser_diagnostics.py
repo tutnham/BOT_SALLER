@@ -14,6 +14,7 @@ from app.services.parser_client import ParserClientError, classify_parser_error
 from app.services.parser_diagnostics import (
     _ALERT_KEY_PREFIX,
     Reason,
+    classify_price_lookup_miss,
     diagnose_morning_price,
     format_last_alert_lines,
     format_reason_lines,
@@ -166,3 +167,49 @@ async def test_last_alert_codes_sorted_and_formattable(db_session: AsyncSession)
 
     assert codes == ["no_bound_channels"]
     assert "привязан к каналу прайса" in format_last_alert_lines(codes)
+
+
+def _lookup_miss(**overrides) -> Reason | None:
+    kwargs = {
+        "has_sku_key": True,
+        "draft_found": True,
+        "draft_age_hours": 1.0,
+        "max_age_hours": 26,
+        "sku_in_draft": True,
+        "has_purchase_source": True,
+    }
+    kwargs.update(overrides)
+    return classify_price_lookup_miss(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"has_sku_key": False}, "sku_unparsable"),
+        ({"draft_found": False}, "no_approved_price_list"),
+        (
+            {"draft_age_hours": 30.0, "max_age_hours": 26},
+            "price_list_stale",
+        ),
+        ({"sku_in_draft": False}, "sku_not_in_price_list"),
+        ({"has_purchase_source": False}, "sku_no_purchase_source"),
+        ({}, None),
+    ],
+)
+def test_classify_price_lookup_miss(overrides: dict, expected: str | None) -> None:
+    reason = _lookup_miss(**overrides)
+
+    if expected is None:
+        assert reason is None
+        return
+    assert reason is not None
+    assert reason.code == expected
+    assert reason.plain()  # человекочитаемая строка не пустая
+
+
+def test_price_list_stale_detail_mentions_hours() -> None:
+    reason = _lookup_miss(draft_age_hours=30.4, max_age_hours=26)
+
+    assert reason is not None
+    assert "30 ч" in reason.plain()
+    assert "26 ч" in reason.plain()

@@ -9,7 +9,12 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import MessageKind, Request, RequestStatus
+from app.db.models import (
+    MessageKind,
+    Request,
+    RequestPriceState,
+    RequestStatus,
+)
 from app.db.unit_of_work import commit_or_flush
 from app.llm.client import (
     LLMProviderError,
@@ -26,13 +31,32 @@ from app.parsers.request_normalizer import parse_request_text
 from app.services.alert_service import notify_operators, notify_request_staff
 from app.services.channel_sku_price_service import offer_channel_price_safe
 from app.services.first_price_publication_service import publish_price_list_price_safe
+from app.services.parser_diagnostics import Reason
+from app.services.price_service import lookup_approved_price_list
 from app.services.product_classifier import resolve_product_category, split_positions
 from app.services.routing_service import resolve_rfq_targets
 from app.services.supplier_delivery import deliver, is_queued, is_sent
 from app.telegram.client import TelegramClientProtocol
+from app.telegram.keyboards import CallbackData, button, inline_keyboard
 from app.templates.messages_ru import render_template
 
 _NORMALIZE_KIND = "normalize_request"
+
+
+def lookup_miss_keyboard(miss_requests: list[Request]) -> dict:
+    """Кнопки «Найти цену в прайсе» для заявок без цены (reqstatus:lookup)."""
+    rows = [
+        [
+            button(
+                f"Найти цену в прайсе #{request.id}",
+                cd=CallbackData(
+                    namespace="reqstatus", action="lookup", arg=request.id, page=0
+                ),
+            )
+        ]
+        for request in miss_requests
+    ]
+    return inline_keyboard(rows)
 
 
 @dataclass(frozen=True)
@@ -257,10 +281,13 @@ async def create_request(
     segments = split_positions(source_text)
     created: list[Request] = []
     total_sent = 0
+    rfq_off = not get_settings().supplier_rfq_enabled
+    misses: list[tuple[Request, Reason]] = []
 
     # A3: мультипозиционная заявка сразу получает подтверждение приёма;
     # нормализация и рассылка идут дальше (в async-режиме — в worker).
-    if len(segments) > 1:
+    # В режиме «цены из прайса» итоговый ответ уходит одной сводкой после поиска.
+    if len(segments) > 1 and not rfq_off:
         await notify_request_staff(
             session,
             employee_id=employee_id,
@@ -292,6 +319,16 @@ async def create_request(
 
     for request in created:
         category = str((request.normalized_json or {}).get("category") or "unknown")
+        if rfq_off:
+            if await publish_price_list_price_safe(session, request):
+                continue
+            lookup = await lookup_approved_price_list(
+                session, canonical_sku_key=request.canonical_sku_key or ""
+            )
+            reason = lookup.reason or Reason("no_approved_price_list")
+            request.price_state = RequestPriceState.unresolved
+            misses.append((request, reason))
+            continue
         if await publish_price_list_price_safe(session, request):
             continue
         await offer_channel_price_safe(session, request, telegram=telegram)
@@ -336,6 +373,40 @@ async def create_request(
                     kind="ask",
                     failed_block="\n".join(failed_lines),
                 ),
+                telegram=telegram,
+            )
+
+    if rfq_off:
+        # Итоговый ответ сотруднику: цены из прайса или сводка промахов с кнопками.
+        if misses:
+            lines_block = "\n".join(
+                render_template(
+                    "ask_lookup_miss_line",
+                    request_id=miss_request.id,
+                    source_text=miss_request.source_text,
+                    reason_text=reason.plain(),
+                )
+                for miss_request, reason in misses
+            )
+            await notify_request_staff(
+                session,
+                employee_id=employee_id,
+                client_group_id=group_chat_id,
+                text=render_template("ask_lookup_miss", lines_block=lines_block),
+                telegram=telegram,
+                reply_markup=lookup_miss_keyboard([item for item, _ in misses]),
+            )
+        elif created:
+            if len(created) == 1:
+                ack = render_template("ask_price_list_answered", request_id=created[0].id)
+            else:
+                ids = ", ".join(f"#{item.id}" for item in created)
+                ack = render_template("ask_price_list_answered_multi", request_ids=ids)
+            await notify_request_staff(
+                session,
+                employee_id=employee_id,
+                client_group_id=group_chat_id,
+                text=ack,
                 telegram=telegram,
             )
 

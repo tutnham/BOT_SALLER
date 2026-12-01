@@ -132,12 +132,50 @@ async def handle_batch_callback(
                 expected_version=expected_version,
                 telegram=telegram,
             )
+            from app.config import get_settings
+            from app.db.models import RequestPriceState, RequestStatus
+            from app.services.parser_diagnostics import Reason
+            from app.services.price_service import lookup_approved_price_list
+            from app.services.request_service import lookup_miss_keyboard
+
+            rfq_off = not get_settings().supplier_rfq_enabled
             await telegram.send_message(
                 chat_id,
                 render_template("batch_status_card", batch_id=batch.id, items_total=batch.items_total,
-                                known_today=batch.items_priced, awaiting=batch.items_total,
+                                known_today=batch.items_priced, awaiting=0 if rfq_off else batch.items_total,
                                 unresolved=batch.items_unresolved, ready=0, no_price=0),
             )
+            if rfq_off:
+                misses = [
+                    r
+                    for r in batch.requests
+                    if r.price_state == RequestPriceState.unresolved.value
+                    and r.status not in (RequestStatus.closed, RequestStatus.cancelled)
+                ]
+                if misses:
+                    lines = [
+                        render_template(
+                            "ask_lookup_miss_line",
+                            request_id=miss.id,
+                            source_text=miss.source_text,
+                            reason_text=(
+                                (
+                                    await lookup_approved_price_list(
+                                        session,
+                                        canonical_sku_key=miss.canonical_sku_key or "",
+                                    )
+                                ).reason
+                                or Reason("no_approved_price_list")
+                            ).plain(),
+                        )
+                        for miss in misses
+                    ]
+                    lines_block = "\n".join(lines)
+                    await telegram.send_message(
+                        chat_id,
+                        render_template("ask_lookup_miss", lines_block=lines_block),
+                        reply_markup=lookup_miss_keyboard(misses),
+                    )
         elif data.action == "cancel":
             await cancel_batch(session, batch=batch, expected_version=expected_version)
             await telegram.send_message(chat_id, f"Заявка-пакет #{batch.id} отменена.")
