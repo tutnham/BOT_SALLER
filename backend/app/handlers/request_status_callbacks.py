@@ -127,7 +127,7 @@ async def handle_request_status_callback(
         from app.services.first_price_publication_service import (
             publish_price_list_price_safe,
         )
-        from app.services.parser_diagnostics import Reason
+        from app.services.parser_diagnostics import Reason, record_lookup_misses
         from app.services.price_service import lookup_approved_price_list
 
         published = await publish_price_list_price_safe(session, request)
@@ -138,6 +138,7 @@ async def handle_request_status_callback(
                 session, canonical_sku_key=request.canonical_sku_key or ""
             )
             reason = lookup.reason or Reason("no_approved_price_list")
+            await record_lookup_misses(session, telegram, [(request, reason)])
             await telegram.answer_callback_query(
                 callback_id,
                 text=render_template(

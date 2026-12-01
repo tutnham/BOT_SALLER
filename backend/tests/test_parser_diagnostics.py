@@ -16,6 +16,7 @@ from app.services.parser_diagnostics import (
     Reason,
     classify_price_lookup_miss,
     diagnose_morning_price,
+    diagnose_partial_drop,
     format_last_alert_lines,
     format_reason_lines,
     last_alert_codes,
@@ -213,3 +214,41 @@ def test_price_list_stale_detail_mentions_hours() -> None:
     assert reason is not None
     assert "30 ч" in reason.plain()
     assert "26 ч" in reason.plain()
+
+
+def _partial_drop(**overrides):
+    kwargs = {"aggregated_items": 3, "draft_items": 2, "ratio": 0.30}
+    kwargs.update(overrides)
+    return diagnose_partial_drop(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_code"),
+    [
+        ({"aggregated_items": 0, "draft_items": 0}, None),
+        ({"aggregated_items": 5, "draft_items": 0}, None),
+        ({"aggregated_items": 0, "draft_items": 5}, None),
+        ({"draft_items": 3}, None),
+        ({"aggregated_items": 10, "draft_items": 9}, None),
+        ({"aggregated_items": 10, "draft_items": 7}, "partial_price_drop"),
+        ({"aggregated_items": 3, "draft_items": 2}, "partial_price_drop"),
+    ],
+)
+def test_diagnose_partial_drop(overrides: dict, expected_code: str | None) -> None:
+    reason = _partial_drop(**overrides)
+
+    if expected_code is None:
+        assert reason is None
+        return
+    assert reason is not None
+    assert reason.code == expected_code
+    assert "потеряно" in reason.plain()
+
+
+def test_partial_drop_boundary_ratio_triggers() -> None:
+    # 3 из 10 = ровно 30% — порог достижение, алерт уходит.
+    reason = _partial_drop(aggregated_items=10, draft_items=7, ratio=0.30)
+
+    assert reason is not None
+    assert reason.code == "partial_price_drop"
+    assert "потеряно 3 из 10 (30%)" in reason.plain()

@@ -29,6 +29,7 @@ _ALERT_KEY_PREFIX = "morning_price_alert:"
 _SCREEN_ALERT_WINDOW = timedelta(hours=24)
 _SCREEN_ALERT_LIMIT = 5
 _PRICE_SANITY_PREFIX = "price_sanity:"
+_PRICE_LOOKUP_MISS_PREFIX = "price_lookup_miss:"
 
 # Токены classify_parser_error → коды причин.
 _FAULT_REASONS = {
@@ -87,6 +88,9 @@ REASONS: dict[str, str] = {
     "price_list_stale": "прайс старше лимита PRICE_LIST_MAX_AGE_HOURS — цену клиенту не даём",
     "sku_not_in_price_list": "этого SKU нет в утверждённом прайсе",
     "sku_no_purchase_source": "позиция есть в прайсе, но закуп для неё не записан",
+    "partial_price_drop": (
+        "часть товаров из каналов не попала в черновик — проверьте наценки"
+    ),
 }
 
 
@@ -190,6 +194,27 @@ def diagnose_morning_price(
     return reasons
 
 
+def diagnose_partial_drop(
+    *,
+    aggregated_items: int,
+    draft_items: int,
+    ratio: float,
+) -> Reason | None:
+    """Чистая функция: заметная доля товаров выпала из черновика на наценках."""
+    if aggregated_items <= 0 or draft_items <= 0:
+        return None
+    dropped = aggregated_items - draft_items
+    if dropped <= 0:
+        return None
+    share = dropped / aggregated_items
+    if share < ratio:
+        return None
+    return Reason(
+        "partial_price_drop",
+        f"потеряно {dropped} из {aggregated_items} ({share:.0%})",
+    )
+
+
 def classify_price_lookup_miss(
     *,
     has_sku_key: bool,
@@ -280,34 +305,82 @@ async def alert_reasons(
 async def record_price_sanity_counters(session: AsyncSession, stats: ParseStats) -> None:
     """Дневные счётчики price_sanity:<date>:<code> — копятся за день."""
 
-    today = datetime.now(UTC).date().isoformat()
     for code, value in (
         ("llm_skipped_price_like_posts", stats.llm_empty_with_tokens),
         ("regex_fallback_rows", stats.regex_fallback_rows),
     ):
         if value <= 0:
             continue
-        key = f"{_PRICE_SANITY_PREFIX}{today}:{code}"
-        raw = await app_settings_service.get_setting(session, key)
-        try:
-            current = int(raw or 0)
-        except ValueError:
-            current = 0
-        await app_settings_service.set_setting(session, key, str(current + value))
+        await _increment_daily_counter(session, _PRICE_SANITY_PREFIX, code, value)
     await session.flush()
+
+
+async def _increment_daily_counter(
+    session: AsyncSession,
+    prefix: str,
+    code: str,
+    add: int,
+) -> None:
+    key = f"{prefix}{datetime.now(UTC).date().isoformat()}:{code}"
+    raw = await app_settings_service.get_setting(session, key)
+    try:
+        current = int(raw or 0)
+    except ValueError:
+        current = 0
+    await app_settings_service.set_setting(session, key, str(current + add))
+
+
+async def daily_counter_counts(session: AsyncSession, prefix: str) -> dict[str, int]:
+    """Счётчики вида ``prefix:<date>:<code>`` за сегодня."""
+
+    full_prefix = f"{prefix}{datetime.now(UTC).date().isoformat()}:"
+    result = await session.execute(
+        select(AppSetting.key, AppSetting.value).where(AppSetting.key.startswith(full_prefix))
+    )
+    counts: dict[str, int] = {}
+    for key, value in result.all():
+        try:
+            counts[key.removeprefix(full_prefix)] = int(value or 0)
+        except ValueError:
+            continue
+    return counts
 
 
 async def price_sanity_counts(session: AsyncSession) -> dict[str, int]:
     """Сегодняшние счётчики деградации разбора для экрана «Парсер»."""
 
-    prefix = f"{_PRICE_SANITY_PREFIX}{datetime.now(UTC).date().isoformat()}:"
-    result = await session.execute(
-        select(AppSetting.key, AppSetting.value).where(AppSetting.key.startswith(prefix))
+    return await daily_counter_counts(session, _PRICE_SANITY_PREFIX)
+
+
+async def price_lookup_miss_counts(session: AsyncSession) -> dict[str, int]:
+    """Сегодняшние промахи мгновенной цены по кодам причин."""
+
+    return await daily_counter_counts(session, _PRICE_LOOKUP_MISS_PREFIX)
+
+
+async def record_lookup_misses(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    misses: list[tuple[object, Reason]],
+) -> None:
+    """Счётчики промахов мгновенной цены + дедуп-алерт операторам по коду.
+
+    Сотруднику подробности уходит отдельно (карточка/сводка); здесь только
+    дневной счётчик по коду причины и один алерт на код в окне дедупликации.
+    """
+    if not misses:
+        return
+
+    counted: dict[str, int] = {}
+    for _obj, reason in misses:
+        counted[reason.code] = counted.get(reason.code, 0) + 1
+    for code, add in counted.items():
+        await _increment_daily_counter(session, _PRICE_LOOKUP_MISS_PREFIX, code, add)
+    await session.flush()
+
+    await alert_reasons(
+        session,
+        telegram,
+        [Reason(code, f"заявок: {add}") for code, add in counted.items()],
+        template="alert_lookup_miss",
     )
-    counts: dict[str, int] = {}
-    for key, value in result.all():
-        try:
-            counts[key.removeprefix(prefix)] = int(value or 0)
-        except ValueError:
-            continue
-    return counts

@@ -111,6 +111,9 @@ class Settings(BaseSettings):
     # и часы дня, в которые джоб вообще выполняется.
     price_sync_interval_minutes: int = 30
     price_sync_cron_hours: str = "12-20"
+    # Доля товаров, выпавших из черновика между агрегатом и наценками,
+    # при которой оператору уходит алерт о частичной потере (0..1).
+    price_drop_alert_ratio: float = 0.30
     # Цены ботов поставщиков. По умолчанию выключено: приём, публикация, business и клики.
     supplier_bot_ingest_enabled: bool = False
     supplier_bot_auto_publish_enabled: bool = False

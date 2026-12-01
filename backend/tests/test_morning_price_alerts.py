@@ -186,6 +186,76 @@ async def test_draft_present_sends_no_alert(
 
 
 @pytest.mark.asyncio
+async def test_partial_drop_alerts_but_draft_still_created(
+    db_session: AsyncSession,
+    seed_channel_supplier: Supplier,
+    seed_markup_rules,
+    mock_telegram: MockTelegramClient,
+) -> None:
+    """Pixel без правила наценки выпадает из черновика — алерт, но черновик есть."""
+    from app.services.markup_service import load_rules
+    from app.services.price_service import (
+        IngestStats,
+        _draft_or_alert,
+        build_draft_items,
+    )
+
+    invalidate_markup_rules_cache()
+    rules = await load_rules(db_session)
+    aggregated = [
+        {
+            "sku_key": "iphone 15|256GB|black||",
+            "model": "iPhone 15",
+            "storage": "256GB",
+            "color": "Black",
+            "region": None,
+            "sim": None,
+            "min_price": Decimal("70000"),
+            "currency": "RUB",
+        },
+        {
+            "sku_key": "iphone 15|128GB|blue||",
+            "model": "iPhone 15",
+            "storage": "128GB",
+            "color": "Blue",
+            "region": None,
+            "sim": None,
+            "min_price": Decimal("65000"),
+            "currency": "RUB",
+        },
+        {
+            "sku_key": "pixel 9|128GB|||",
+            "model": "Pixel 9",
+            "storage": "128GB",
+            "color": None,
+            "region": None,
+            "sim": None,
+            "min_price": Decimal("60000"),
+            "currency": "RUB",
+        },
+    ]
+    draft_items = build_draft_items(aggregated, rules, Decimal("500"))
+    assert len(draft_items) == 2
+
+    result = await _draft_or_alert(
+        db_session,
+        mock_telegram,
+        result={"status": "ok", "draft_id": None},
+        stats=IngestStats(raw_new=0, degraded=0, channels_checked=1, posts_seen=3),
+        draft_items=draft_items,
+        review_sources=[],
+        aggregated_items=len(aggregated),
+        unparsed_raw=0,
+        low_confidence=0,
+    )
+
+    assert result["draft_id"] is not None
+    assert result["reason"] == ["partial_price_drop"]
+    alerts = [text for _chat, text, _m in mock_telegram.sent if "[ALERT]" in text]
+    assert any("потеряно 1 из 3" in text for text in alerts)
+
+
+@pytest.mark.asyncio
 async def test_failed_delivery_does_not_stamp_dedupe(
     db_session: AsyncSession,
     seed_channel_supplier: Supplier,

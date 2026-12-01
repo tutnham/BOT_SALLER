@@ -3,11 +3,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import RequestBatchStatus
 from app.handlers.batch_callbacks import handle_batch_callback, send_batch_preview
+from app.llm.client import set_llm_client
 from app.services.batch_request_service import (
     BatchNotEditableError,
     cancel_batch,
     create_draft_batch,
 )
+from app.services.parser_diagnostics import price_lookup_miss_counts
 from tests.conftest import MockTelegramClient
 
 
@@ -76,3 +78,40 @@ async def test_send_preview(
     )
     assert telegram.sent
     assert "Заявка-пакет" in telegram.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_confirm_miss_records_lookup_counter(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_client_group,
+    mock_llm,
+    rfq_off: None,
+) -> None:
+    batch = await create_draft_batch(
+        db_session,
+        group_chat_id=seed_client_group.chat_id,
+        employee_id=seed_employee.id,
+        source_text="iPhone 16 128GB Blue",
+    )
+    telegram = MockTelegramClient()
+    set_llm_client(mock_llm)
+    try:
+        result = await handle_batch_callback(
+            db_session,
+            {
+                "id": "cb-miss-1",
+                "from": {"id": seed_employee.telegram_id},
+                "message": {"chat": {"id": seed_client_group.chat_id, "type": "supergroup"}},
+                "data": f"batch:confirm:{batch.id}:{batch.version}",
+            },
+            telegram=telegram,
+        )
+    finally:
+        set_llm_client(None)
+
+    assert result == "ok"
+    assert any("Цена в прайсе не найдена" in text for _chat, text, _m in telegram.sent)
+    counts = await price_lookup_miss_counts(db_session)
+    assert counts["no_approved_price_list"] == 1
+    assert any("[ALERT]" in text for _chat, text, _m in telegram.sent)

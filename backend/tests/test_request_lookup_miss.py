@@ -12,7 +12,9 @@ from app.db.models import (
     RequestPriceState,
     TelegramOutbox,
 )
+from app.handlers.request_status_callbacks import handle_request_status_callback
 from app.llm.client import set_llm_client
+from app.services.parser_diagnostics import price_lookup_miss_counts
 from app.services.request_service import create_request
 from tests.conftest import MockLLMClient, MockTelegramClient
 from tests.test_channel_sku_price_projection import KEY_15
@@ -203,3 +205,91 @@ async def test_rfq_off_multi_position_reports_miss_only(
     text = staff[0][1]
     assert f"#{miss.id}" in text
     assert "нет в утверждённом прайсе" in text
+
+
+@pytest.mark.asyncio
+async def test_miss_records_counter_and_operator_alert(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 16 128GB Blue",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+
+    counts = await price_lookup_miss_counts(db_session)
+    assert counts["no_approved_price_list"] == 1
+    alerts_after_first = [
+        (chat, text) for chat, text, _m in mock_telegram.sent if "[ALERT]" in text
+    ]
+    assert any("не найдена" in text for _chat, text in alerts_after_first)
+
+    set_llm_client(mock_llm)
+    try:
+        await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 16 256GB Blue",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+
+    counts = await price_lookup_miss_counts(db_session)
+    assert counts["no_approved_price_list"] == 2
+    alerts_after_second = [
+        (chat, text) for chat, text, _m in mock_telegram.sent if "[ALERT]" in text
+    ]
+    assert len(alerts_after_second) == len(alerts_after_first)
+
+
+@pytest.mark.asyncio
+async def test_lookup_retry_miss_records_counter(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 16 128GB Blue",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+    request = outcome.requests[0]
+    assert await price_lookup_miss_counts(db_session) == {"no_approved_price_list": 1}
+
+    await handle_request_status_callback(
+        db_session,
+        {
+            "id": "cb-lookup-1",
+            "from": {"id": seed_employee_telegram_id},
+            "data": f"reqstatus:lookup:{request.id}:0",
+            "message": {"chat": {"id": seed_employee_telegram_id, "type": "private"}},
+        },
+        telegram=mock_telegram,
+    )
+
+    counts = await price_lookup_miss_counts(db_session)
+    assert counts["no_approved_price_list"] == 2

@@ -68,6 +68,7 @@ from app.services.parser_diagnostics import (
     alert_morning_price,
     alert_reasons,
     diagnose_morning_price,
+    diagnose_partial_drop,
     record_price_sanity_counters,
 )
 from app.services.publish_channel_service import resolve_publish_targets
@@ -1594,6 +1595,19 @@ async def _draft_or_alert(
         # markup_prompt_rule_ids уже в result: владелец получит вопрос о наценке
         # и без черновика (jobs.run_morning_price читает их отдельно).
         return result
+
+    # Черновик всё равно создаётся, но заметную потерю строк на наценках молча
+    # не проходим: оператору уходит алерт о частичной потере.
+    drop_reason = diagnose_partial_drop(
+        aggregated_items=aggregated_items,
+        draft_items=len(draft_items),
+        ratio=settings.price_drop_alert_ratio,
+    )
+    if drop_reason is not None:
+        result.setdefault("reason", []).append(drop_reason.code)
+        await alert_reasons(
+            session, telegram, [drop_reason], template="alert_morning_price_partial"
+        )
 
     existing = await _find_identical_pending_draft(session, draft_items)
     if existing is not None:

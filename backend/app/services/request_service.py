@@ -31,7 +31,7 @@ from app.parsers.request_normalizer import parse_request_text
 from app.services.alert_service import notify_operators, notify_request_staff
 from app.services.channel_sku_price_service import offer_channel_price_safe
 from app.services.first_price_publication_service import publish_price_list_price_safe
-from app.services.parser_diagnostics import Reason
+from app.services.parser_diagnostics import Reason, record_lookup_misses
 from app.services.price_service import lookup_approved_price_list
 from app.services.product_classifier import resolve_product_category, split_positions
 from app.services.routing_service import resolve_rfq_targets
@@ -379,6 +379,7 @@ async def create_request(
     if rfq_off:
         # Итоговый ответ сотруднику: цены из прайса или сводка промахов с кнопками.
         if misses:
+            await record_lookup_misses(session, telegram, misses)
             lines_block = "\n".join(
                 render_template(
                     "ask_lookup_miss_line",

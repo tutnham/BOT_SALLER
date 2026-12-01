@@ -134,7 +134,7 @@ async def handle_batch_callback(
             )
             from app.config import get_settings
             from app.db.models import RequestPriceState, RequestStatus
-            from app.services.parser_diagnostics import Reason
+            from app.services.parser_diagnostics import Reason, record_lookup_misses
             from app.services.price_service import lookup_approved_price_list
             from app.services.request_service import lookup_miss_keyboard
 
@@ -146,36 +146,40 @@ async def handle_batch_callback(
                                 unresolved=batch.items_unresolved, ready=0, no_price=0),
             )
             if rfq_off:
-                misses = [
+                unresolved = [
                     r
                     for r in batch.requests
                     if r.price_state == RequestPriceState.unresolved.value
                     and r.status not in (RequestStatus.closed, RequestStatus.cancelled)
                 ]
-                if misses:
+                if unresolved:
+                    miss_pairs: list[tuple[object, Reason]] = []
+                    for miss in unresolved:
+                        lookup = await lookup_approved_price_list(
+                            session,
+                            canonical_sku_key=miss.canonical_sku_key or "",
+                        )
+                        miss_pairs.append(
+                            (miss, lookup.reason or Reason("no_approved_price_list"))
+                        )
                     lines = [
                         render_template(
                             "ask_lookup_miss_line",
                             request_id=miss.id,
                             source_text=miss.source_text,
-                            reason_text=(
-                                (
-                                    await lookup_approved_price_list(
-                                        session,
-                                        canonical_sku_key=miss.canonical_sku_key or "",
-                                    )
-                                ).reason
-                                or Reason("no_approved_price_list")
-                            ).plain(),
+                            reason_text=reason.plain(),
                         )
-                        for miss in misses
+                        for miss, reason in miss_pairs
                     ]
                     lines_block = "\n".join(lines)
                     await telegram.send_message(
                         chat_id,
                         render_template("ask_lookup_miss", lines_block=lines_block),
-                        reply_markup=lookup_miss_keyboard(misses),
+                        reply_markup=lookup_miss_keyboard(
+                            [miss for miss, _reason in miss_pairs]
+                        ),
                     )
+                    await record_lookup_misses(session, telegram, miss_pairs)
         elif data.action == "cancel":
             await cancel_batch(session, batch=batch, expected_version=expected_version)
             await telegram.send_message(chat_id, f"Заявка-пакет #{batch.id} отменена.")

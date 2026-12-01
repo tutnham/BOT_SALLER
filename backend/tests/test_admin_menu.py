@@ -1885,12 +1885,26 @@ async def test_parser_prices_tab_shows_regex_fallback_sanity(
     seed_owner: Owner,
     mock_telegram,
 ) -> None:
-    from app.services.parser_diagnostics import record_price_sanity_counters
+    from app.services.parser_diagnostics import (
+        Reason,
+        record_lookup_misses,
+        record_price_sanity_counters,
+    )
     from app.services.price_service import ParseStats
+
+    from tests.conftest import MockTelegramClient
 
     await record_price_sanity_counters(
         db_session,
         ParseStats(inserted=1, llm_empty_with_tokens=2, regex_fallback_rows=1),
+    )
+    await record_lookup_misses(
+        db_session,
+        MockTelegramClient(),
+        [
+            (object(), Reason("sku_not_in_price_list")),
+            (object(), Reason("sku_not_in_price_list")),
+        ],
     )
     await db_session.flush()
 
@@ -1909,6 +1923,8 @@ async def test_parser_prices_tab_shows_regex_fallback_sanity(
     assert "⚠ без LLM за сегодня" in text
     assert "llm_skipped_price_like_posts: 2" in text
     assert "regex_fallback_rows: 1" in text
+    assert "Промахи поиска цены за сегодня" in text
+    assert "sku_not_in_price_list: 2" in text
 
 
 @pytest.mark.asyncio
