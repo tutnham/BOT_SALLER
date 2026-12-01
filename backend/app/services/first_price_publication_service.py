@@ -210,10 +210,13 @@ async def publish_price_list_price(
 
 async def publish_price_list_price_safe(session: AsyncSession, request: Request) -> bool:
     """Price lookup must not break the existing supplier request fallback."""
+    request_id = request.id
     try:
-        return await publish_price_list_price(session, request=request)
+        async with session.begin_nested():
+            return await publish_price_list_price(session, request=request)
     except Exception:
-        logger.exception("price_list_instant_answer_failed request_id={}", request.id)
+        logger.exception("price_list_instant_answer_failed request_id={}", request_id)
+        await session.refresh(request)
         return False
 
 

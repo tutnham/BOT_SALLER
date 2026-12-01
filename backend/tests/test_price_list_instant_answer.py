@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -19,6 +19,7 @@ from app.db.models import (
     RequestPriceSelection,
     RequestPriceState,
     Supplier,
+    SupplierRfqBatch,
     SupplierRfqBatchItem,
     TelegramOutbox,
 )
@@ -102,9 +103,28 @@ def _enable_instant(monkeypatch: pytest.MonkeyPatch) -> None:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+async def _isolate_approved_drafts(db_session: AsyncSession) -> None:
+    await db_session.execute(delete(PriceListDraft))
+    await db_session.flush()
+
+
 @pytest.mark.asyncio
-async def test_lookup_bridges_strict_draft_key(db_session: AsyncSession) -> None:
+async def test_lookup_rejects_item_without_matching_purchase_source(
+    db_session: AsyncSession,
+) -> None:
     draft = await _approved_draft(db_session)
+    draft.review_sources = [{"sku_key": "other|sku|key|here|*", "purchase": "1.00"}]
+    await db_session.flush()
+    assert await find_approved_price_list_price(db_session, canonical_sku_key=KEY_15) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["approved", "approved_partial", "approved_queued"])
+async def test_lookup_bridges_strict_draft_key(
+    db_session: AsyncSession, status: str
+) -> None:
+    draft = await _approved_draft(db_session, status=status)
     match = await find_approved_price_list_price(db_session, canonical_sku_key=KEY_15)
     assert match is not None
     assert match.draft_id == draft.id
@@ -140,8 +160,19 @@ async def test_create_request_publishes_price_and_skips_suppliers(
     assert outcome.sent_count == 0
     assert request.price_state == RequestPriceState.published
     assert request.requested_qty == 1
-    assert (await db_session.scalars(select(MessageOut).where(MessageOut.kind == MessageKind.ask))).all() == []
-    rows = (await db_session.scalars(select(TelegramOutbox))).all()
+    assert (
+        await db_session.scalars(
+            select(MessageOut).where(
+                MessageOut.kind == MessageKind.ask,
+                MessageOut.request_id == request.id,
+            )
+        )
+    ).all() == []
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
     assert len(rows) == 1
     assert rows[0].text == "По вашему запросу\nЦена: 100500 ₽"
     assert rows[0].dedupe_key == f"request:{request.id}:price-list"
@@ -183,8 +214,57 @@ async def test_missing_usable_price_falls_back_to_supplier_request(
     finally:
         set_llm_client(None)
     assert outcome.sent_count >= 1
-    assert outcome.requests[0].price_state != RequestPriceState.published
-    assert (await db_session.scalars(select(TelegramOutbox))).all() == []
+    request = outcome.requests[0]
+    assert request.price_state != RequestPriceState.published
+    assert (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all() == []
+
+
+@pytest.mark.asyncio
+async def test_publication_failure_rolls_back_and_keeps_supplier_fallback(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    instant_answer_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_audit(*args, **kwargs) -> None:
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr("app.services.audit_service.record_audit", fail_audit)
+    await _approved_draft(db_session)
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 15 256GB Black",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+    assert outcome.sent_count >= 1
+    request = outcome.requests[0]
+    assert request.price_state != RequestPriceState.published
+    assert (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all() == []
+    assert (
+        await db_session.scalars(
+            select(RequestPriceSelection).where(
+                RequestPriceSelection.request_id == request.id
+            )
+        )
+    ).all() == []
 
 
 @pytest.mark.asyncio
@@ -203,7 +283,11 @@ async def test_latest_approval_wins_and_publication_is_idempotent(
     request = await _request(db_session, seed_employee.id, seed_group_chat_id)
     assert await publish_price_list_price(db_session, request=request) is True
     assert await publish_price_list_price(db_session, request=request) is False
-    rows = (await db_session.scalars(select(TelegramOutbox))).all()
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
     assert len(rows) == 1
     assert "99900" in rows[0].text
 
@@ -243,10 +327,21 @@ async def test_cheaper_channel_reprice_and_staff_only_below_purchase(
     try:
         await _seed_channel(db_session, mock_llm, seed_channel_supplier, 100200)
         now = datetime.now(UTC)
-        fresh = await db_session.scalar(select(ChannelSkuPrice))
+        fresh = await db_session.scalar(
+            select(ChannelSkuPrice).where(
+                ChannelSkuPrice.canonical_sku_key == KEY_15,
+                ChannelSkuPrice.invalidated_at.is_(None),
+                ChannelSkuPrice.expires_at > now,
+            )
+        )
         assert fresh is not None
         assert fresh.client_unit_price == Decimal("100700.00"), fresh.client_unit_price
-        published = await db_session.scalar(select(RequestPriceSelection).where(RequestPriceSelection.status == "published"))
+        published = await db_session.scalar(
+            select(RequestPriceSelection).where(
+                RequestPriceSelection.request_id == request.id,
+                RequestPriceSelection.status == "published",
+            )
+        )
         from app.services.channel_sku_price_service import get_fresh_channel_price
         fresh_lookup = await get_fresh_channel_price(db_session, canonical_sku_key=KEY_15, now=now)
         assert fresh_lookup is not None and fresh_lookup.client_unit_price == Decimal("100700.00"), fresh_lookup
@@ -255,7 +350,11 @@ async def test_cheaper_channel_reprice_and_staff_only_below_purchase(
         assert await publish_cheaper_channel_price(
             db_session, telegram=mock_telegram, request_id=request.id, now=now
         ) == "published"
-        rows = (await db_session.scalars(select(TelegramOutbox))).all()
+        rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
         assert len(rows) == 2
         assert "100700" in rows[-1].text
         assert await publish_cheaper_channel_price(
@@ -263,7 +362,13 @@ async def test_cheaper_channel_reprice_and_staff_only_below_purchase(
         ) == "no_better"
 
         # A lower purchase price stays staff-only and cannot replace the client price.
-        fresh = await db_session.scalar(select(ChannelSkuPrice))
+        fresh = await db_session.scalar(
+            select(ChannelSkuPrice).where(
+                ChannelSkuPrice.canonical_sku_key == KEY_15,
+                ChannelSkuPrice.invalidated_at.is_(None),
+                ChannelSkuPrice.expires_at > now,
+            )
+        )
         assert fresh is not None
         fresh.purchase_unit_price = Decimal("99000")
         fresh.client_unit_price = Decimal("99500")
@@ -271,7 +376,15 @@ async def test_cheaper_channel_reprice_and_staff_only_below_purchase(
         assert await publish_cheaper_channel_price(
             db_session, telegram=mock_telegram, request_id=request.id, now=now
         ) == "below_purchase"
-        assert len((await db_session.scalars(select(TelegramOutbox))).all()) == 2
+        assert len(
+            (
+                await db_session.scalars(
+                    select(TelegramOutbox).where(
+                        TelegramOutbox.request_id == request.id
+                    )
+                )
+            ).all()
+        ) == 2
         assert mock_telegram.ephemeral_message_parameters[-1] is not None
     finally:
         set_llm_client(None)
@@ -310,6 +423,53 @@ async def test_batch_skips_rfq_only_for_price_list_match(
     assert matched.price_state == RequestPriceState.published
     assert matched.id not in rfq_requests
     assert unmatched.id in rfq_requests
+
+
+@pytest.mark.asyncio
+async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_client_group,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    instant_answer_on: None,
+) -> None:
+    from app.services.batch_request_service import confirm_batch, create_draft_batch
+
+    await _approved_draft(db_session)
+    batch = await create_draft_batch(
+        db_session,
+        group_chat_id=seed_client_group.chat_id,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black",
+    )
+    await confirm_batch(
+        db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
+    )
+    request_ids = [item.id for item in batch.requests]
+    outbox_before = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id.in_(request_ids))
+        )
+    ).all()
+    rfq_batches_before = (
+        await db_session.scalars(
+            select(SupplierRfqBatch).where(SupplierRfqBatch.batch_id == batch.id)
+        )
+    ).all()
+    await confirm_batch(
+        db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
+    )
+    assert (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id.in_(request_ids))
+        )
+    ).all() == outbox_before
+    assert (
+        await db_session.scalars(
+            select(SupplierRfqBatch).where(SupplierRfqBatch.batch_id == batch.id)
+        )
+    ).all() == rfq_batches_before
 
 
 @pytest.mark.asyncio
@@ -381,7 +541,11 @@ async def test_cheaper_command_rejects_request_from_another_group(
     }
     telegram = MockTelegramClient()
     assert await handle_employee_message(db_session, message, telegram=telegram) == "ok"
-    assert (await db_session.scalars(select(TelegramOutbox))).all() == []
+    assert (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all() == []
     assert len(telegram.sent) == 1
     assert telegram.sent[0][0] == seed_employee_telegram_id
     assert "не найдена" in telegram.sent[0][1]

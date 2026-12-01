@@ -903,7 +903,7 @@ class ApprovedPriceListMatch:
     draft_id: int
     sku_key: str
     client_price: Decimal
-    purchase_price: Decimal | None
+    purchase_price: Decimal
 
 
 async def find_approved_price_list_price(
@@ -948,7 +948,9 @@ async def find_approved_price_list_price(
         try:
             client_price = Decimal(str(item["our_price"]))
             purchase_raw = purchase_by_sku.get(sku_key)
-            purchase = Decimal(str(purchase_raw)) if purchase_raw is not None else None
+            if purchase_raw is None:
+                continue
+            purchase = Decimal(str(purchase_raw))
         except (KeyError, InvalidOperation):
             continue
         matches.append(

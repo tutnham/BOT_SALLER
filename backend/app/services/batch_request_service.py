@@ -251,6 +251,8 @@ async def confirm_batch(
     settings = get_settings()
     deadline = datetime.now(UTC) + timedelta(minutes=settings.quote_collection_window_minutes)
     for request in sorted(batch.requests, key=lambda r: r.line_no or 0):
+        if request.price_state == RequestPriceState.published:
+            continue
         conf = request.normalization_confidence or 0.0
         if conf < settings.confidence_threshold:
             request.price_state = RequestPriceState.unresolved

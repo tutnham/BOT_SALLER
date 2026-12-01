@@ -85,8 +85,7 @@ ORDER BY created_at;
   через `bridge_parsed_to_canonical` и сравнивается с `requests.canonical_sku_key`.
   Цвет, память и регион не угадываются; не-iPhone и неизвестные модели дают фолбэк.
 - Клиентская цена — `items[].our_price`, закуп — `review_sources[].purchase`.
-  Пустой `review_sources` запрещает использование черновика: ручной прайс без
-  наценки содержит закуп и не должен уходить клиенту как розничная цена.
+  Пустой `review_sources` или отсутствие строки для того же `sku_key` запрещает использование позиции: ручной прайс без наценки содержит закуп и не должен уходить клиенту как розничная цена.
 - Прайс действует до следующего утверждения; отдельного TTL нет.
 - При совпадении создаётся `request_price_selections` (`status='published'`,
   `selection_reason='approved_price_list'`, ключ `request:{id}:price-list`) и одна
@@ -163,6 +162,8 @@ ORDER BY created_at;
 Пустая выборка — норма. Строки в `pending` дольше пары минут — воркер не работает.
 3. `GET /ready` → 200; при мёртвом воркере → 503 `reasons:["worker"]`.
 4. `GET /health/details` → `pending_client_prices`, `oldest_client_price_age_seconds`, `pending_price_publishes`, `oldest_price_publish_age_seconds`, `price_publish_via_outbox`; метрика `zakupki_outbox_pending` (пороги — `docs/OBSERVABILITY.md`).
+5. Мгновенный сценарий: `/ask` сотрудником с товаром из утверждённого прайса → в клиентской группе только «По вашему запросу\nЦена: X ₽», без RFQ поставщикам; сотруднику в личку приходит ack.
+6. `/cheaper N`: ниже клиентская цена → одна новая публичная цена; ниже закуп → публичного сообщения нет, только ephemeral персоналу и DM инициатору.
 
 ## Откат
 
