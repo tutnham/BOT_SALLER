@@ -1809,6 +1809,8 @@ async def test_main_menu_has_parser_button(
 
     hub_callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
     assert any(data.startswith("admin:parser:0:") for data in hub_callbacks)
+    assert any(data.startswith("admin:parser:2:") for data in hub_callbacks)
+    assert "Боты поставщиков" in _button_labels(_last_markup(mock_telegram))
 
 
 @pytest.mark.asyncio
@@ -1836,7 +1838,9 @@ async def test_parser_prices_tab_explains_empty_state(
     assert "Почему прайс пуст" not in text
     labels = _button_labels(_last_markup(mock_telegram))
     assert "Каналы и статус" in labels
+    assert "Боты-поставщик" in labels
     assert "▶ Запустить прайс" in labels
+    assert "Назад" in labels
 
 
 @pytest.mark.asyncio

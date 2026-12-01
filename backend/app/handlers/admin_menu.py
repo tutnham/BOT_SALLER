@@ -56,6 +56,14 @@ from app.utils.telegram import (
 from app.utils.whitelist import get_owner_by_telegram_id
 
 _PAGE_SIZE = 8
+
+
+def _back_row(action: str, arg: int = 0, page: int = 0) -> list[dict[str, Any]]:
+    """Один шаг к родителю и выход в корень. Корневые разделы эту строку не ставят."""
+    return [
+        menu_button("Назад", action, arg, page=page),
+        menu_button("В меню", "main_menu"),
+    ]
 _REQUEST_STATUS_LABELS = {
     RequestStatus.open: "новая",
     RequestStatus.awaiting_answers: "ждём ответы",
@@ -245,7 +253,7 @@ async def _dispatch_callback(
             chat_id=chat_id,
             text="Повтор поставлен в очередь." if outcome == "replayed" else "Строка уже закрыта.",
             message_id=message_id,
-            markup=inline_keyboard([[menu_button("К ошибкам", "dlq")]]),
+            markup=inline_keyboard([_back_row("dlq")]),
         )
         return
 
@@ -266,7 +274,7 @@ async def _dispatch_callback(
             chat_id=chat_id,
             text="Повтор поставлен в очередь." if outcome == "replayed" else "Строка уже закрыта.",
             message_id=message_id,
-            markup=inline_keyboard([[menu_button("К ошибкам", "dlq")]]),
+            markup=inline_keyboard([_back_row("dlq")]),
         )
         return
 
@@ -285,7 +293,7 @@ async def _dispatch_callback(
             chat_id=chat_id,
             text="Закрыто без повтора." if outcome == "resolved" else "Строка уже закрыта.",
             message_id=message_id,
-            markup=inline_keyboard([[menu_button("К ошибкам", "dlq")]]),
+            markup=inline_keyboard([_back_row("dlq")]),
         )
         return
 
@@ -514,7 +522,7 @@ async def _dispatch_callback(
                 chat_id=chat_id,
                 text=render_template("purge_request_not_found", request_id=cd.arg),
                 message_id=message_id,
-                markup=inline_keyboard([[menu_button("К заявкам", "requests")]]),
+                markup=inline_keyboard([_back_row("requests")]),
             )
             return
         except RequestNotOpenError:
@@ -559,7 +567,7 @@ async def _dispatch_callback(
             chat_id=chat_id,
             text=text,
             message_id=message_id,
-            markup=inline_keyboard([[menu_button("К заявкам", "requests", page=cd.page)]]),
+            markup=inline_keyboard([_back_row("requests", page=cd.page)]),
         )
         return
 
@@ -638,7 +646,7 @@ async def _dispatch_callback(
                 ),
                 message_id=message_id,
                 markup=inline_keyboard(
-                    [[menu_button("К сотруднику", "employee_detail", cd.arg)]]
+                    _back_row("employee_detail", cd.arg)
                 ),
             )
             return
@@ -647,7 +655,7 @@ async def _dispatch_callback(
             chat_id=chat_id,
             text=render_template("admin_employee_deleted", employee_id=employee.id),
             message_id=message_id,
-            markup=inline_keyboard([[menu_button("К сотрудникам", "employees")]]),
+            markup=inline_keyboard([_back_row("employees")]),
         )
         return
 
@@ -779,7 +787,7 @@ async def _dispatch_callback(
                 text=render_template("admin_price_channels_error", detail=str(exc)),
                 message_id=message_id,
                 markup=inline_keyboard(
-                    [[menu_button("К поставщику", "supplier_detail", supplier_id)]]
+                    _back_row("supplier_detail", supplier_id)
                 ),
             )
             return
@@ -796,7 +804,7 @@ async def _dispatch_callback(
                 text=render_template("admin_channel_not_ready"),
                 message_id=message_id,
                 markup=inline_keyboard(
-                    [[menu_button("К каналам", "supplier_channel", supplier_id)]]
+                    _back_row("supplier_channel", supplier_id)
                 ),
             )
             return
@@ -814,7 +822,7 @@ async def _dispatch_callback(
                 text=render_template("admin_channel_taken"),
                 message_id=message_id,
                 markup=inline_keyboard(
-                    [[menu_button("К каналам", "supplier_channel", supplier_id)]]
+                    _back_row("supplier_channel", supplier_id)
                 ),
             )
             return
@@ -923,8 +931,7 @@ async def _dispatch_callback(
             message_id=message_id,
             markup=inline_keyboard(
                 [
-                    [menu_button("К поставщику", "supplier_detail", cd.arg)],
-                    [menu_button("В меню", "main_menu")],
+                    _back_row("supplier_detail", cd.arg),
                 ]
             ),
         )
@@ -1038,7 +1045,7 @@ async def _dispatch_callback(
                 chat_id=chat_id,
                 text=render_template("admin_price_channel_delete_error"),
                 message_id=message_id,
-                markup=inline_keyboard([[menu_button("К каналам", "price_channels")]]),
+                markup=inline_keyboard([_back_row("price_channels")]),
             )
             return
         unbound = 0
@@ -1083,7 +1090,7 @@ async def _dispatch_callback(
                 chat_id=chat_id,
                 text=render_template("admin_price_channel_restore_error"),
                 message_id=message_id,
-                markup=inline_keyboard([[menu_button("К каналам", "price_channels")]]),
+                markup=inline_keyboard([_back_row("price_channels")]),
             )
             return
         notice = render_template(
@@ -1382,7 +1389,7 @@ async def _send_dlq_item(
             [
                 [menu_button("Повторить", go, row_id)],
                 [menu_button("Закрыть без повтора", ok, row_id)],
-                [menu_button("К ошибкам", "dlq")],
+                _back_row("dlq"),
             ]
         ),
     )
@@ -1429,6 +1436,7 @@ async def _send_price_hub(
         [menu_button("Каналы прайсов", "price_channels")],
         [menu_button("Публикация прайса", "publish_channels")],
         [menu_button("Парсер", "parser")],
+        [menu_button("Боты поставщиков", "parser", 2)],
         [menu_button("Наценки", "markup_list")],
         [menu_button("▶ Запустить прайс", "parser_run")],
         [menu_button("В меню", "main_menu")],
@@ -1547,7 +1555,7 @@ async def _send_request_detail(
     )
     rows.append(
         [
-            menu_button("К заявкам", "requests", page=list_page),
+            menu_button("Назад", "requests", page=list_page),
             menu_button("В меню", "main_menu"),
         ]
     )
@@ -1713,7 +1721,7 @@ async def _send_employee_detail(
             ),
         ],
         [menu_button("Удалить", "emp_del_ask", employee_id)],
-        [menu_button("К списку", "employees", page=0), menu_button("В меню", "main_menu")],
+        _back_row("employees"),
     ]
     await _send_or_edit(
         telegram,
@@ -1784,7 +1792,7 @@ async def _send_supplier_detail(
             menu_button("📡 Канал прайса", "supplier_channel", supplier_id),
         ],
         [menu_button("Удалить", "sup_del_ask", supplier_id)],
-        [menu_button("К списку", "suppliers", page=0), menu_button("В меню", "main_menu")],
+        _back_row("suppliers"),
     ]
     if rfq_on:
         rows.insert(2, [menu_button("🤖 Бот прайса", "supplier_bot", supplier_id)])
@@ -1843,7 +1851,7 @@ async def _send_supplier_categories(
                 )
             ]
         )
-    rows.append([menu_button("К поставщику", "supplier_detail", supplier_id)])
+    rows.append(_back_row("supplier_detail", supplier_id))
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -1873,9 +1881,7 @@ async def _send_supplier_channel_list(
             chat_id=chat_id,
             text=render_template("admin_price_channels_error", detail=str(exc)),
             message_id=message_id,
-            markup=inline_keyboard(
-                [[menu_button("К поставщику", "supplier_detail", supplier_id)]]
-            ),
+            markup=inline_keyboard([_back_row("supplier_detail", supplier_id)]),
         )
         return
 
@@ -1896,8 +1902,7 @@ async def _send_supplier_channel_list(
         )
     rows.append(
         [
-            menu_button("К поставщику", "supplier_detail", supplier_id),
-            menu_button("В меню", "main_menu"),
+            *_back_row("supplier_detail", supplier_id),
         ]
     )
     await _send_or_edit(
@@ -1936,7 +1941,7 @@ async def _send_supplier_chats(
             ]
         )
     rows.append(
-        [menu_button("К поставщику", "supplier_detail", supplier_id), menu_button("В меню", "main_menu")]
+        _back_row("supplier_detail", supplier_id)
     )
     await _send_or_edit(
         telegram,
@@ -2083,7 +2088,7 @@ async def _send_price_channels(
             chat_id=chat_id,
             text=text,
             message_id=message_id,
-            markup=inline_keyboard([[menu_button("В меню", "main_menu")]]),
+            markup=inline_keyboard([_back_row("price_hub")]),
         )
         return
 
@@ -2124,9 +2129,8 @@ async def _send_price_channels(
         lines.append(render_template("admin_price_channels_unbound_hint", count=unbound))
     channels_block = "\n".join(lines) if lines else "Список пуст."
 
-    rows.append(
-        [menu_button("➕ Добавить канал", "price_channel_add_start"), menu_button("В меню", "main_menu")]
-    )
+    rows.append([menu_button("➕ Добавить канал", "price_channel_add_start")])
+    rows.append(_back_row("price_hub"))
     text = render_template("admin_price_channels", channels_block=channels_block)
     if notice:
         text = f"{notice}\n\n{text}"
@@ -2167,12 +2171,8 @@ async def _send_publish_channels(
                 menu_button("Удалить", "publish_channel_delete", row.id),
             ]
         )
-    rows.append(
-        [
-            menu_button("➕ Добавить канал", "publish_channel_add_start"),
-            menu_button("В меню", "main_menu"),
-        ]
-    )
+    rows.append([menu_button("➕ Добавить канал", "publish_channel_add_start")])
+    rows.append(_back_row("price_hub"))
     text = render_template("admin_publish_channels", channels_block="\n".join(lines))
     if notice:
         text = f"{notice}\n\n{text}"
@@ -2217,14 +2217,11 @@ async def _send_price_channel_bind_list(
 
 
 _PARSER_TAB_LABELS = ("Цены", "Каналы и статус", "Боты-поставщик")
-_PARSER_TAB_LABELS_RFQ_OFF = ("Цены", "Каналы и статус")
 _BOT_TAB_INDEX = 2
 
 
 def _parser_tab_labels() -> tuple[str, ...]:
-    if get_settings().supplier_rfq_enabled:
-        return _PARSER_TAB_LABELS
-    return _PARSER_TAB_LABELS_RFQ_OFF
+    return _PARSER_TAB_LABELS
 _MANUAL_MORNING_PRICE_TIMEOUT = 1800.0
 _FULL_HISTORY_PULL_BUDGET = 900.0
 _PARSER_LINE_LIMIT = 120
@@ -2391,7 +2388,7 @@ async def _send_parser_screen(
             markup=inline_keyboard(
                 [
                     [menu_button("🔄 Повторить", "parser", tab)],
-                    [menu_button("В меню", "main_menu")],
+                    _back_row("price_hub"),
                 ]
             ),
         )
@@ -2424,7 +2421,7 @@ async def _send_parser_screen(
         rows.extend(await bot_tab_rows())
     else:
         rows.append([menu_button("▶ Запустить прайс", "parser_run", tab)])
-    rows.append([menu_button("В меню", "main_menu")])
+    rows.append(_back_row("price_hub"))
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -2749,7 +2746,7 @@ async def _handle_dialog_text(
             reply_markup=inline_keyboard(
                 [
                     [
-                        menu_button("К наценкам", "markup_list"),
+                        menu_button("Назад", "markup_list"),
                         menu_button("В меню", "main_menu"),
                     ]
                 ]
@@ -2813,7 +2810,7 @@ async def _handle_dialog_text(
             await telegram.send_message(
                 chat_id,
                 text_out,
-                reply_markup=inline_keyboard([[menu_button("К каналам", "price_channels")]]),
+                reply_markup=inline_keyboard([_back_row("price_channels")]),
             )
             return "ok"
         finally:

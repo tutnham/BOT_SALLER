@@ -271,7 +271,7 @@ async def send_markup_category(
     rows.append([menu_button("Добавить правило", "mk_add")])
     rows.append(
         [
-            menu_button("К наценкам", "markup_list"),
+            menu_button("Назад", "markup_list"),
             menu_button("В меню", "main_menu"),
         ]
     )
@@ -327,7 +327,12 @@ async def send_markup_edit(
             telegram,
             chat_id=chat_id,
             text=render_template("markup_rule_not_found", rule_key=rule_id),
-            rows=[[menu_button("К наценкам", "markup_list")]],
+            rows=[
+                [
+                    menu_button("Назад", "markup_list"),
+                    menu_button("В меню", "main_menu"),
+                ]
+            ],
             message_id=message_id,
         )
         return
@@ -341,7 +346,7 @@ async def send_markup_edit(
         amount_row,
         [menu_button("Своя сумма", "mk_custom", rule_id)],
         [
-            menu_button("К моделям", "mk_cat", markup_category_arg(markup_category_code(rule))),
+            menu_button("Назад", "mk_cat", markup_category_arg(markup_category_code(rule))),
             menu_button("В меню", "main_menu"),
         ],
     ]
@@ -434,7 +439,7 @@ async def apply_markup_choice(
         reply_markup=inline_keyboard(
             [
                 [
-                    menu_button("К наценкам", "markup_list"),
+                    menu_button("Назад", "markup_list"),
                     menu_button("В меню", "main_menu"),
                 ]
             ]
@@ -725,4 +730,12 @@ async def send_owner_report(
         chat_id,
         report_text,
         parse_mode=TELEGRAM_HTML_PARSE_MODE,
+        reply_markup=inline_keyboard(
+            [
+                [
+                    menu_button("Назад", "reports_hub"),
+                    menu_button("В меню", "main_menu"),
+                ]
+            ]
+        ),
     )

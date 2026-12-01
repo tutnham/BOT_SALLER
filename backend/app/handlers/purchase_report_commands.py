@@ -34,6 +34,10 @@ def purchase_report_period_keyboard() -> dict[str, object]:
                 menu_button("Вчера", "report_purchases_yest"),
                 menu_button("7 дней", "report_purchases_week"),
             ],
+            [
+                menu_button("Назад", "reports_hub"),
+                menu_button("В меню", "main_menu"),
+            ],
         ]
     )
 

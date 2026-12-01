@@ -86,6 +86,11 @@ async def parser_bots_block(session: AsyncSession) -> tuple[list[str], list[str]
     meta: list[str] = []
     ready, ready_payload = await parser_client.fetch_parser_ready()
     meta.append(f"Парсер: {'готов' if ready else ready_payload.get('status', 'не готов')}")
+    if not get_settings().supplier_bot_ingest_enabled:
+        meta.append(
+            "Лента не читается: на tg-runtime нужен SUPPLIER_BOT_FEED_ENABLED=true, "
+            "на backend — SUPPLIER_BOT_INGEST_ENABLED=true."
+        )
     if not get_settings().supplier_bot_clicks_enabled:
         meta.append("Клики: нет транспорта")
     elif await clicks_banned(session):
