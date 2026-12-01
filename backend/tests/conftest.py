@@ -28,6 +28,8 @@ os.environ["SCHEDULER_ENABLED"] = "false"
 # Tests that exercise the async path opt in via monkeypatch.setenv.
 os.environ["WEBHOOK_ASYNC_ENABLED"] = "false"
 os.environ["OUTBOX_DELIVERY_ENABLED"] = "false"
+# Legacy suite keeps RFQ on; price-list-only mode is opt-in via rfq_off fixture.
+os.environ["SUPPLIER_RFQ_ENABLED"] = "true"
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+asyncpg://zakupki:changeme@127.0.0.1:5432/zakupki",
@@ -56,6 +58,15 @@ def channel_price_flags_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проекция ``channel_sku_prices`` и оффер по заявке — только в opted-in тестах."""
     monkeypatch.setenv("CHANNEL_SKU_PRICE_PROJECTION_ENABLED", "true")
     monkeypatch.setenv("CHANNEL_PRICE_OFFER_ENABLED", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def rfq_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Режим «цены только из прайсов»: рассылка поставщикам отключена."""
+    monkeypatch.setenv("SUPPLIER_RFQ_ENABLED", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

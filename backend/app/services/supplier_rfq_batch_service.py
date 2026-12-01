@@ -62,6 +62,8 @@ async def send_grouped_rfq_for_batch(
     telegram: TelegramClientProtocol,
 ) -> int:
     settings = get_settings()
+    if not settings.supplier_rfq_enabled:
+        return 0
     max_len = settings.max_message_text_len
     to_send = [
         r

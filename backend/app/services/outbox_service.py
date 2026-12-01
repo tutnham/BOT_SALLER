@@ -225,6 +225,24 @@ async def _deliver_outbox_row(
     row = await session.get(TelegramOutbox, outbox_id)
     if row is None:
         return 0
+    if (
+        not settings.supplier_rfq_enabled
+        and row.kind
+        in (MessageKind.ask.value, MessageKind.bargain.value, MessageKind.recheck.value)
+    ):
+        # Строки, поставленные до выключения RFQ: не отправляем, помечаем dead.
+        row.status = TelegramOutboxStatus.dead.value
+        row.last_error = "rfq_disabled"
+        row.lease_owner = None
+        row.leased_until = None
+        if row.message_out_id is not None:
+            outbound_row = await session.get(MessageOut, row.message_out_id)
+            if outbound_row is not None:
+                outbound_row.send_status = MessageSendStatus.failed.value
+                outbound_row.error_text = "rfq_disabled"
+        logger.info("outbox rfq_disabled row_id={} kind={}", row.id, row.kind)
+        await session.commit()
+        return 0
     outbound = (
         await session.get(MessageOut, row.message_out_id)
         if row.message_out_id is not None

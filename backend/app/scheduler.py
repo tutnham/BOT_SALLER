@@ -43,22 +43,28 @@ class JobSpec(NamedTuple):
 # morning-price at 11:00 MSK: suppliers post in price channels 08:00–11:00;
 # realtime listener already writes parser_posts; this job pulls them into zakupki.
 def build_job_specs(settings: Settings) -> tuple[JobSpec, ...]:
-    return (
+    specs: list[JobSpec] = [
         JobSpec("morning_price", "0 11 * * *", "morning-price", 300.0, True, 300),
         JobSpec("supplier_bot_sync", "10 11 * * *", "supplier_bot_sync", 300.0, True, 300),
-        JobSpec("recheck_due", "*/15 * * * *", "recheck-due", 120.0, False, 300),
-        JobSpec("daily_report_day", "0 21 * * *", "daily-report-day", 60.0, False, 300),
-        JobSpec("weekly_report", "0 9 * * 1", "weekly-report", 60.0, False, 300),
-        JobSpec(
-            "llm_billing_reminder",
-            f"0 9 {settings.llm_billing_reminder_day} * *",
-            "llm-billing-reminder",
-            60.0,
-            True,
-            3600,
-        ),
-        JobSpec("retention", "30 3 * * *", "retention", 120.0, False, 3600),
+    ]
+    if settings.supplier_rfq_enabled:
+        specs.append(JobSpec("recheck_due", "*/15 * * * *", "recheck-due", 120.0, False, 300))
+    specs.extend(
+        (
+            JobSpec("daily_report_day", "0 21 * * *", "daily-report-day", 60.0, False, 300),
+            JobSpec("weekly_report", "0 9 * * 1", "weekly-report", 60.0, False, 300),
+            JobSpec(
+                "llm_billing_reminder",
+                f"0 9 {settings.llm_billing_reminder_day} * *",
+                "llm-billing-reminder",
+                60.0,
+                True,
+                3600,
+            ),
+            JobSpec("retention", "30 3 * * *", "retention", 120.0, False, 3600),
+        )
     )
+    return tuple(specs)
 
 
 async def _run_guarded(

@@ -99,6 +99,8 @@ async def run_recheck_due(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
 ) -> dict[str, Any]:
+    if not get_settings().supplier_rfq_enabled:
+        return {"status": "skipped", "reason": "rfq_disabled"}
     result = await send_due_rechecks(session, telegram)
     await session.commit()
     return result

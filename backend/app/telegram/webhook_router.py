@@ -156,6 +156,8 @@ async def _route_message(
                 return await handle_employee_message(session, message, telegram=telegram)
             return "ignored"
         if role == "supplier_chat":
+            if not get_settings().supplier_rfq_enabled:
+                return "ignored"
             return await handle_reply(session, message, telegram=telegram)
         # Unknown group: allow owner to bind it via pending flow, otherwise ignore.
         if await is_owner(session, int(from_id)) and text.startswith("/"):
@@ -167,6 +169,8 @@ async def _route_message(
             return await handle_start(session, message, telegram=telegram)
 
         if await is_supplier(session, int(from_id)):
+            if not get_settings().supplier_rfq_enabled:
+                return "ignored"
             return await handle_reply(session, message, telegram=telegram)
 
         if text.startswith(_PRICE_COMMAND_PREFIXES):
@@ -290,6 +294,10 @@ async def _route_callback(
         return await handle_price_callback(session, callback_query)
 
     if cd.namespace == "sup":
+        from app.config import get_settings
+
+        if not get_settings().supplier_rfq_enabled:
+            return "ignored"
         from app.services.supplier_bind_session_service import (
             handle_supplier_bind_callback,
         )
@@ -339,24 +347,25 @@ async def _route_update(
         return await _route_my_chat_member(session, update["my_chat_member"])
     if update.get("business_connection") is not None:
         return await handle_business_connection(session, update["business_connection"])
-    if update.get("business_message") is not None:
-        return await handle_business_message(
-            session,
-            update["business_message"],
-            telegram=get_telegram_client(),
-        )
-    if update.get("edited_business_message") is not None:
-        return await handle_edited_business_message(
-            session,
-            update["edited_business_message"],
-            telegram=get_telegram_client(),
-        )
-    if update.get("deleted_business_messages") is not None:
-        return await handle_deleted_business_messages(
-            session,
-            update["deleted_business_messages"],
-            telegram=get_telegram_client(),
-        )
+    if get_settings().supplier_rfq_enabled:
+        if update.get("business_message") is not None:
+            return await handle_business_message(
+                session,
+                update["business_message"],
+                telegram=get_telegram_client(),
+            )
+        if update.get("edited_business_message") is not None:
+            return await handle_edited_business_message(
+                session,
+                update["edited_business_message"],
+                telegram=get_telegram_client(),
+            )
+        if update.get("deleted_business_messages") is not None:
+            return await handle_deleted_business_messages(
+                session,
+                update["deleted_business_messages"],
+                telegram=get_telegram_client(),
+            )
 
     message = _get_message(update)
     if message is not None:

@@ -9,6 +9,13 @@ from app.db.models import MessageKind, MessageOut, MessageSendStatus
 from app.services.outbox_service import enqueue_telegram_message
 from app.telegram.client import TelegramClientProtocol, TelegramSendError
 
+_RFQ_KINDS = {MessageKind.ask, MessageKind.bargain, MessageKind.recheck}
+
+
+def rfq_disabled(kind: MessageKind) -> bool:
+    """RFQ в личку выключен: ask/bargain/recheck не отправляются вообще."""
+    return not get_settings().supplier_rfq_enabled and kind in _RFQ_KINDS
+
 
 async def deliver(
     session: AsyncSession,
@@ -26,6 +33,22 @@ async def deliver(
     A Bot API failure is stored as ``send_status='failed'`` and does not raise.
     When ``OUTBOX_DELIVERY_ENABLED``, enqueue for the worker instead of Bot API.
     """
+    if rfq_disabled(kind):
+        outbound = MessageOut(
+            request_id=request_id,
+            supplier_id=supplier_id,
+            tg_message_id=None,
+            chat_id=chat_id,
+            text=text,
+            kind=kind,
+            business_connection_id=business_connection_id,
+            send_status=MessageSendStatus.failed.value,
+            error_text="rfq_disabled",
+        )
+        session.add(outbound)
+        await session.flush()
+        return outbound
+
     if get_settings().outbox_delivery_enabled:
         dedupe_key = f"{kind.value}:{request_id}:{supplier_id}:{hash(text)}"
         outbound, _is_new = await enqueue_telegram_message(
