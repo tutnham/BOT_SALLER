@@ -31,16 +31,23 @@ def _install_pyrogram_stub() -> None:
 _install_pyrogram_stub()
 
 
-class ChatType(Enum):
+class _StubChatType(Enum):
     CHANNEL = "channel"
-    USER = "user"
+    PRIVATE = "private"
+    BOT = "bot"
+    GROUP = "group"
+    SUPERGROUP = "supergroup"
 
 
+# Тест должен сверять chat.type с тем же ChatType, который импортирует
+# _resolve_channel_via_dialogs: иначе при настоящем pyrogram локальный Enum
+# не совпадает с pyrogram.enums.ChatType и фолбэк даёт peer_not_channel.
 if not hasattr(sys.modules["pyrogram"], "enums"):
     enums = ModuleType("pyrogram.enums")
-    enums.ChatType = ChatType
+    enums.ChatType = _StubChatType
     sys.modules["pyrogram.enums"] = enums
 
+from pyrogram.enums import ChatType  # noqa: E402
 from pyrogram.errors import PeerIdInvalid  # noqa: E402
 
 from app.db.models import (  # noqa: E402
@@ -846,7 +853,7 @@ async def test_resolve_negative_channel_rejects_non_channel_dialog_peer() -> Non
     )
 
     class _Dialog:
-        chat = SimpleNamespace(id=-1002215626453, type=ChatType.USER)
+        chat = SimpleNamespace(id=-1002215626453, type=ChatType.PRIVATE)
 
     class _Client:
         async def get_chat(self, ref: object):
