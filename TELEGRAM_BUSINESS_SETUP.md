@@ -1,5 +1,10 @@
 # Как включить канал Telegram Business (пошагово)
 
+> **Только для старого режима.** По умолчанию `SUPPLIER_RFQ_ENABLED=false`:
+> бот не общается с поставщиками в личке и Business, цены клиенту берутся
+> только из утверждённого прайса каналов. Инструкция ниже нужна лишь при откате
+> к legacy-режиму (`SUPPLIER_RFQ_ENABLED=true`, `docs/PRICE_PUBLICATION_RUNBOOK.md`).
+
 Код уже в репозитории. Миграция лежит здесь (скачивать отдельно не нужно):
 
 `backend/app/migrations/versions/0008_business_connections.py`

@@ -29,22 +29,31 @@
 - Webhook идемпотентен: `update_log` пишется до обработки. Повтор Telegram не дублирует действие. В sync-режиме упавшее обновление снимает отметку и попадает в `webhook_inbox` на повтор, затем в DLQ. Целевой prod-режим — `WEBHOOK_ASYNC_ENABLED=true`.
 - Быстрые проверки без Postgres: из `backend/` — `uv run pytest tests/test_config.py tests/test_migration_head_contract.py tests/test_jev_policy.py tests/test_jev_classify_unit.py tests/test_jev_client.py tests/test_jev_shadow_eval.py -q`. Полный `pytest` требует `DATABASE_URL` и Postgres. Parser: `uv run pytest -q` из `tg-channel-parser/`.
 
+## Режим без лички с поставщиками (по умолчанию)
+
+С поставщиками больше не общаются в личке: `SUPPLIER_RFQ_ENABLED=false` (значение по умолчанию). Бот не пишет поставщикам в ЛС и Business; `/bargain`, `/recheck`, «Повторить рассылку» отвечают `rfq_disabled`, входящие от поставщиков игнорируются. Цена клиенту берётся только из последнего утверждённого прайса каналов (`tg-channel-parser` → утренний прайс → утверждение владельцем). Промах поиска цены получает причину (`no_approved_price_list`, `price_list_stale`, `sku_not_in_price_list`, `sku_no_purchase_source`, `sku_unparsable`), счётчик за день и алерт операторам. Пустой утренний прайс и частичная потеря строк на наценках (`PRICE_DROP_ALERT_RATIO`) тоже алертятся — тихих отказов нет. Откат к прежнему режиму: `SUPPLIER_RFQ_ENABLED=true`.
+
 ## Owner `/menu` (ЛС бота)
 
-Владелец: `/menu` → inline-админка:
+Владелец: `/menu` → inline-админка (кнопки не исчезают):
 
-- **Поставщики** — список, добавление, RFQ, чаты
-- **Сотрудники** — добавить менеджера (имя + Telegram ID из @userinfobot или forward), вкл/выкл
+- **Заявки** — список и карточки; в режиме без RFQ карточка: «Найти цену в прайсе», «Зафиксировать сделку»
 - **Клиентские беседы** — привязанные группы для `/ask`
-- **Закупки** — отчёт фактических сделок (`/purchase_report today|week|YYYY-MM-DD|batch N`)
 - **Новые чаты** — классификация после добавления бота в группу
-- **Каналы прайсов** — интеграция с tg-channel-parser: статусы ✅/⏳/❌/🗑, формат ID `-100…`, кнопка «Восстановить» для мягко удалённых; привязка к поставщику только для `is_active` и `status=active`
+- **Прайс** — хаб: Каналы прайсов / Публикация прайса / Парсер / Наценки / ▶ Запустить прайс
+- **Отчёты** — хаб: за день / за неделю / Закупки (`/purchase_report today|week|YYYY-MM-DD|batch N`)
+- **Поставщики** — список и карточки; в режиме без RFQ карточка показывает только канал прайса и категории
+- **Сотрудники** — добавить менеджера (имя + Telegram ID из @userinfobot или forward), вкл/выкл
+- **Наценки** — правила фиксированной наценки
+- **Ошибки системы** — DLQ inbox/outbox
+- **Business** — только при `SUPPLIER_RFQ_ENABLED=true`
+- **Каналы прайсов** (в хабе «Прайс») — интеграция с tg-channel-parser: статусы ✅/⏳/❌/🗑, формат ID `-100…`, кнопка «Восстановить» для мягко удалённых; привязка к поставщику только для `is_active` и `status=active`
 
-Jev (TypeSafe) — отдельный классификатор ответов поставщика, не замена `LLM_PROVIDER`. По умолчанию выключен. Включение и откат: `docs/JEV_RUNBOOK.md`. Kill switch: `JEV_ENABLED=false` и перезапуск.
+Jev (TypeSafe) — отдельный классификатор ответов поставщика, не замена `LLM_PROVIDER`. По умолчанию выключен. Включение и откат: `docs/JEV_RUNBOOK.md`. Kill switch: `JEV_ENABLED=false` и перезапуск. В режиме без RFQ классификация ответов поставщика не используется.
 
-Клиентская цена: первая валидная цена текущего дня уходит в чат-источник запроса ровно один раз, если включён `AUTO_PUBLISH_FIRST_VALID_PRICE`. По умолчанию выключено. Сообщение ставится в `telegram_outbox`. При `CLIENT_PRICE_INLINE_DELIVERY=true` (значение по умолчанию) процесс web сам забирает очередь и пишет heartbeat `worker`. Отдельный `backend-worker` (`python -m app.workers.main`) нужен, когда inline-доставка выключена или включён `WEBHOOK_ASYNC_ENABLED`. Поведение и откат: `docs/PRICE_PUBLICATION_RUNBOOK.md`. Последующие цены поставщиков в группе заказчика видят только сотрудники и владельцы (Telegram Ephemeral Messages; бот — админ группы): `docs/STAFF_EPHEMERAL_PRICES.md`.
+Клиентская цена из утверждённого прайса уходит по точному совпадению SKU (`PRICE_LIST_INSTANT_ANSWER_ENABLED`, по умолчанию включено в режиме без RFQ) через `first_price_publication_service` в `telegram_outbox`, ровно один раз. При `CLIENT_PRICE_INLINE_DELIVERY=true` (значение по умолчанию) процесс web сам забирает очередь и пишет heartbeat `worker`. Отдельный `backend-worker` (`python -m app.workers.main`) нужен, когда inline-доставка выключена или включён `WEBHOOK_ASYNC_ENABLED`. Поведение и откат: `docs/PRICE_PUBLICATION_RUNBOOK.md`. Последующие цены поставщиков в группе заказчика видят только сотрудники и владельцы (Telegram Ephemeral Messages; бот — админ группы): `docs/STAFF_EPHEMERAL_PRICES.md`.
 
-Многострочный `/ask` (2+ непустых строк) создаёт пакет `request_batches` с превью. Однострочный `/ask` переиспользует сегодняшнюю цену, если она есть, иначе сразу шлёт RFQ. Система выбирает минимальную допустимую котировку для клиентской цены; закупку сотрудник подтверждает отдельно.
+Многострочный `/ask` (2+ непустых строк) создаёт пакет `request_batches` с превью; неопубликованные заявки пакета получают «Найти цену в прайсе». Однострочный `/ask` ищет цену в прайсе сразу. Агрегация — минимум по SKU за день.
 
 Подробнее: `Техническая документация  бот для закупок.md` (§11.1).
 

@@ -1,6 +1,32 @@
 # Публикация клиентской цены
 
-## Поведение
+## Режим без RFQ (по умолчанию, `SUPPLIER_RFQ_ENABLED=false`)
+
+- Клиентская цена берётся **только** из последнего утверждённого прайса каналов
+  (`tg-channel-parser` → утренний прайс → утверждение владельцем). Бот не пишет
+  поставщикам в личку и Business; `/bargain`, `/recheck` и повтор рассылки
+  отвечают `rfq_disabled`.
+- `PRICE_LIST_INSTANT_ANSWER_ENABLED=true` (в `.env.example` включено): `/ask`
+  ищет точное совпадение SKU в утверждённом прайсе и публикует цену клиенту
+  через outbox ровно один раз (раздел «Мгновенная цена» ниже).
+- Промах поиска не молчит: причина (`no_approved_price_list`,
+  `price_list_stale`, `sku_not_in_price_list`, `sku_no_purchase_source`,
+  `sku_unparsable`), дневной счётчик и алерт операторам
+  (`app/services/parser_diagnostics.py`). Сотруднику в карточке заявки доступна
+  кнопка «Найти цену в прайсе» для повторного поиска.
+- Прайс действует `PRICE_LIST_MAX_AGE_HOURS=26` часов от утверждения; более
+  старый не используется для ответа клиенту (`price_list_stale`).
+- Синхронизация каналов: `PRICE_SYNC_INTERVAL_MINUTES=30` (0 = выкл) в часы
+  `PRICE_SYNC_CRON_HOURS=12-20` (job `/jobs/price-sync`).
+- Частичная потеря строк на наценках (`PRICE_DROP_ALERT_RATIO=0.30`) алертится
+  (`alert_morning_price_partial`), черновик при этом всё равно создаётся.
+- Сделка фиксируется кнопкой «Зафиксировать сделку» или `/deal <id> <цена>` по
+  уже опубликованной цене.
+- Откат к прежнему режиму: `SUPPLIER_RFQ_ENABLED=true` (Coolify env → Redeploy
+  web и worker). Разделы ниже про поставщиков и автопубликацию ответов описывают
+  этот legacy-режим.
+
+## Поведение (legacy RFQ, `SUPPLIER_RFQ_ENABLED=true`)
 
 - При `PRICE_LIST_INSTANT_ANSWER_ENABLED=true` отметка бота сотрудником в чате клиента сначала ищет цену в последнем утверждённом прайсе. Совпадение сразу публикуется клиенту, поставщикам запрос не уходит. Нет совпадения — обычный запрос поставщикам, служебные сообщения только персоналу.
 - Каждый запрос без совпадения с утверждённым прайсом уходит поставщикам. Сегодняшний кэш `daily_sku_prices` цену в чат заказчика не подставляет.
@@ -28,13 +54,18 @@
 
 | Переменная | По умолчанию | Эффект |
 | --- | --- | --- |
-| `AUTO_PUBLISH_FIRST_VALID_PRICE` | `false` | Kill switch автопубликации |
+| `SUPPLIER_RFQ_ENABLED` | `false` | `false` — режим без лички с поставщиками (цены только из прайса); `true` — legacy RFQ (`/bargain`, `/recheck`, DM поставщикам) |
+| `AUTO_PUBLISH_FIRST_VALID_PRICE` | `false` | Kill switch автопубликации (legacy RFQ) |
 | `CLIENT_PRICE_INLINE_DELIVERY` | `true` | Web сам забирает `telegram_outbox`, если отдельный worker остановлен |
 | `CLIENT_PRICE_PUBLICATION_POLICY` | `first_valid_today` | Политика выбора |
 | `CONTINUE_COLLECTING_AFTER_PUBLICATION` | `true` | Сбор цен после публикации |
 | `NOTIFY_EMPLOYEE_ON_BETTER_LATE_PRICE` | `true` | Уведомление о более низкой поздней цене |
 | `DAILY_PRICE_REUSE_ENABLED` | `true` | Обновляет дневную проекцию SKU; в чат заказчика не подставляется |
-| `PRICE_LIST_INSTANT_ANSWER_ENABLED` | `false` | Мгновенная цена клиенту из последнего утверждённого прайса; при совпадении RFQ поставщикам не уходит |
+| `PRICE_LIST_INSTANT_ANSWER_ENABLED` | `false` в коде, `true` в `.env.example` | Мгновенная цена клиенту из последнего утверждённого прайса; при совпадении RFQ поставщикам не уходит |
+| `PRICE_LIST_MAX_AGE_HOURS` | `26` | Прайс старше этого срока не отвечает клиенту (`price_list_stale`) |
+| `PRICE_SYNC_INTERVAL_MINUTES` | `30` | Интервал синхронизации прайс-каналов (0 = выкл) |
+| `PRICE_SYNC_CRON_HOURS` | `12-20` | Часы дня, когда синхронизация выполняется |
+| `PRICE_DROP_ALERT_RATIO` | `0.30` | Доля строк, выпавших из черновика на наценках, при которой алертит `alert_morning_price_partial` |
 | `MANUAL_PRICE_USE_MARKUP` | `true` | Ручная кнопка «▶ Запустить прайс»: минимум между каналами + наценка, как в кроне |
 | `CHANNEL_SKU_PRICE_PROJECTION_ENABLED` | `false` | Наполнять проекцию `channel_sku_prices` (цены каналов в канонических ключах заявок) |
 | `CHANNEL_PRICE_OFFER_ENABLED` | `false` | Карточка «цена из прайс-канала» сотруднику по входящей заявке |
@@ -91,9 +122,12 @@ ORDER BY created_at;
   `selection_reason='approved_price_list'`, ключ `request:{id}:price-list`) и одна
   строка outbox `supplier_quote_parsed`. `price_state='published'`, RFQ поставщикам
   не отправляется, карточка канального оффера не создаётся.
-- При отсутствии совпадения выполняется прежний сценарий: канальный оффер
-  сотруднику и запрос поставщикам. Клиент не видит ни закуп, ни поставщика,
-  ни номер заявки, ни служебные подтверждения; ack уходит в личку сотруднику.
+- При отсутствии совпадения: в режиме без RFQ бот не обращается к поставщикам —
+  промах получает причину (`parser_diagnostics`), сотруднику доступна кнопка
+  «Найти цену в прайсе» в карточке заявки. В legacy-режиме выполняется прежний
+  сценарий: канальный оффер сотруднику и запрос поставщикам. Клиент не видит ни
+  закуп, ни поставщика, ни номер заявки, ни служебные подтверждения; ack уходит
+  в личку сотруднику.
 
 Проверка и откат: `pytest tests/test_price_list_instant_answer.py`. Откат —
 `PRICE_LIST_INSTANT_ANSWER_ENABLED=false`, без миграций и потери уже созданных заявок.
@@ -138,7 +172,7 @@ ORDER BY created_at;
 ## Деплой
 
 1. Бэкап БД.
-2. Деплой с `AUTO_PUBLISH_FIRST_VALID_PRICE=false`, `PRICE_LIST_INSTANT_ANSWER_ENABLED=false`.
+2. Деплой с `SUPPLIER_RFQ_ENABLED=false`, `AUTO_PUBLISH_FIRST_VALID_PRICE=false`, `PRICE_LIST_INSTANT_ANSWER_ENABLED=false`.
 3. `alembic upgrade head`. Текущий head backend — `0036_supplier_bot_inbox`. Миграции `0032_parsed_sku_key_slugs`, `0033_price_draft_review_sources`, `0034_channel_sku_prices`, `0035_price_publish_channels`, `0036_supplier_bot_inbox` добавляют колонки и таблицы, поведение по умолчанию не меняют.
 4. `python -m scripts.ensure_owners --telegram-id <id>`.
 5. Владелец пишет боту `/start`, проверка `/menu`.
@@ -167,7 +201,13 @@ ORDER BY created_at;
 
 ## Откат
 
-`PRICE_LIST_INSTANT_ANSWER_ENABLED=false` отключает мгновенные ответы и возвращает обычный RFQ без миграций.
+`SUPPLIER_RFQ_ENABLED=true` возвращает legacy-режим: личка/Business с
+поставщиками, `/bargain`, `/recheck`, повтор рассылки — без миграций и потери
+данных.
+
+`PRICE_LIST_INSTANT_ANSWER_ENABLED=false` отключает мгновенные ответы из прайса.
+В режиме без RFQ после этого клиентских цен нет (только ручные сценарии), в
+legacy-режиме остаётся обычный RFQ. Без миграций.
 
 Без даунграда схемы: `PRICE_PUBLISH_VIA_OUTBOX=false`, `CHANNEL_PRICE_OFFER_ENABLED=false`, `CHANNEL_SKU_PRICE_PROJECTION_ENABLED=false`, `MANUAL_PRICE_USE_MARKUP=false` возвращают поведение до этой работы (публикация прямым `send_message` по env, карточек «цена из прайс-канала» нет, ручная кнопка — как раньше).
 
