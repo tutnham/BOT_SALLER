@@ -15,6 +15,7 @@ from app.jobs import (
     run_daily_report,
     run_llm_billing_reminder,
     run_morning_price,
+    run_price_sync_job,
     run_recheck_due,
     run_supplier_bot_sync,
 )
@@ -110,6 +111,14 @@ async def supplier_bot_sync_job(
     session: AsyncSession = Depends(get_db),
 ) -> JobResult:
     return await _run_locked(session, "supplier_bot_sync", run_supplier_bot_sync)
+
+
+@router.post("/price-sync", dependencies=[Depends(verify_webhook_secret)])
+async def price_sync_job(
+    session: AsyncSession = Depends(get_db),
+) -> JobResult:
+    """Cron entry for periodic price channel sync (§9.5.1). Always 200 when handled."""
+    return await _run_locked(session, "price-sync", run_price_sync_job)
 
 
 @router.post("/recheck-due", dependencies=[Depends(verify_webhook_secret)])

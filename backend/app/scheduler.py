@@ -21,6 +21,7 @@ from app.jobs import (
     run_daily_report,
     run_llm_billing_reminder,
     run_morning_price,
+    run_price_sync_job,
     run_recheck_due,
     run_supplier_bot_sync,
 )
@@ -42,11 +43,25 @@ class JobSpec(NamedTuple):
 # misfire_grace_time is per-job: monthly reminder can tolerate a longer outage.
 # morning-price at 11:00 MSK: suppliers post in price channels 08:00–11:00;
 # realtime listener already writes parser_posts; this job pulls them into zakupki.
+def _price_sync_cron(settings: Settings) -> str | None:
+    """Cron «каждые N минут в окне PRICE_SYNC_CRON_HOURS» или None при 0."""
+    interval = settings.price_sync_interval_minutes
+    if interval <= 0:
+        return None
+    minutes = "0" if interval >= 60 else f"*/{interval}"
+    return f"{minutes} {settings.price_sync_cron_hours} * * *"
+
+
 def build_job_specs(settings: Settings) -> tuple[JobSpec, ...]:
     specs: list[JobSpec] = [
         JobSpec("morning_price", "0 11 * * *", "morning-price", 300.0, True, 300),
         JobSpec("supplier_bot_sync", "10 11 * * *", "supplier_bot_sync", 300.0, True, 300),
     ]
+    price_sync_cron = _price_sync_cron(settings)
+    if price_sync_cron is not None:
+        specs.append(
+            JobSpec("price_sync", price_sync_cron, "price-sync", 300.0, True, 300)
+        )
     if settings.supplier_rfq_enabled:
         specs.append(JobSpec("recheck_due", "*/15 * * * *", "recheck-due", 120.0, False, 300))
     specs.extend(
@@ -133,6 +148,15 @@ async def job_supplier_bot_sync() -> None:
     )
 
 
+async def job_price_sync() -> None:
+    await _run_guarded(
+        "price-sync",
+        run_price_sync_job,
+        timeout_seconds=300.0,
+        alert_on_failure=True,
+    )
+
+
 async def job_recheck_due() -> None:
     await _run_guarded(
         "recheck-due",
@@ -203,6 +227,7 @@ async def job_llm_billing_reminder() -> None:
 _JOB_CALLABLES: dict[str, Callable[[], Awaitable[None]]] = {
     "morning_price": job_morning_price,
     "supplier_bot_sync": job_supplier_bot_sync,
+    "price_sync": job_price_sync,
     "recheck_due": job_recheck_due,
     "daily_report_day": job_daily_report_day,
     "weekly_report": job_weekly_report,

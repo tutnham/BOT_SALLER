@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     supplier_rfq_enabled: bool = False
     # Прайс старше этого срока не используется для ответа клиенту.
     price_list_max_age_hours: int = 26
+    # Периодическая синхронизация прайс-каналов: интервал в минутах (0 = выкл)
+    # и часы дня, в которые джоб вообще выполняется.
+    price_sync_interval_minutes: int = 30
+    price_sync_cron_hours: str = "12-20"
     # Цены ботов поставщиков. По умолчанию выключено: приём, публикация, business и клики.
     supplier_bot_ingest_enabled: bool = False
     supplier_bot_auto_publish_enabled: bool = False

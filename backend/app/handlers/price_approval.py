@@ -141,12 +141,35 @@ async def handle_price_callback(
         return "ignored"
 
     cd = CallbackData.decode(callback_query.get("data"))
-    if cd is None or cd.namespace != "price" or cd.action not in ("approve", "reject"):
+    if cd is None or cd.namespace != "price" or cd.action not in (
+        "approve",
+        "reject",
+        "rebuild",
+    ):
         return "ignored"
 
     message = callback_query.get("message") or {}
     chat_id = int((message.get("chat") or {}).get("id", 0))
     message_id = message.get("message_id")
+
+    if cd.action == "rebuild":
+        await telegram.answer_callback_query(callback_id)
+        if message_id is not None:
+            try:
+                await telegram.edit_message_text(
+                    chat_id,
+                    int(message_id),
+                    render_template("price_rebuild_started"),
+                    reply_markup=None,
+                )
+            except Exception:
+                pass
+        from app.jobs import run_morning_price
+
+        await run_morning_price(session, telegram)
+        await session.commit()
+        return "ok"
+
     draft_id = cd.arg
     decision: Decision = "approve" if cd.action == "approve" else "reject"
 

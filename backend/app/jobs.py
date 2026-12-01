@@ -18,6 +18,7 @@ from app.services.billing_service import (
     release_reminder,
     reserve_reminder,
 )
+from app.services.price_refresh_service import run_price_sync
 from app.services.price_service import (
     build_full_history_price,
     build_morning_price,
@@ -102,6 +103,15 @@ async def run_recheck_due(
     if not get_settings().supplier_rfq_enabled:
         return {"status": "skipped", "reason": "rfq_disabled"}
     result = await send_due_rechecks(session, telegram)
+    await session.commit()
+    return result
+
+
+async def run_price_sync_job(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+) -> dict[str, Any]:
+    result = await run_price_sync(session, telegram)
     await session.commit()
     return result
 
