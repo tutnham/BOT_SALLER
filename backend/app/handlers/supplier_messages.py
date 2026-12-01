@@ -365,8 +365,24 @@ async def process_bound_supplier_reply(
             raw_text=raw_text,
         )
 
+    channel_price_covers = False
+    if quote is not None and parsed.price is not None and followup != "duplicate":
+        from app.services.channel_sku_price_service import (
+            channel_price_is_client_source,
+            notify_supplier_below_channel_price,
+        )
+
+        channel_price_covers = await channel_price_is_client_source(session, request.id)
+        await notify_supplier_below_channel_price(
+            session,
+            telegram,
+            request,
+            supplier,
+            parsed.price,
+        )
+
     if followup != "duplicate" and request.batch_id is None:
-        if not get_settings().auto_publish_first_valid_price:
+        if channel_price_covers or not get_settings().auto_publish_first_valid_price:
             if quote is not None:
                 await deliver_request_group_price_notice(
                     session,
@@ -376,6 +392,7 @@ async def process_bound_supplier_reply(
                     existing_quote_before=existing_quote,
                     public_text=public_text,
                     staff_text=staff_text,
+                    force_staff_ephemeral=channel_price_covers,
                 )
             else:
                 await deliver_request_group_price_notice(

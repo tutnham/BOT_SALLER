@@ -165,6 +165,11 @@ TEMPLATES: dict[str, str] = {
         "Закуп: {purchase_price_text}\n"
         "Клиенту: {price_text}"
     ),
+    "supplier_below_channel_price": (
+        "Заявка #{request_id}: есть цена ниже, чем в прайсе.\n"
+        "От: {supplier_label}\n"
+        "Цена: {price_text}"
+    ),
     "supplier_low_confidence_staff": (
         "Заявка #{request_id} · {supplier_label}\n"
         "Цена: —\n"
@@ -585,6 +590,7 @@ _SUPPLIER_LABEL_TEMPLATES = frozenset(
         "alert_unbound_supplier_message",
         "alert_auto_bound_supplier_price",
         "supplier_quote_staff",
+        "supplier_below_channel_price",
         "supplier_low_confidence_staff",
         "price_changed_staff",
     }
@@ -650,6 +656,9 @@ def render_template(name: str, **kwargs: Any) -> str:
         kwargs.setdefault(
             "purchase_price_text", _format_price(kwargs.pop("purchase_price", None))
         )
+        kwargs.setdefault("price_text", _format_price(kwargs.pop("price", None)))
+
+    if name == "supplier_below_channel_price":
         kwargs.setdefault("price_text", _format_price(kwargs.pop("price", None)))
 
     if name == "client_price_updated":

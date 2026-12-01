@@ -218,6 +218,80 @@ async def get_fresh_channel_price(
     return row
 
 
+async def channel_price_is_client_source(
+    session: AsyncSession,
+    request_id: int,
+) -> bool:
+    """Заявка уже получила цену из прайса: клиенту её и выдаём, не ответ поставщика."""
+    row_id = await session.scalar(
+        select(RequestPriceSelection.id).where(
+            RequestPriceSelection.request_id == request_id,
+            RequestPriceSelection.selection_reason == PRICE_REASON,
+            RequestPriceSelection.status.in_(
+                (OFFER_STATUS, PriceSelectionStatus.published.value)
+            ),
+        )
+    )
+    return row_id is not None
+
+
+async def _parser_purchase_price(
+    session: AsyncSession,
+    request: Request,
+) -> Decimal | None:
+    """Закуп из свежего прайса, иначе из цены, уже выданной по этой заявке."""
+    if request.canonical_sku_key:
+        fresh = await get_fresh_channel_price(
+            session, canonical_sku_key=request.canonical_sku_key
+        )
+        if fresh is not None:
+            return fresh.purchase_unit_price
+    offered = await session.scalar(
+        select(RequestPriceSelection.purchase_unit_price)
+        .where(
+            RequestPriceSelection.request_id == request.id,
+            RequestPriceSelection.selection_reason == PRICE_REASON,
+            RequestPriceSelection.status.in_(
+                (OFFER_STATUS, PriceSelectionStatus.published.value)
+            ),
+        )
+        .order_by(RequestPriceSelection.selection_version.desc())
+        .limit(1)
+    )
+    return offered
+
+
+async def notify_supplier_below_channel_price(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    request: Request,
+    supplier: Supplier,
+    supplier_price: Decimal,
+) -> bool:
+    """Скрытое сообщение в беседу, если закуп поставщика ниже цены прайса."""
+    parser_price = await _parser_purchase_price(session, request)
+    if parser_price is None or supplier_price >= parser_price:
+        return False
+    from app.services.staff_ephemeral_notify import notify_staff_ephemeral_in_group
+    from app.templates.messages_ru import render_template
+
+    text = render_template(
+        "supplier_below_channel_price",
+        request_id=request.id,
+        supplier_id=supplier.id,
+        supplier_name=supplier.name,
+        price=supplier_price,
+    )
+    delivered = await notify_staff_ephemeral_in_group(
+        session,
+        telegram,
+        group_chat_id=int(request.group_chat_id),
+        text=text,
+        request_id=request.id,
+    )
+    return delivered > 0
+
+
 async def offer_channel_price_for_request(
     session: AsyncSession,
     request: Request,

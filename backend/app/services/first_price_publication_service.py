@@ -63,6 +63,11 @@ async def publish_first_valid_price(
     if request.price_state == RequestPriceState.published:
         return False
 
+    from app.services.channel_sku_price_service import channel_price_is_client_source
+
+    if await channel_price_is_client_source(session, request.id):
+        return False
+
     result = await select_best_quote_for_request(
         session, request_id, now=moment, mode="first_eligible"
     )

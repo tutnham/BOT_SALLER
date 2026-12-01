@@ -138,7 +138,26 @@ async def process_batch_supplier_reply(
                 confidence=max(parsed.confidence, price_result.confidence),
                 bargain=match.status is RequestStatus.bargaining,
             )
-            if quote is not None and not get_settings().auto_publish_first_valid_price:
+            channel_price_covers = False
+            if quote is not None and price_result.price is not None:
+                from app.services.channel_sku_price_service import (
+                    channel_price_is_client_source,
+                    notify_supplier_below_channel_price,
+                )
+
+                channel_price_covers = await channel_price_is_client_source(
+                    session, match.id
+                )
+                await notify_supplier_below_channel_price(
+                    session,
+                    telegram,
+                    match,
+                    supplier,
+                    price_result.price,
+                )
+            if quote is not None and (
+                channel_price_covers or not get_settings().auto_publish_first_valid_price
+            ):
                 await deliver_request_group_price_notice(
                     session,
                     telegram,
@@ -159,6 +178,7 @@ async def process_batch_supplier_reply(
                         available=parsed.available,
                         qty=parsed.qty,
                     ),
+                    force_staff_ephemeral=channel_price_covers,
                 )
             item = await ensure_review_item_for_message(
                 session,

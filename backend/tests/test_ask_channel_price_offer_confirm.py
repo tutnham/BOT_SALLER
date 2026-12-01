@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import (
+    MessageIn,
     Request,
     RequestPriceSelection,
     RequestPriceState,
@@ -17,6 +18,7 @@ from app.db.models import (
     Supplier,
     TelegramOutbox,
 )
+from app.handlers.supplier_messages import process_bound_supplier_reply
 from app.llm.client import set_llm_client
 from app.services.channel_sku_price_service import (
     confirm_channel_price_offer,
@@ -221,3 +223,129 @@ async def test_offer_needs_both_flags(
     finally:
         set_llm_client(None)
         get_settings.cache_clear()
+
+
+async def _bound_price(
+    db_session: AsyncSession,
+    telegram: MockTelegramClient,
+    request: Request,
+    supplier: Supplier,
+    text: str,
+) -> None:
+    message_in = MessageIn(
+        supplier_id=supplier.id,
+        tg_message_id=8801,
+        chat_id=supplier.telegram_id or 0,
+        raw_text=text,
+    )
+    db_session.add(message_in)
+    await db_session.flush()
+    await process_bound_supplier_reply(
+        db_session,
+        request=request,
+        supplier=supplier,
+        raw_text=text,
+        message_in=message_in,
+        telegram=telegram,
+        business_connection_id=None,
+        chat_id=int(supplier.telegram_id or 0),
+        bind_method="test",
+    )
+
+
+@pytest.mark.asyncio
+async def test_supplier_below_parser_price_is_staff_only(
+    db_session: AsyncSession,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    seed_channel_supplier: Supplier,
+    seed_suppliers: list[Supplier],
+    seed_markup_rules,
+    seed_employee,
+    seed_owner,
+    seed_group_chat_id: int,
+    channel_price_flags_on: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        await _seed_offer(
+            db_session,
+            mock_llm,
+            seed_channel_supplier,
+            seed_employee.id,
+            seed_group_chat_id,
+            mock_telegram,
+        )
+        request = await db_session.scalar(select(Request))
+        assert request is not None
+        sent_before = len(mock_telegram.sent)
+        supplier = seed_suppliers[0]
+        assert supplier.telegram_id is not None
+
+        await _bound_price(db_session, mock_telegram, request, supplier, "85000")
+
+        notices = [
+            (text, ephemeral)
+            for (chat_id, text, _), ephemeral in zip(
+                mock_telegram.sent[sent_before:],
+                mock_telegram.ephemeral_message_parameters[sent_before:],
+            )
+            if chat_id == seed_group_chat_id and "есть цена ниже" in text
+        ]
+        assert len(notices) == 2
+        receivers = {int(item["receiver_user_id"]) for _, item in notices if item}
+        assert receivers == {seed_employee.telegram_id, seed_owner.telegram_id}
+        assert "Supplier One" in notices[0][0]
+        assert "85000" in notices[0][0]
+        public = [
+            text
+            for (chat_id, text, _), ephemeral in zip(
+                mock_telegram.sent[sent_before:],
+                mock_telegram.ephemeral_message_parameters[sent_before:],
+            )
+            if chat_id == seed_group_chat_id and ephemeral is None and "По вашему запросу" in text
+        ]
+        assert public == []
+    finally:
+        set_llm_client(None)
+
+
+@pytest.mark.asyncio
+async def test_supplier_not_below_parser_price_has_no_lower_notice(
+    db_session: AsyncSession,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    seed_channel_supplier: Supplier,
+    seed_suppliers: list[Supplier],
+    seed_markup_rules,
+    seed_employee,
+    seed_owner,
+    seed_group_chat_id: int,
+    channel_price_flags_on: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        await _seed_offer(
+            db_session,
+            mock_llm,
+            seed_channel_supplier,
+            seed_employee.id,
+            seed_group_chat_id,
+            mock_telegram,
+        )
+        request = await db_session.scalar(select(Request))
+        assert request is not None
+        sent_before = len(mock_telegram.sent)
+        supplier = seed_suppliers[0]
+        assert supplier.telegram_id is not None
+
+        await _bound_price(db_session, mock_telegram, request, supplier, "100000")
+
+        texts = [
+            text
+            for chat_id, text, _ in mock_telegram.sent[sent_before:]
+            if chat_id == seed_group_chat_id
+        ]
+        assert not any("есть цена ниже" in text for text in texts)
+    finally:
+        set_llm_client(None)
