@@ -23,12 +23,12 @@ from app.parsers.canonical_sku import (
     parse_batch_line,
 )
 from app.parsers.request_normalizer import parse_request_text
-from app.services.alert_service import notify_operators
+from app.services.alert_service import notify_operators, notify_request_staff
 from app.services.channel_sku_price_service import offer_channel_price_safe
 from app.services.product_classifier import resolve_product_category, split_positions
 from app.services.routing_service import resolve_rfq_targets
 from app.services.supplier_delivery import deliver, is_queued, is_sent
-from app.telegram.client import TelegramClientProtocol, TelegramSendError
+from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template
 
 _NORMALIZE_KIND = "normalize_request"
@@ -192,21 +192,6 @@ async def _broadcast_request(
             ),
             telegram=telegram,
         )
-        try:
-            await telegram.send_message(
-                request.group_chat_id,
-                render_template(
-                    "ask_no_suppliers",
-                    request_id=request.id,
-                    category=category,
-                ),
-            )
-        except TelegramSendError as exc:
-            logger.warning(
-                "Failed to notify group about missing suppliers request_id={}: {}",
-                request.id,
-                exc,
-            )
         return 0, failed_lines
 
     for target in targets:
@@ -275,13 +260,13 @@ async def create_request(
     # A3: мультипозиционная заявка сразу получает подтверждение приёма;
     # нормализация и рассылка идут дальше (в async-режиме — в worker).
     if len(segments) > 1:
-        try:
-            await telegram.send_message(
-                group_chat_id,
-                render_template("ask_accepted_multi", count=len(segments)),
-            )
-        except TelegramSendError as exc:
-            logger.warning("Failed to send ask acceptance ack to chat_id={}: {}", group_chat_id, exc)
+        await notify_request_staff(
+            session,
+            employee_id=employee_id,
+            client_group_id=group_chat_id,
+            text=render_template("ask_accepted_multi", count=len(segments)),
+            telegram=telegram,
+        )
 
     for segment in segments:
         normalized_json = await build_normalized_json(session, segment)
@@ -320,42 +305,34 @@ async def create_request(
             # «Категория неизвестна» и «нет поставщиков» уже получили свой алерт
             # и остаются open — повторять рассылку там нечего.
             request.status = RequestStatus.needs_recheck
-            try:
-                from app.services.request_card_service import (
-                    render_request_card,
-                    request_card_keyboard,
-                )
+            from app.services.request_card_service import (
+                render_request_card,
+                request_card_keyboard,
+            )
 
-                await telegram.send_message(
-                    request.group_chat_id,
-                    render_template("ask_delivery_zero", request_id=request.id)
-                    + "\n"
-                    + await render_request_card(session, request),
-                    reply_markup=request_card_keyboard(request),
-                )
-            except TelegramSendError as exc:
-                logger.warning(
-                    "Failed to send zero-delivery card request_id={}: {}",
-                    request.id,
-                    exc,
-                )
+            await notify_request_staff(
+                session,
+                employee_id=request.employee_id,
+                client_group_id=int(request.group_chat_id),
+                text=render_template("ask_delivery_zero", request_id=request.id)
+                + "\n"
+                + await render_request_card(session, request),
+                telegram=telegram,
+                reply_markup=request_card_keyboard(request),
+            )
         if failed_lines:
-            try:
-                await telegram.send_message(
-                    request.group_chat_id,
-                    render_template(
-                        "supplier_delivery_failed",
-                        request_id=request.id,
-                        kind="ask",
-                        failed_block="\n".join(failed_lines),
-                    ),
-                )
-            except TelegramSendError as exc:
-                logger.warning(
-                    "Failed to notify group about partial ask delivery request_id={}: {}",
-                    request.id,
-                    exc,
-                )
+            await notify_request_staff(
+                session,
+                employee_id=request.employee_id,
+                client_group_id=int(request.group_chat_id),
+                text=render_template(
+                    "supplier_delivery_failed",
+                    request_id=request.id,
+                    kind="ask",
+                    failed_block="\n".join(failed_lines),
+                ),
+                telegram=telegram,
+            )
 
     await session.flush()
     return CreateRequestOutcome(requests=created, sent_count=total_sent)

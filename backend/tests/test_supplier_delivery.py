@@ -123,7 +123,15 @@ async def test_ask_partial_failure_continues_and_notifies_group(
     assert len(failed) == 1
     assert failed[0].error_text is not None
     assert "recently" in failed[0].error_text.lower()
-    assert any("не доставлено" in text for _, text in telegram.sent)
+    assert any(
+        chat_id == seed_employee.telegram_id and "не доставлено" in text
+        for chat_id, text in telegram.sent
+    )
+    assert all(
+        "не доставлено" not in text
+        for chat_id, text in telegram.sent
+        if chat_id == seed_group_chat_id
+    )
 
 
 @pytest.mark.asyncio
@@ -194,4 +202,11 @@ async def test_recheck_peer_missing_does_not_retry(
     )
     assert outbound is not None
     assert outbound.send_status == "failed"
-    assert any("не доставлено" in text for _, text in telegram.sent)
+    assert any(
+        chat_id == seed_employee.telegram_id and "не доставлено" in text
+        for chat_id, text in telegram.sent
+    )
+    assert all(
+        chat_id != request.group_chat_id or "не доставлено" not in text
+        for chat_id, text in telegram.sent
+    )

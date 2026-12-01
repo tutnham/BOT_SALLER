@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import MessageKind, Request, RequestStatus
+from app.services.alert_service import notify_request_staff
 from app.services.deal_service import RequestNotFoundError, RequestNotOpenError
 from app.services.quote_service import select_best_quote
 from app.services.routing_service import resolve_target
@@ -93,21 +94,16 @@ async def send_due_rechecks(
                     request.id,
                 )
                 request.recheck_at = None
-                try:
-                    await telegram.send_message(
-                        request.group_chat_id,
-                        render_template(
-                            "recheck_skipped",
-                            request_id=request.id,
-                        ),
-                    )
-                except TelegramSendError as exc:
-                    logger.warning(
-                        "Failed to notify group about recheck skip "
-                        "request_id={}: {}",
-                        request.id,
-                        exc,
-                    )
+                await notify_request_staff(
+                    session,
+                    employee_id=request.employee_id,
+                    client_group_id=int(request.group_chat_id),
+                    text=render_template(
+                        "recheck_skipped",
+                        request_id=request.id,
+                    ),
+                    telegram=telegram,
+                )
                 skipped += 1
             else:
                 target = await resolve_target(session, supplier.id)
@@ -134,26 +130,21 @@ async def send_due_rechecks(
                 if not is_sent(outbound):
                     if is_failed_business_peer(outbound):
                         request.recheck_at = None
-                        try:
-                            await telegram.send_message(
-                                request.group_chat_id,
-                                render_template(
-                                    "supplier_delivery_failed",
-                                    request_id=request.id,
-                                    kind="recheck",
-                                    failed_block=(
-                                        f"{supplier.name} (#{supplier.id}): "
-                                        f"{outbound.error_text or 'send_failed'}"
-                                    ),
+                        await notify_request_staff(
+                            session,
+                            employee_id=request.employee_id,
+                            client_group_id=int(request.group_chat_id),
+                            text=render_template(
+                                "supplier_delivery_failed",
+                                request_id=request.id,
+                                kind="recheck",
+                                failed_block=(
+                                    f"{supplier.name} (#{supplier.id}): "
+                                    f"{outbound.error_text or 'send_failed'}"
                                 ),
-                            )
-                        except TelegramSendError as notify_exc:
-                            logger.warning(
-                                "Failed to notify group about recheck peer miss "
-                                "request_id={}: {}",
-                                request.id,
-                                notify_exc,
-                            )
+                            ),
+                            telegram=telegram,
+                        )
                         skipped += 1
                     else:
                         raise TelegramSendError(

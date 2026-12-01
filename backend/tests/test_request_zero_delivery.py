@@ -18,10 +18,14 @@ LINE = "14 128GB Yellow iPhone"
 
 
 class SupplierFailTelegramClient(MockTelegramClient):
-    """Все отправки поставщикам (личные чаты, id > 0) падают."""
+    """Отправки в чаты поставщиков падают. Личка сотрудника — нет."""
+
+    def __init__(self, supplier_ids: set[int]) -> None:
+        super().__init__()
+        self.supplier_ids = supplier_ids
 
     async def send_message(self, chat_id, text, **kwargs):  # type: ignore[override]
-        if chat_id > 0:
+        if int(chat_id) in self.supplier_ids:
             raise TelegramSendError("supplier chat unreachable")
         return await super().send_message(chat_id, text, **kwargs)
 
@@ -33,7 +37,8 @@ async def test_zero_delivery_marks_needs_recheck_with_retry_button(
     seed_suppliers: list[Supplier],
     seed_markup_rules,
 ) -> None:
-    telegram = SupplierFailTelegramClient()
+    supplier_ids = {int(item.telegram_id) for item in seed_suppliers if item.telegram_id}
+    telegram = SupplierFailTelegramClient(supplier_ids)
     outcome = await create_request(
         db_session,
         group_chat_id=GROUP,
@@ -48,9 +53,14 @@ async def test_zero_delivery_marks_needs_recheck_with_retry_button(
     zero_cards = [
         (text, markup)
         for chat_id, text, markup in telegram.sent
-        if chat_id == GROUP and "RFQ не доставлен" in text
+        if chat_id == seed_employee.telegram_id and "RFQ не доставлен" in text
     ]
-    assert zero_cards, "ожидалась карточка нулевой доставки в группе"
+    assert zero_cards, "ожидалась карточка нулевой доставки сотруднику"
+    assert all(
+        "RFQ не доставлен" not in text and "не доставлено" not in text
+        for chat_id, text, _markup in telegram.sent
+        if chat_id == GROUP
+    )
     _text, markup = zero_cards[0]
     assert markup is not None
     buttons = [
@@ -68,7 +78,8 @@ async def test_resend_callback_restores_awaiting_answers(
     seed_suppliers: list[Supplier],
     seed_markup_rules,
 ) -> None:
-    failing = SupplierFailTelegramClient()
+    supplier_ids = {int(item.telegram_id) for item in seed_suppliers if item.telegram_id}
+    failing = SupplierFailTelegramClient(supplier_ids)
     outcome = await create_request(
         db_session,
         group_chat_id=GROUP,

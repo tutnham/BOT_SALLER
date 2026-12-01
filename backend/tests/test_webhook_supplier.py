@@ -87,9 +87,8 @@ async def test_supplier_reply_with_hash_n_forwards_to_group(
     assert len(group_sends) == 1
     assert supplier.name not in group_sends[0]
     assert f"(#{supplier.id})" not in group_sends[0]
-    assert f"Заявка #{request.id}" in group_sends[0]
-    assert "По вашему запросу" in group_sends[0]
-    assert "85500" in group_sends[0]
+    assert group_sends[0] == "По вашему запросу\nЦена: 85500 ₽"
+    assert f"Заявка #{request.id}" not in group_sends[0]
 
 
 @pytest.mark.asyncio

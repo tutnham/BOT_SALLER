@@ -862,8 +862,9 @@ async def handle_employee_message(
     max_len = get_settings().max_message_text_len
     if len(text_req) > max_len:
         text_req = text_req[:max_len]
+    staff_chat_id = int(chat_id) if is_private_chat else int(employee.telegram_id)
     if not text_req:
-        await telegram.send_message(int(chat_id), render_template("ask_empty"))
+        await telegram.send_message(staff_chat_id, render_template("ask_empty"))
         return "ok"
 
     if should_use_batch_flow(text_req):
@@ -880,7 +881,7 @@ async def handle_employee_message(
         await send_batch_preview(
             session,
             batch_id=batch.id,
-            chat_id=int(chat_id),
+            chat_id=staff_chat_id,
             telegram=telegram,
         )
         return "ok"
@@ -903,5 +904,5 @@ async def handle_employee_message(
             "ask_sent_multi",
             request_ids=ids,
         )
-    await telegram.send_message(int(chat_id), ack)
+    await telegram.send_message(staff_chat_id, ack)
     return "ok"

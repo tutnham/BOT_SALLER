@@ -45,7 +45,14 @@ async def handle_request_status_callback(
         return "ignored"
 
     message = callback_query.get("message") or {}
-    chat_id = int(message.get("chat", {}).get("id") or from_id)
+    chat = message.get("chat") or {}
+    source_chat_id = int(chat.get("id") or from_id)
+    chat_type = str(chat.get("type") or "")
+    # Карточка заявки содержит закуп и имена поставщиков. В беседу заказчика её не пишем.
+    if chat_type in {"group", "supergroup"} or source_chat_id < 0:
+        chat_id = from_id
+    else:
+        chat_id = source_chat_id
 
     if cd.action == "prices":
         await telegram.answer_callback_query(callback_id)

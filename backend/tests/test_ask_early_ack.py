@@ -32,10 +32,13 @@ async def test_multi_position_ask_sends_early_ack(
     )
     assert len(outcome.requests) == 2
 
+    staff_texts = [
+        text for chat_id, text, _ in telegram.sent if chat_id == seed_employee.telegram_id
+    ]
+    assert staff_texts, "ожидалось подтверждение сотруднику"
+    assert ACK_MARK in staff_texts[0]
     group_texts = [text for chat_id, text, _ in telegram.sent if chat_id == GROUP]
-    assert group_texts, "ожидались сообщения в группу клиента"
-    # Подтверждение приёма — первое сообщение, до нормализации/рассылки
-    assert ACK_MARK in group_texts[0]
+    assert all(ACK_MARK not in text for text in group_texts)
 
 
 @pytest.mark.asyncio

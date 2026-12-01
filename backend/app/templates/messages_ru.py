@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 TEMPLATES: dict[str, str] = {
@@ -157,7 +158,7 @@ TEMPLATES: dict[str, str] = {
         "Ответьте reply на сообщение с номером заявки (#N)."
     ),
     "supplier_quote_parsed": (
-        "По вашему запросу · Заявка #{request_id}\n"
+        "По вашему запросу\n"
         "Цена: {price_text}"
     ),
     "supplier_quote_staff": (
@@ -624,6 +625,17 @@ def _format_price(value: Any) -> str:
     return f"{value} ₽"
 
 
+def _format_client_price(value: Any) -> str:
+    """Client-facing price: whole rubles without a trailing «.00»."""
+    if value is None:
+        return "—"
+    amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    text = format(amount, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text} ₽"
+
+
 def _format_qty(value: Any) -> str:
     if value is None:
         return "—"
@@ -648,7 +660,8 @@ def render_template(name: str, **kwargs: Any) -> str:
     if name == "supplier_quote_parsed":
         kwargs.pop("available", None)
         kwargs.pop("qty", None)
-        kwargs.setdefault("price_text", _format_price(kwargs.pop("price", None)))
+        kwargs.pop("request_id", None)
+        kwargs.setdefault("price_text", _format_client_price(kwargs.pop("price", None)))
 
     if name == "supplier_quote_staff":
         kwargs.pop("available", None)

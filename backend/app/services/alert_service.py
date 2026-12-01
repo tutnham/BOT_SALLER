@@ -66,6 +66,61 @@ async def notify_operators(
     return delivered
 
 
+async def notify_request_staff(
+    session: AsyncSession,
+    *,
+    employee_id: int,
+    client_group_id: int,
+    text: str,
+    telegram: TelegramClientProtocol,
+    reply_markup: dict | None = None,
+) -> int:
+    """Служебное уведомление сотруднику заявки и операторам.
+
+    В клиентскую группу не отправляется: туда уходит только цена.
+    """
+    from app.db.models import Employee
+
+    blocked = int(client_group_id)
+    destinations: list[int] = []
+    employee = await session.get(Employee, employee_id)
+    employee_chat = (
+        int(employee.telegram_id) if employee is not None and employee.active else None
+    )
+    if employee_chat is not None:
+        destinations.append(employee_chat)
+    destinations.extend(await list_operator_destinations(session))
+
+    seen: set[int] = set()
+    delivered = 0
+    for chat_id in destinations:
+        if chat_id in seen:
+            continue
+        # Чат заказчика закрыт. Личный чат сотрудника — нет, даже если заявка
+        # по ошибке привязана к его telegram_id.
+        if chat_id == blocked and chat_id != employee_chat:
+            continue
+        seen.add(chat_id)
+        try:
+            await telegram.send_message(int(chat_id), text, reply_markup=reply_markup)
+        except TelegramSendError as exc:
+            logger.warning(
+                "request staff notice failed chat_id={} employee_id={}: {}",
+                chat_id,
+                employee_id,
+                exc,
+            )
+            continue
+        delivered += 1
+    if delivered == 0:
+        logger.warning(
+            "request staff notice dropped employee_id={} client_group_id={}",
+            employee_id,
+            client_group_id,
+        )
+    return delivered
+
+
 async def list_operator_destinations(session: AsyncSession) -> list[int]:
     result = await session.execute(select(Owner.telegram_id).where(Owner.dm_ok.is_(True)))
     ids = [int(row) for row in result.scalars().all()]
