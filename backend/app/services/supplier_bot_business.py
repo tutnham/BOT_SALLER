@@ -109,7 +109,7 @@ def _envelope(
             "complete": bool(text.strip()),
         },
         "freshness": {
-            "max_age_hours": 24,
+            "max_age_hours": 8,
             "oldest_part_at": moment.isoformat(),
             "within_business_day": within,
         },

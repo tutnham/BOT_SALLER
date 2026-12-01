@@ -138,8 +138,8 @@ async def prepare_click(
         return ClickDecision("denied", "нет транспорта")
     if await clicks_banned(session):
         return ClickDecision("denied", "bot_click_denied")
-    if not enabled or not (consent_ref or "").strip():
-        return ClickDecision("denied", "bot_disabled_without_consent")
+    if not enabled:
+        return ClickDecision("denied", "bot_click_denied")
     if not allowlist or callback_data not in allowlist:
         return ClickDecision("denied", "bot_click_denied")
     if denied_reason(button_text, kind=kind):

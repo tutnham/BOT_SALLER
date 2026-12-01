@@ -2635,7 +2635,7 @@ async def _handle_dialog_text(
     payload = dialog.payload or {}
     text = extract_message_text(message)
 
-    if state in {"await_bot_handle", "await_bot_consent"}:
+    if state == "await_bot_handle":
         from app.handlers.admin_bot_sources import handle_bot_dialog_text
 
         return await handle_bot_dialog_text(

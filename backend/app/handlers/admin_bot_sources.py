@@ -55,7 +55,7 @@ _FEED_PRESET: dict[str, Any] = {
     "max_parts": 20,
     "allowed_content_types": ["text"],
     "require_complete": True,
-    "max_age_hours": 24,
+    "max_age_hours": 8,
     "ignore_patterns": [],
 }
 
@@ -71,9 +71,7 @@ def source_key_from_handle(handle: str) -> str | None:
 
 
 def enable_block_reason(payload: dict[str, Any]) -> str | None:
-    """Включение без согласия или поставщика запрещено до вызова парсера."""
-    if not str(payload.get("consent_ref") or "").strip():
-        return "нет consent_ref"
+    """Включение без поставщика запрещено до вызова парсера."""
     if not payload.get("supplier_id"):
         return "нет поставщика"
     if not payload.get("feed"):
@@ -247,15 +245,6 @@ async def handle_bot_dialog_text(
         await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
         await _show_wizard(session, telegram, chat_id, payload)
         return "ok"
-    if state == "await_bot_consent":
-        consent = text.strip()
-        if not consent:
-            await telegram.send_message(chat_id, render_template("admin_await_bot_consent"))
-            return "ok"
-        payload["consent_ref"] = consent
-        await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
-        await _show_wizard(session, telegram, chat_id, payload)
-        return "ok"
     return "ok"
 
 
@@ -326,16 +315,6 @@ async def handle_bot_action(
         await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
         await _show_wizard(session, telegram, chat_id, payload, message_id=message_id)
         return True
-    if action == "bot_consent":
-        await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_consent", payload=payload)
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_await_bot_consent"),
-            message_id=message_id,
-            markup=inline_keyboard([[menu_button("Отмена", "parser", 2)]]),
-        )
-        return True
     if action == "bot_feed":
         payload["feed"] = True
         await admin_service.set_dialog(session, telegram_id=owner_id, state="await_bot_wizard", payload=payload)
@@ -403,7 +382,6 @@ async def _show_wizard(
         f"Бот {payload.get('username') or payload.get('source_key')}\n"
         "Автоматических сообщений и кликов их боту не отправляем.\n"
         f"Поставщик: {payload.get('supplier_id') or 'не выбран'}\n"
-        f"Согласие: {'есть' if payload.get('consent_ref') else 'нет'}\n"
         f"Паспорт ленты: {'выбран' if payload.get('feed') else 'нет'}\n"
         f"Включение: {'можно' if reason is None else reason}"
     )
@@ -415,7 +393,6 @@ async def _show_wizard(
         markup=inline_keyboard(
             [
                 [menu_button("Привязать поставщика", "bot_bind")],
-                [menu_button("Согласие", "bot_consent")],
                 [menu_button("Паспорт ленты", "bot_feed")],
                 [menu_button("Включить", "bot_enable")],
                 [menu_button("Назад", "parser", 2)],
@@ -490,7 +467,7 @@ async def _enable(
         "backend_supplier_id": supplier.id,
         "scenario_version": "feed.v1",
         "feed": _FEED_PRESET,
-        "consent_ref": payload["consent_ref"],
+        "consent_ref": "operator",
         "approved_by": str(owner_id),
         "approved_at": datetime.now(UTC).isoformat(),
         "enabled": False,
@@ -513,7 +490,10 @@ async def _enable(
     if remote.get("peer_resolve_state") != "resolved":
         await telegram.send_message(chat_id, render_template("admin_bot_not_ready", reason="peer ещё не проверен"))
         return
-    await parser_client.patch_bot_source(key, {"enabled": True})
+    await parser_client.patch_bot_source(
+        key,
+        {"enabled": True, "feed": _FEED_PRESET, "scenario_version": "feed.v1"},
+    )
     connection = await session.scalar(
         select(BusinessConnection).where(BusinessConnection.is_enabled.is_(True)).limit(1)
     )

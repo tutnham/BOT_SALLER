@@ -254,12 +254,17 @@ class FeedSourceCreate(BaseModel):
     backend_supplier_id: int = Field(gt=0)
     scenario_version: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")
     feed: dict[str, Any]
-    consent_ref: str = Field(min_length=1, max_length=256)
+    consent_ref: str = Field(default="operator", max_length=256)
     approved_by: str = Field(min_length=1, max_length=128)
     approved_at: datetime
     enabled: bool = False
 
-    @field_validator("consent_ref", "approved_by")
+    @field_validator("consent_ref")
+    @classmethod
+    def consent_or_operator(cls, value: str) -> str:
+        return value.strip() or "operator"
+
+    @field_validator("approved_by")
     @classmethod
     def not_blank(cls, value: str) -> str:
         stripped = value.strip()

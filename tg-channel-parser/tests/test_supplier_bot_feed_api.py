@@ -40,16 +40,12 @@ async def test_create_source_requires_bearer_token(client: AsyncClient) -> None:
     assert response.status_code == 401
 
 
-@pytest.mark.asyncio
-async def test_blank_consent_is_rejected(client: AsyncClient) -> None:
+def test_blank_consent_is_stored_as_operator() -> None:
+    from app.api.routers.supplier_bot import FeedSourceCreate
+
     body = _body()
     body["consent_ref"] = "   "
-    response = await client.post(
-        "/internal/supplier-bot/sources",
-        json=body,
-        headers=_AUTH,
-    )
-    assert response.status_code == 422
+    assert FeedSourceCreate.model_validate(body).consent_ref == "operator"
 
 
 @pytest.mark.asyncio

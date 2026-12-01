@@ -148,7 +148,6 @@ def _approved_source(source: SupplierBotSource) -> None:
         not source.bot_peer_id
         or not source.approved_at
         or not source.approved_by
-        or not source.consent_ref
     ):
         raise SourceNotApprovedError()
 

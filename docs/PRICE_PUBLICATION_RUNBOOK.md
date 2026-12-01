@@ -11,9 +11,15 @@
   через outbox ровно один раз (раздел «Мгновенная цена» ниже).
 - Промах поиска не молчит: причина (`no_approved_price_list`,
   `price_list_stale`, `sku_not_in_price_list`, `sku_no_purchase_source`,
-  `sku_unparsable`), дневной счётчик и алерт операторам
-  (`app/services/parser_diagnostics.py`). Сотруднику в карточке заявки доступна
-  кнопка «Найти цену в прайсе» для повторного поиска.
+  `sku_unparsable`), дневной счётчик `price_lookup_miss:<дата>:<код>`,
+  метрика `zakupki_price_lookup_miss` (метка `code`) и алерт операторам
+  (`app/services/parser_diagnostics.py`). Сотруднику доступна кнопка
+  «Найти цену в прайсе». Если цена уже отправлена (`price_state=published`),
+  повтор отвечает, что цена уже у клиента, и промах не считает.
+- `PRICE_LIST_INSTANT_ANSWER_ENABLED=false` при выключенном RFQ: клиентской
+  цены нет, заявка `unresolved`, алерт промаха не уходит.
+- Пакетный `/ask`: подтверждение публикует точный SKU без порога
+  `CONFIDENCE_THRESHOLD`. Порог остаётся только у legacy RFQ.
 - Прайс действует `PRICE_LIST_MAX_AGE_HOURS=26` часов от утверждения; более
   старый не используется для ответа клиенту (`price_list_stale`).
 - Синхронизация каналов: `PRICE_SYNC_INTERVAL_MINUTES=30` (0 = выкл) в часы

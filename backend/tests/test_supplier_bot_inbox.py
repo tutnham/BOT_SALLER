@@ -80,7 +80,7 @@ def _envelope(
             "complete": True,
         },
         "freshness": {
-            "max_age_hours": 24,
+            "max_age_hours": 8,
             "oldest_part_at": moment.isoformat(),
             "within_business_day": within,
         },
@@ -451,15 +451,15 @@ async def test_clicks_denied_and_repeat_does_not_post(
         db_session,
         source_key="shop_bot",
         message_id=3,
-        callback_data="cat:3",
-        button_text="iPhone 15",
+        callback_data="order",
+        button_text="Оформить заказ",
         kind="callback",
-        allowlist=["cat:3"],
+        allowlist=["order"],
         enabled=True,
         consent_ref=None,
         operator_telegram_id=1,
     )
-    assert no_consent.detail == "bot_disabled_without_consent"
+    assert no_consent.detail == "bot_click_denied"
 
     posts: list[dict] = []
 
@@ -520,12 +520,10 @@ def test_auto_publish_flag_blocks_bot_prices() -> None:
     assert supplier_bot_may_publish(None) is True
 
 
-def test_enable_requires_consent() -> None:
-    assert enable_block_reason({}) == "нет consent_ref"
-    assert enable_block_reason({"consent_ref": "c-1"}) == "нет поставщика"
-    assert (
-        enable_block_reason({"consent_ref": "c-1", "supplier_id": 1, "feed": True}) is None
-    )
+def test_enable_needs_supplier_and_feed_passport() -> None:
+    assert enable_block_reason({}) == "нет поставщика"
+    assert enable_block_reason({"supplier_id": 1}) == "не выбран паспорт ленты"
+    assert enable_block_reason({"supplier_id": 1, "feed": True}) is None
     assert len(_PARSER_TAB_LABELS) == 3
 
 

@@ -28,7 +28,7 @@ C1: inline-цикл доставки пишет heartbeat `worker` только 
 
 ## Метрики
 
-`zakupki_webhook_total`, `zakupki_webhook_errors`, `zakupki_inbox_pending`, `zakupki_inbox_dead`, `zakupki_outbox_pending`, `zakupki_outbox_uncertain`, `zakupki_inbox_oldest_pending_seconds`, `zakupki_worker_heartbeat_age_seconds`, `zakupki_scheduler_heartbeat_age_seconds`.
+`zakupki_webhook_total`, `zakupki_webhook_errors`, `zakupki_inbox_pending`, `zakupki_inbox_dead`, `zakupki_outbox_pending`, `zakupki_outbox_uncertain`, `zakupki_inbox_oldest_pending_seconds`, `zakupki_worker_heartbeat_age_seconds`, `zakupki_scheduler_heartbeat_age_seconds`, `zakupki_price_lookup_miss` (метка `code`: промах цены из прайса).
 
 Значение `-1` у возраста heartbeat значит, что процесс ещё не отметился.
 

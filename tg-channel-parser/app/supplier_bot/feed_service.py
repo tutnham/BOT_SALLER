@@ -107,8 +107,9 @@ async def create_feed_source(
 ) -> SupplierBotSource:
     if enabled:
         raise PeerUnresolvedError()
-    if not consent_ref.strip() or not approved_by.strip():
+    if not approved_by.strip():
         raise SourceNotApprovedError()
+    consent_ref = consent_ref.strip() or "operator"
     username = bot_username.lstrip("@") if bot_username else None
     if not username and bot_peer_id is None:
         raise SourceNotApprovedError()
@@ -190,7 +191,6 @@ async def patch_feed_source(
             source.archived_at is not None
             or source.peer_resolve_state != "resolved"
             or source.bot_peer_id is None
-            or not source.consent_ref
             or not source.approved_by
         ):
             raise PeerUnresolvedError()
