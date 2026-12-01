@@ -224,8 +224,8 @@ async def test_parse_include_history_covers_old_raws(
     )
     await db_session.flush()
 
-    assert await parse_pending_raw_prices(db_session) == 0
-    assert await parse_pending_raw_prices(db_session, include_history=True) == 1
+    assert (await parse_pending_raw_prices(db_session)).inserted == 0
+    assert (await parse_pending_raw_prices(db_session, include_history=True)).inserted == 1
     set_llm_client(None)
 
 

@@ -117,7 +117,7 @@ async def test_low_confidence_excluded_from_aggregation(
         source="manual_message",
     )
     inserted = await parse_pending_raw_prices(db_session)
-    assert inserted == 1
+    assert inserted.inserted == 1
 
     aggregated = await aggregate_today(db_session)
     assert aggregated == []

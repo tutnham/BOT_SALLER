@@ -37,6 +37,7 @@ from app.llm.schemas import (
 )
 from app.parsers.cache import get_cached, normalize_input_text, set_cached
 from app.parsers.canonical_sku import bridge_parsed_to_canonical
+from app.parsers.price_parse import count_price_like_tokens, regex_fallback_line_items
 from app.parsers.product_normalizer import (
     canonicalize_catalog_fields,
     extract_product_attrs,
@@ -65,7 +66,9 @@ from app.services.parser_client import (
 from app.services.parser_diagnostics import (
     Reason,
     alert_morning_price,
+    alert_reasons,
     diagnose_morning_price,
+    record_price_sanity_counters,
 )
 from app.services.publish_channel_service import resolve_publish_targets
 from app.telegram.client import TelegramClientProtocol, TelegramSendError
@@ -91,6 +94,18 @@ class IngestStats(NamedTuple):
 class LatestIngestResult(NamedTuple):
     stats: IngestStats
     raw_price_ids: tuple[int, ...]
+
+
+class ParseStats(NamedTuple):
+    """Итоги разбора сырых постов в parsed_items (в т.ч. резерв без LLM)."""
+
+    inserted: int
+    llm_empty_with_tokens: int
+    regex_fallback_rows: int
+
+    @property
+    def degraded(self) -> bool:
+        return self.llm_empty_with_tokens > 0
 
 
 MANUAL_PRICE_LATEST_POSTS = MANUAL_CHANNEL_HISTORY_LIMIT
@@ -525,6 +540,7 @@ async def _materialize_parsed_items(
     parsed: ParsedPriceList,
     *,
     threshold: float,
+    condition_tag: str | None = None,
 ) -> int:
     inserted = 0
     for item in parsed.items:
@@ -532,6 +548,8 @@ async def _materialize_parsed_items(
         if not _item_passes_confidence(item, threshold):
             tag = f"low_confidence:{item.confidence}"
             condition = f"{tag}|{condition}" if condition else tag
+        if condition_tag:
+            condition = f"{condition_tag}|{condition}" if condition else condition_tag
         model, storage = canonicalize_catalog_fields(item.model, item.storage)
         session.add(
             ParsedItem(
@@ -560,22 +578,56 @@ async def _materialize_parsed_items(
     return inserted
 
 
+async def _materialize_with_fallback(
+    session: AsyncSession,
+    raw: RawPrice,
+    parsed: ParsedPriceList | None,
+    *,
+    threshold: float,
+) -> tuple[int, int, int]:
+    """Разобрать raw_price; пустой LLM при ценах в тексте — построчный regex-резерв.
+
+    Возвращает (вставлено, постов с пустым LLM, строк резерва). Резерв не
+    кэшируется: пост с ценами, но без распознанных строк, на следующем прогоне
+    снова попробует LLM.
+    """
+    if parsed is not None and parsed.items:
+        inserted = await _materialize_parsed_items(session, raw, parsed, threshold=threshold)
+        return inserted, 0, 0
+    if count_price_like_tokens(raw.text) <= 0:
+        return 0, 0, 0
+    fallback_items = regex_fallback_line_items(raw.text)
+    if not fallback_items:
+        return 0, 1, 0
+    rows = await _materialize_parsed_items(
+        session,
+        raw,
+        ParsedPriceList(items=fallback_items),
+        threshold=threshold,
+        condition_tag="regex_fallback",
+    )
+    return rows, 1, rows
+
+
 async def parse_pending_raw_prices(
     session: AsyncSession,
     *,
     include_history: bool = False,
-) -> int:
+) -> ParseStats:
     """
     Parse today's raw_prices that still lack parsed_items.
 
     D2: low-confidence items are stored with a condition tag and skipped in aggregation.
-    Returns number of newly materialised parsed_items rows.
+    Пустой ответ LLM при ценах в тексте уходит в построчный regex-резерв с тегом
+    ``regex_fallback``. Returns ParseStats with materialised rows and fallback counters.
     """
     settings = get_settings()
     day_start = _today_start_utc(settings.tz)
     threshold = settings.confidence_threshold
     concurrency = max(1, int(settings.morning_price_llm_concurrency))
     inserted = 0
+    llm_empty_with_tokens = 0
+    regex_fallback_rows = 0
     last_id = 0
 
     while True:
@@ -597,14 +649,13 @@ async def parse_pending_raw_prices(
             break
         last_id = int(batch[-1].id)
 
-        cached_pairs: list[tuple[RawPrice, ParsedPriceList]] = []
+        cached_pairs: list[tuple[RawPrice, ParsedPriceList | None]] = []
         pending_llm: list[RawPrice] = []
         for raw in batch:
             cached = await get_cached(session, kind="price_list", raw_text=raw.text)
             if cached is not None:
                 parsed = validate_price_list_payload(cached)
-                if parsed is not None:
-                    cached_pairs.append((raw, parsed))
+                cached_pairs.append((raw, parsed if parsed is not None and parsed.items else None))
                 continue
             pending_llm.append(raw)
 
@@ -624,7 +675,9 @@ async def parse_pending_raw_prices(
 
         llm_pairs = await asyncio.gather(*[_parse_uncached(raw) for raw in pending_llm])
         for raw, llm_parsed in llm_pairs:
-            if llm_parsed is None:
+            if llm_parsed is None or not llm_parsed.items:
+                # Пустой результат не кэшируем: пост попробует LLM снова.
+                cached_pairs.append((raw, None))
                 continue
             await set_cached(
                 session,
@@ -635,29 +688,34 @@ async def parse_pending_raw_prices(
             )
             cached_pairs.append((raw, llm_parsed))
 
-        for raw, parsed in cached_pairs:
-            inserted += await _materialize_parsed_items(
-                session, raw, parsed, threshold=threshold
+        for raw, pair in cached_pairs:
+            row_inserted, row_empty, row_fallback = await _materialize_with_fallback(
+                session, raw, pair, threshold=threshold
             )
+            inserted += row_inserted
+            llm_empty_with_tokens += row_empty
+            regex_fallback_rows += row_fallback
 
         if include_history:
             # Таймаут полного прогона не должен терять уже оплаченную работу LLM.
             await session.commit()
 
-    return inserted
+    return ParseStats(inserted, llm_empty_with_tokens, regex_fallback_rows)
 
 
 async def parse_raw_prices_for_ids(
     session: AsyncSession,
     raw_price_ids: list[int] | tuple[int, ...],
-) -> int:
+) -> ParseStats:
     """Разобрать только указанные raw_prices (без сканирования всей истории)."""
     if not raw_price_ids:
-        return 0
+        return ParseStats(0, 0, 0)
     settings = get_settings()
     threshold = settings.confidence_threshold
     concurrency = max(1, int(settings.morning_price_llm_concurrency))
     inserted = 0
+    llm_empty_with_tokens = 0
+    regex_fallback_rows = 0
     result = await session.execute(
         select(RawPrice)
         .where(RawPrice.id.in_(tuple(raw_price_ids)))
@@ -667,16 +725,15 @@ async def parse_raw_prices_for_ids(
     )
     batch = list(result.scalars().all())
     if not batch:
-        return 0
+        return ParseStats(0, 0, 0)
 
-    cached_pairs: list[tuple[RawPrice, ParsedPriceList]] = []
+    cached_pairs: list[tuple[RawPrice, ParsedPriceList | None]] = []
     pending_llm: list[RawPrice] = []
     for raw in batch:
         cached = await get_cached(session, kind="price_list", raw_text=raw.text)
         if cached is not None:
             parsed = validate_price_list_payload(cached)
-            if parsed is not None:
-                cached_pairs.append((raw, parsed))
+            cached_pairs.append((raw, parsed if parsed is not None and parsed.items else None))
             continue
         pending_llm.append(raw)
 
@@ -696,7 +753,8 @@ async def parse_raw_prices_for_ids(
 
     llm_pairs = await asyncio.gather(*[_parse_uncached(raw) for raw in pending_llm])
     for raw, llm_parsed in llm_pairs:
-        if llm_parsed is None:
+        if llm_parsed is None or not llm_parsed.items:
+            cached_pairs.append((raw, None))
             continue
         await set_cached(
             session,
@@ -707,12 +765,15 @@ async def parse_raw_prices_for_ids(
         )
         cached_pairs.append((raw, llm_parsed))
 
-    for raw, parsed in cached_pairs:
-        inserted += await _materialize_parsed_items(
-            session, raw, parsed, threshold=threshold
+    for raw, pair in cached_pairs:
+        row_inserted, row_empty, row_fallback = await _materialize_with_fallback(
+            session, raw, pair, threshold=threshold
         )
+        inserted += row_inserted
+        llm_empty_with_tokens += row_empty
+        regex_fallback_rows += row_fallback
     await session.commit()
-    return inserted
+    return ParseStats(inserted, llm_empty_with_tokens, regex_fallback_rows)
 
 
 _AGGREGATE_ORDERS = {
@@ -741,6 +802,7 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
                 pi.sim,
                 pi.price,
                 pi.currency,
+                (pi.condition LIKE 'regex_fallback%') AS is_regex_fallback,
                 rp.id AS raw_price_id,
                 rp.supplier_id,
                 rp.post_date AS source_post_date,
@@ -771,6 +833,7 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
             w.sim,
             w.price AS min_price,
             w.currency,
+            w.is_regex_fallback AS regex_fallback,
             w.raw_price_id,
             w.supplier_id,
             w.supplier_name,
@@ -1075,6 +1138,7 @@ def build_review_sources(
                     username_key="alt_price_channel_username",
                 ),
                 "alt_purchase": _amount(row.get("alt_price")),
+                "source": "regex" if row.get("regex_fallback") else "llm",
                 "markup": (
                     _amount(Decimal(str(our_price)) - Decimal(purchase))
                     if our_price is not None and purchase is not None
@@ -1372,6 +1436,8 @@ def format_review_sources_lines(review: list[dict[str, Any]] | None) -> str:
             notes.append(f"{alt} — {format_rub_amount(row['alt_purchase'])}")
         if row.get("markup") is not None:
             notes.append(f"+{format_rub_amount(row['markup'])}")
+        if row.get("source") == "regex":
+            notes.append("⚠ без LLM")
         if notes:
             line = f"{line} ({'; '.join(notes)})"
         lines.append(line)
@@ -1602,6 +1668,29 @@ async def rebuild_today_draft(
     )
 
 
+async def report_parse_fallback(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    parse_stats: ParseStats,
+) -> None:
+    """Счётчики «в тексте цены есть, LLM молчит» + алерт (no silent failure)."""
+    if not parse_stats.llm_empty_with_tokens:
+        return
+    await record_price_sanity_counters(session, parse_stats)
+    await alert_reasons(
+        session,
+        telegram,
+        [
+            Reason(
+                "llm_skipped_price_like_posts",
+                f"постов: {parse_stats.llm_empty_with_tokens}, "
+                f"строк без LLM: {parse_stats.regex_fallback_rows}",
+            )
+        ],
+        template="alert_regex_fallback",
+    )
+
+
 async def build_morning_price(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
@@ -1609,7 +1698,8 @@ async def build_morning_price(
     """Ingest channel prices, parse, and queue a pending draft for owner approval."""
     settings = get_settings()
     stats = await ingest_channel_prices(session)
-    await parse_pending_raw_prices(session)
+    parse_stats = await parse_pending_raw_prices(session)
+    await report_parse_fallback(session, telegram, parse_stats)
     aggregated = await aggregate_today(session)
     rules = await load_rules(session)
     unknown_rules = await collect_unknown_markup_products(session, aggregated, rules)
@@ -1652,7 +1742,8 @@ async def build_full_history_price(
     settings = get_settings()
     ingest = await ingest_latest_channel_prices(session, latest=MANUAL_PRICE_LATEST_POSTS)
     stats = ingest.stats
-    await parse_raw_prices_for_ids(session, ingest.raw_price_ids)
+    parse_stats = await parse_raw_prices_for_ids(session, ingest.raw_price_ids)
+    await report_parse_fallback(session, telegram, parse_stats)
     with_markup = settings.manual_price_use_markup
     aggregated = await aggregate_from_raw_price_ids(
         session,

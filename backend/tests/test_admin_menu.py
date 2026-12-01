@@ -1878,6 +1878,40 @@ async def test_parser_prices_tab_shows_collected_prices(
 
 
 @pytest.mark.asyncio
+async def test_parser_prices_tab_shows_regex_fallback_sanity(
+    webhook_client: AsyncClient,
+    webhook_headers: dict[str, str],
+    db_session: AsyncSession,
+    seed_owner: Owner,
+    mock_telegram,
+) -> None:
+    from app.services.parser_diagnostics import record_price_sanity_counters
+    from app.services.price_service import ParseStats
+
+    await record_price_sanity_counters(
+        db_session,
+        ParseStats(inserted=1, llm_empty_with_tokens=2, regex_fallback_rows=1),
+    )
+    await db_session.flush()
+
+    resp = await webhook_client.post(
+        "/telegram/webhook",
+        json=_callback_payload(
+            OWNER_TG_ID,
+            "cb_parser_prices_sanity",
+            CallbackData(namespace="admin", action="parser", arg=0),
+        ),
+        headers=webhook_headers,
+    )
+    assert resp.json()["status"] == "ok"
+
+    text = _last_text(mock_telegram)
+    assert "⚠ без LLM за сегодня" in text
+    assert "llm_skipped_price_like_posts: 2" in text
+    assert "regex_fallback_rows: 1" in text
+
+
+@pytest.mark.asyncio
 async def test_parser_channels_tab_shows_status_and_binding(
     webhook_client: AsyncClient,
     webhook_headers: dict[str, str],

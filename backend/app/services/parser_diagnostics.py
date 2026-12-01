@@ -21,13 +21,14 @@ from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template
 
 if TYPE_CHECKING:
-    from app.services.price_service import IngestStats
+    from app.services.price_service import IngestStats, ParseStats
 
 ALERT_DEDUPE_WINDOW = timedelta(minutes=20)
 _ALERT_KEY_PREFIX = "morning_price_alert:"
 # Экран «Парсер» показывает только свежие причины, иначе список превратится в архив.
 _SCREEN_ALERT_WINDOW = timedelta(hours=24)
 _SCREEN_ALERT_LIMIT = 5
+_PRICE_SANITY_PREFIX = "price_sanity:"
 
 # Токены classify_parser_error → коды причин.
 _FAULT_REASONS = {
@@ -60,6 +61,9 @@ REASONS: dict[str, str] = {
     "all_low_confidence": "все цены отброшены как low_confidence",
     "all_dropped_by_markup": "цены есть, но фиксированной наценки нет ни у одного товара",
     "unparsed_backlog": "текст канала есть, но цены из него не извлечены",
+    "llm_skipped_price_like_posts": (
+        "в постах есть числа как цены, LLM их не отдал — строки взяты резервным парсером без LLM"
+    ),
     "no_prices_today": "за сегодня нет цен, которые можно собрать в прайс",
     "backfill_incomplete": "забор полной истории канала не завершился — прайс не собран",
     "bot_sources_unbound": "бот поставщика не привязан к поставщику в backend",
@@ -233,6 +237,21 @@ async def alert_morning_price(
     reasons: list[Reason],
 ) -> bool:
     """Отправить причины операторам и владельцам. Возвращает True, если письмо ушло."""
+    return await alert_reasons(session, telegram, reasons)
+
+
+async def alert_reasons(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    reasons: list[Reason],
+    *,
+    template: str = "alert_morning_price_empty",
+) -> bool:
+    """Алерт по кодам причин с дедупликацией в окне ALERT_DEDUPE_WINDOW.
+
+    Отметки хранятся с общим префиксом, поэтому все причины видны на экране
+    «Парсер» через ``last_alert_codes``.
+    """
 
     pending = [
         reason for reason in reasons if not await _alert_is_fresh(session, reason.code)
@@ -242,7 +261,7 @@ async def alert_morning_price(
 
     delivered = await notify_operators(
         session,
-        render_template("alert_morning_price_empty", reason_block=format_reason_lines(pending)),
+        render_template(template, reason_block=format_reason_lines(pending)),
         telegram=telegram,
     )
     if delivered < 1:
@@ -256,3 +275,39 @@ async def alert_morning_price(
         )
     await session.flush()
     return True
+
+
+async def record_price_sanity_counters(session: AsyncSession, stats: ParseStats) -> None:
+    """Дневные счётчики price_sanity:<date>:<code> — копятся за день."""
+
+    today = datetime.now(UTC).date().isoformat()
+    for code, value in (
+        ("llm_skipped_price_like_posts", stats.llm_empty_with_tokens),
+        ("regex_fallback_rows", stats.regex_fallback_rows),
+    ):
+        if value <= 0:
+            continue
+        key = f"{_PRICE_SANITY_PREFIX}{today}:{code}"
+        raw = await app_settings_service.get_setting(session, key)
+        try:
+            current = int(raw or 0)
+        except ValueError:
+            current = 0
+        await app_settings_service.set_setting(session, key, str(current + value))
+    await session.flush()
+
+
+async def price_sanity_counts(session: AsyncSession) -> dict[str, int]:
+    """Сегодняшние счётчики деградации разбора для экрана «Парсер»."""
+
+    prefix = f"{_PRICE_SANITY_PREFIX}{datetime.now(UTC).date().isoformat()}:"
+    result = await session.execute(
+        select(AppSetting.key, AppSetting.value).where(AppSetting.key.startswith(prefix))
+    )
+    counts: dict[str, int] = {}
+    for key, value in result.all():
+        try:
+            counts[key.removeprefix(prefix)] = int(value or 0)
+        except ValueError:
+            continue
+    return counts

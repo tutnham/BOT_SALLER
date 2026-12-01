@@ -48,7 +48,7 @@ async def test_price_list_cache_hit_skips_llm(
     await db_session.flush()
 
     inserted = await parse_pending_raw_prices(db_session)
-    assert inserted == 1
+    assert inserted.inserted == 1
     assert mock_llm.price_calls == 0
     set_llm_client(None)
 
@@ -82,7 +82,7 @@ async def test_price_list_cache_miss_calls_llm_and_stores(
     await db_session.flush()
 
     inserted = await parse_pending_raw_prices(db_session)
-    assert inserted == 1
+    assert inserted.inserted == 1
     assert mock_llm.price_calls == 1
 
     content_hash = build_content_hash("price_list", text)
@@ -104,7 +104,7 @@ async def test_price_list_cache_miss_calls_llm_and_stores(
     )
     await db_session.flush()
     inserted2 = await parse_pending_raw_prices(db_session)
-    assert inserted2 == 1
+    assert inserted2.inserted == 1
     assert mock_llm.price_calls == 0
 
     cache_count = await db_session.scalar(select(func.count()).select_from(ParseCache))
@@ -141,6 +141,6 @@ async def test_parse_pending_raw_prices_covers_more_than_one_batch(
     await db_session.flush()
 
     inserted = await parse_pending_raw_prices(db_session)
-    assert inserted == 201
+    assert inserted.inserted == 201
     assert mock_llm.price_calls == 201
     set_llm_client(None)

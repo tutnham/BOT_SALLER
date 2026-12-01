@@ -6,7 +6,11 @@ from decimal import Decimal
 
 import pytest
 
-from app.parsers.price_parse import parse_price_from_text
+from app.parsers.price_parse import (
+    count_price_like_tokens,
+    parse_price_from_text,
+    regex_fallback_line_items,
+)
 from app.parsers.regex_parser import parse_supplier_reply
 
 
@@ -60,3 +64,64 @@ def test_model_18_not_price() -> None:
 def test_full_line_with_suffix_k_via_reply_parser() -> None:
     parsed = parse_supplier_reply("18 Pro Max 256GB Glacier Esim 127.5к")
     assert parsed.price == Decimal("127500")
+
+
+def test_count_price_like_tokens_counts_distinct_prices() -> None:
+    text = (
+        "iPhone 15 256GB Black 70000\n"
+        "17 pro 256 blue eSIM 98\n"
+        "iPhone 14 Pro 127500 руб\n"
+        "iPhone 15 256GB Black 70000"
+    )
+    assert count_price_like_tokens(text) == 3
+
+
+def test_count_price_like_tokens_ignores_storage_and_noise() -> None:
+    assert count_price_like_tokens("256GB") == 0
+    assert count_price_like_tokens("17 Pro Max") == 0
+    assert count_price_like_tokens("привет как дела") == 0
+    assert count_price_like_tokens("") == 0
+
+
+def test_regex_fallback_parses_implicit_channel_line() -> None:
+    items = regex_fallback_line_items("iPhone 17 Pro 256 blue eSIM 98")
+    assert len(items) == 1
+    item = items[0]
+    assert "17 Pro" in item.model
+    assert item.storage == "256GB"
+    assert item.color == "Blue"
+    assert item.price == Decimal("98000")
+    assert item.currency == "RUB"
+    assert 0.0 < item.confidence <= 1.0
+
+
+def test_regex_fallback_parses_explicit_channel_line() -> None:
+    items = regex_fallback_line_items("iPhone 15 256GB Black 70000")
+    assert len(items) == 1
+    assert items[0].price == Decimal("70000")
+    assert items[0].storage == "256GB"
+    assert items[0].color == "Black"
+
+
+def test_regex_fallback_skips_non_iphone_and_priceless_lines() -> None:
+    text = (
+        "Samsung S25 Ultra 127500 руб\n"
+        "просто текст без цен\n"
+        "iPhone 15 256GB Black 70000"
+    )
+    items = regex_fallback_line_items(text)
+    assert [item.price for item in items] == [Decimal("70000")]
+
+
+def test_regex_fallback_multi_line_post() -> None:
+    text = (
+        "iPhone 15 256GB Black 70000\n"
+        "iPhone 15 Pro 256GB Black 85000\n"
+        "18 Pro Max 256GB Glacier Esim 119.5"
+    )
+    items = regex_fallback_line_items(text)
+    assert [item.price for item in items] == [
+        Decimal("70000"),
+        Decimal("85000"),
+        Decimal("119500"),
+    ]

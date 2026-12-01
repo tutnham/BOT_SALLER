@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.llm.schemas import ParsedPriceItem
 
 PriceParseMethod = Literal[
     "full_integer",
@@ -55,6 +56,13 @@ _IMPLICIT_END = re.compile(
 # Variant tokens that may precede trailing price
 _VARIANT_TOKENS = re.compile(
     r"\b(?:pro\s*max|promax|pro|max|plus|ultra|mini|se|air|esim|nano)\b",
+    re.IGNORECASE,
+)
+
+# Каналы пишут память без единицы («17 pro 256 blue eSIM 98»); parse_batch_line
+# требует суффикс, поэтому известные размеры дописываем до GB перед разбором строки.
+_BARE_STORAGE_RE = re.compile(
+    r"(?<!\d)(64|128|256|512|1024|2048)(?!\d)(?!\s*(?:гб|гиг|gb|тб|tb))",
     re.IGNORECASE,
 )
 
@@ -264,3 +272,78 @@ def is_bare_full_price_only(text: str, price: Decimal | None) -> bool:
     stripped = re.sub(r"\s+", "", text.strip())
     bare = str(int(price))
     return stripped == bare or stripped == f"{bare}₽" or stripped == f"{bare}руб"
+
+
+def count_price_like_tokens(text: str) -> int:
+    """Сколько в тексте чисел, похожих на цены (эвристика «LLM промолчал зря»).
+
+    Считает явные кандидаты (десятки «к», валюта, разряды, полные числа) и
+    неявную цену в конце продуктовых строк («17 pro 256 eSIM 98»). Одинаковые
+    значения считаются один раз.
+    """
+    stripped = (text or "").strip()
+    if not stripped:
+        return 0
+
+    values: set[str] = set()
+    for match in _PRICE_SUFFIX_DECIMAL.finditer(stripped):
+        base = _parse_decimal_token(match.group(1))
+        if base is not None:
+            values.add(str(base * Decimal(1000)))
+    for match in _PRICE_WITH_CURRENCY.finditer(stripped):
+        base = _parse_decimal_token(match.group(1))
+        if base is not None:
+            values.add(str(base))
+    for match in _PRICE_SPACED.finditer(stripped):
+        base = _parse_decimal_token(match.group(1))
+        if base is not None and base >= 1000:
+            values.add(str(base))
+    for match in _PRICE_BARE.finditer(stripped):
+        if _STORAGE_TOKEN.search(match.group(1)):
+            continue
+        base = _parse_decimal_token(match.group(1))
+        if base is not None:
+            values.add(str(base))
+    for line in stripped.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        for value, _fragment, _method, _token in _collect_implicit_candidate(line):
+            values.add(str(value))
+    return len(values)
+
+
+def regex_fallback_line_items(text: str) -> list[ParsedPriceItem]:
+    """Построчный резерв без LLM: parse_batch_line + parse_price_from_text.
+
+    Строки без распознанной модели iPhone или без цены пропускаются; уровень
+    уверенности — минимум из распознавания строки и цены.
+    """
+    # Ленивый импорт: canonical_sku → product_normalizer → regex_parser → price_parse.
+    from app.parsers.canonical_sku import attrs_to_normalized_json, parse_batch_line
+
+    items: list[ParsedPriceItem] = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        price_result = parse_price_from_text(stripped)
+        if price_result.price is None:
+            continue
+        attrs = parse_batch_line(_BARE_STORAGE_RE.sub(lambda m: f"{m.group(1)}GB", stripped))
+        if not attrs.model_segment:
+            continue
+        normalized = attrs_to_normalized_json(attrs)
+        items.append(
+            ParsedPriceItem(
+                model=str(normalized.get("model") or attrs.model_segment),
+                storage=normalized.get("storage"),
+                color=normalized.get("color"),
+                region=normalized.get("region"),
+                sim=normalized.get("sim"),
+                price=price_result.price,
+                currency="RUB",
+                confidence=min(price_result.confidence, attrs.confidence),
+            )
+        )
+    return items

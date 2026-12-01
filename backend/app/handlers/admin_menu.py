@@ -2210,6 +2210,16 @@ async def _parser_prices_block(session: AsyncSession) -> tuple[list[str], list[s
         )
         for row in aggregated
     ]
+    from app.services.parser_diagnostics import price_sanity_counts
+
+    sanity = await price_sanity_counts(session)
+    if sanity:
+        parts = [
+            f"{code}: {value}"
+            for code, value in sorted(sanity.items())
+            if value > 0
+        ]
+        lines.append(f"⚠ без LLM за сегодня — {'; '.join(parts)}")
     return lines, []
 
 

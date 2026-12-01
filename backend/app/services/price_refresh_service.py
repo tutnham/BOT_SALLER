@@ -24,6 +24,7 @@ from app.services.price_service import (
     ingest_channel_prices,
     load_rules,
     parse_pending_raw_prices,
+    report_parse_fallback,
     resolve_price_draft_destinations,
 )
 from app.telegram.client import TelegramClientProtocol, TelegramSendError
@@ -142,7 +143,8 @@ async def run_price_sync(
         return {"status": "skipped", "reason": "sync_disabled"}
 
     stats = await ingest_channel_prices(session)
-    await parse_pending_raw_prices(session)
+    parse_stats = await parse_pending_raw_prices(session)
+    await report_parse_fallback(session, telegram, parse_stats)
     aggregated = await aggregate_today(session)
     rules = await load_rules(session)
     draft_items = build_draft_items(aggregated, rules, settings.default_markup)
