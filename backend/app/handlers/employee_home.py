@@ -172,7 +172,9 @@ async def handle_employee_callback(
 
     employee = await get_employee_by_telegram_id(session, telegram_id, require_active=True)
     if employee is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
     await telegram.answer_callback_query(callback_id)
 
@@ -242,6 +244,38 @@ async def handle_employee_callback(
         await telegram.send_message(
             chat_id,
             render_template("employee_price_prompt", request_id=data.arg),
+        )
+        return "ok"
+
+    if data.action == "req_lookup":
+        from app.services.first_price_publication_service import (
+            publish_price_list_price_safe,
+        )
+        from app.services.parser_diagnostics import Reason, record_lookup_misses
+        from app.services.price_service import lookup_approved_price_list
+
+        request = await session.get(Request, data.arg)
+        if request is None:
+            await telegram.send_message(
+                chat_id, render_template("request_not_found", request_id=data.arg)
+            )
+            return "ok"
+        published = await publish_price_list_price_safe(session, request)
+        if published:
+            await telegram.send_message(chat_id, render_template("price_lookup_done"))
+            return "ok"
+        lookup = await lookup_approved_price_list(
+            session, canonical_sku_key=request.canonical_sku_key or ""
+        )
+        reason = lookup.reason or Reason("no_approved_price_list")
+        await record_lookup_misses(session, telegram, [(request, reason)])
+        await telegram.send_message(
+            chat_id,
+            render_template(
+                "price_lookup_again",
+                request_id=request.id,
+                reason_text=reason.plain(),
+            ),
         )
         return "ok"
 
@@ -353,12 +387,23 @@ async def _send_request_actions(
         request,
         status_label=request.status.value,
     )
-    rows = [
-        [_emp_button("Перепроверка", "req_recheck", request.id)],
-        [_emp_button("Торг", "req_bargain", request.id)],
-        [_emp_button("Сделка", "req_deal", request.id)],
-        [_emp_button("Отменить заявку", "req_cancel", request.id)],
-    ]
+    from app.config import get_settings
+
+    if get_settings().supplier_rfq_enabled:
+        rows = [
+            [_emp_button("Перепроверка", "req_recheck", request.id)],
+            [_emp_button("Торг", "req_bargain", request.id)],
+            [_emp_button("Сделка", "req_deal", request.id)],
+            [_emp_button("Отменить заявку", "req_cancel", request.id)],
+        ]
+    else:
+        rows = [
+            [
+                _emp_button("Найти цену в прайсе", "req_lookup", request.id),
+                _emp_button("Сделка", "req_deal", request.id),
+            ],
+            [_emp_button("Отменить заявку", "req_cancel", request.id)],
+        ]
     await telegram.send_message(chat_id, text, reply_markup=inline_keyboard(rows))
 
 

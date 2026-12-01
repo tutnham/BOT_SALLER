@@ -142,6 +142,13 @@ async def handle_admin_message(
         )
         return "ok"
 
+    # Владельческие команды, у которых нет кнопок: иначе общий префикс "/"
+    # ловит их раньше и вместо ответа открывает меню.
+    if text.startswith(("/markup", "/supplier_cat", "/bind")):
+        from app.handlers.owner_commands import handle_owner_message
+
+        return await handle_owner_message(session, message, telegram=telegram)
+
     if text == OWNER_MENU or text.startswith("/menu") or text.startswith("/admin") or text.startswith("/"):
         await _send_main_menu(session, telegram, chat_id)
         return "ok"
@@ -161,7 +168,9 @@ async def handle_admin_callback(
 
     owner = await get_owner_by_telegram_id(session, owner_id)
     if owner is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     await telegram.answer_callback_query(callback_id)
@@ -202,6 +211,14 @@ async def _dispatch_callback(
 
     if action == "main_menu":
         await _send_main_menu(session, telegram, chat_id, message_id=message_id)
+        return
+
+    if action == "price_hub":
+        await _send_price_hub(session, telegram, chat_id, message_id=message_id)
+        return
+
+    if action == "reports_hub":
+        await _send_reports_hub(session, telegram, chat_id, message_id=message_id)
         return
 
     if action == "dlq":
@@ -1381,26 +1398,67 @@ async def _send_main_menu(
     count = await _pending_count(session)
     rows = [
         [menu_button("Заявки", "requests", page=0)],
-        [menu_button("Поставщики", "suppliers", page=0)],
-        [menu_button("Сотрудники", "employees", page=0)],
-        [
-            menu_button("Отчёт за день", "report_day"),
-            menu_button("Отчёт за неделю", "report_week"),
-        ],
-        [menu_button("Закупки", "report_purchases")],
-        [menu_button("Наценки", "markup_list")],
         [menu_button("Клиентские беседы", "client_groups")],
         [menu_button(f"Новые чаты ({count})", "pending_chats")],
-        [menu_button("Каналы прайсов", "price_channels")],
-        [menu_button("Публикация прайса", "publish_channels")],
-        [menu_button("Парсер", "parser")],
-        [menu_button("Business", "business_status")],
+        [menu_button("Прайс", "price_hub")],
+        [menu_button("Отчёты", "reports_hub")],
+        [menu_button("Поставщики", "suppliers", page=0)],
+        [menu_button("Сотрудники", "employees", page=0)],
+        [menu_button("Наценки", "markup_list")],
         [menu_button("Ошибки системы", "dlq")],
     ]
+    if get_settings().supplier_rfq_enabled:
+        rows.append([menu_button("Business", "business_status")])
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
         text=render_template("admin_main_menu"),
+        message_id=message_id,
+        markup=inline_keyboard(rows),
+    )
+
+
+async def _send_price_hub(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    *,
+    message_id: int | None = None,
+) -> None:
+    rows = [
+        [menu_button("Каналы прайсов", "price_channels")],
+        [menu_button("Публикация прайса", "publish_channels")],
+        [menu_button("Парсер", "parser")],
+        [menu_button("Наценки", "markup_list")],
+        [menu_button("▶ Запустить прайс", "parser_run")],
+        [menu_button("В меню", "main_menu")],
+    ]
+    await _send_or_edit(
+        telegram,
+        chat_id=chat_id,
+        text=render_template("admin_price_hub"),
+        message_id=message_id,
+        markup=inline_keyboard(rows),
+    )
+
+
+async def _send_reports_hub(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    *,
+    message_id: int | None = None,
+) -> None:
+    rows = [
+        [menu_button("Отчёт за день", "report_day")],
+        [menu_button("Отчёт за неделю", "report_week")],
+        [menu_button("Закупки", "report_purchases")],
+        [menu_button("В меню", "main_menu")],
+    ]
+    await _send_or_edit(
+        telegram,
+        chat_id=chat_id,
+        text=render_template("admin_reports_hub"),
         message_id=message_id,
         markup=inline_keyboard(rows),
     )
@@ -1701,8 +1759,9 @@ async def _send_supplier_detail(
         return
 
     enabled = await admin_service.list_supplier_categories(session, supplier.id)
+    rfq_on = get_settings().supplier_rfq_enabled
     text = render_template(
-        "admin_supplier_detail",
+        "admin_supplier_detail_channel_only" if not rfq_on else "admin_supplier_detail",
         supplier_id=supplier.id,
         supplier_name=supplier.name,
         active=supplier.active,
@@ -1719,31 +1778,36 @@ async def _send_supplier_detail(
             menu_button("⛔ Вкл/выкл" if supplier.active else "✅ Вкл/выкл", "supplier_toggle_active", supplier_id),
         ],
         [
-            menu_button("📤 RFQ вкл" if supplier.rfq_enabled else "📤 RFQ выкл", "supplier_toggle_rfq", supplier_id),
-        ],
-        [
             menu_button("📂 Категории", "sup_cat", supplier_id),
         ],
         [
             menu_button("📡 Канал прайса", "supplier_channel", supplier_id),
-            menu_button("🤖 Бот прайса", "supplier_bot", supplier_id),
-        ],
-        [
-            menu_button(
-                "📱 Привязать личку" if supplier.telegram_id is None else "🔄 Сменить личку",
-                "supplier_bind_start",
-                supplier_id,
-            ),
-            menu_button("🗑 Отвязать личку", "supplier_unbind", supplier_id)
-            if supplier.telegram_id is not None
-            else button("", cd=_cb("noop")),
-        ],
-        [
-            menu_button("Чаты поставщика", "supplier_chats", supplier_id),
         ],
         [menu_button("Удалить", "sup_del_ask", supplier_id)],
         [menu_button("К списку", "suppliers", page=0), menu_button("В меню", "main_menu")],
     ]
+    if rfq_on:
+        rows.insert(2, [menu_button("🤖 Бот прайса", "supplier_bot", supplier_id)])
+        rows.insert(
+            4,
+            [
+                menu_button(
+                    "📱 Привязать личку" if supplier.telegram_id is None else "🔄 Сменить личку",
+                    "supplier_bind_start",
+                    supplier_id,
+                ),
+                menu_button("🗑 Отвязать личку", "supplier_unbind", supplier_id)
+                if supplier.telegram_id is not None
+                else button("", cd=_cb("noop")),
+            ],
+        )
+        rows.insert(
+            5,
+            [
+                menu_button("📤 RFQ вкл" if supplier.rfq_enabled else "📤 RFQ выкл", "supplier_toggle_rfq", supplier_id),
+            ],
+        )
+        rows.insert(6, [menu_button("Чаты поставщика", "supplier_chats", supplier_id)])
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -2153,6 +2217,14 @@ async def _send_price_channel_bind_list(
 
 
 _PARSER_TAB_LABELS = ("Цены", "Каналы и статус", "Боты-поставщик")
+_PARSER_TAB_LABELS_RFQ_OFF = ("Цены", "Каналы и статус")
+_BOT_TAB_INDEX = 2
+
+
+def _parser_tab_labels() -> tuple[str, ...]:
+    if get_settings().supplier_rfq_enabled:
+        return _PARSER_TAB_LABELS
+    return _PARSER_TAB_LABELS_RFQ_OFF
 _MANUAL_MORNING_PRICE_TIMEOUT = 1800.0
 _FULL_HISTORY_PULL_BUDGET = 900.0
 _PARSER_LINE_LIMIT = 120
@@ -2295,12 +2367,13 @@ async def _send_parser_screen(
     message_id: int | None = None,
     notice: str | None = None,
 ) -> None:
-    tab = tab if tab in (0, 1, 2) else 0
+    labels = _parser_tab_labels()
+    tab = tab if tab in range(len(labels)) else 0
     page = max(page, 0)
     try:
         if tab == 0:
             lines, meta = await _parser_prices_block(session)
-        elif tab == 2:
+        elif tab == _BOT_TAB_INDEX:
             from app.handlers.admin_bot_sources import parser_bots_block
 
             lines, meta = await parser_bots_block(session)
@@ -2329,7 +2402,7 @@ async def _send_parser_screen(
     pages = max(1, -(-total // _PAGE_SIZE))
     text = render_template(
         "admin_parser_screen",
-        tab_title=_PARSER_TAB_LABELS[tab],
+        tab_title=labels[tab],
         body_block="\n".join(visible) if visible else "Пусто.",
         meta_block="\n".join([f"Стр. {page + 1} из {pages}", *meta]),
     )
@@ -2340,12 +2413,12 @@ async def _send_parser_screen(
     rows.append(
         [
             menu_button(label, "parser", index)
-            for index, label in enumerate(_PARSER_TAB_LABELS)
+            for index, label in enumerate(_parser_tab_labels())
             if index != tab
         ]
     )
     rows.append([menu_button("🔄 Обновить", "parser", tab)])
-    if tab == 2:
+    if tab == _BOT_TAB_INDEX:
         from app.handlers.admin_bot_sources import bot_tab_rows
 
         rows.extend(await bot_tab_rows())

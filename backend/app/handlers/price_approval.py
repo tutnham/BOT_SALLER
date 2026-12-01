@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.price_service import approve_price_draft, reject_price_draft
 from app.telegram.client import TelegramClientProtocol, get_telegram_client
 from app.telegram.keyboards import CallbackData
-from app.templates.messages_ru import render_template
+from app.templates.messages_ru import render_invalid_command, render_template
 from app.utils.telegram import extract_message_text
 from app.utils.whitelist import PriceApprover, resolve_price_approver
 
@@ -110,7 +110,9 @@ async def handle_price_command(
             draft_id = int(match.group(1))
 
     if decision is None or draft_id is None:
-        await telegram.send_message(int(chat_id), render_template("invalid_command"))
+        await telegram.send_message(
+            int(chat_id), render_invalid_command("approve_price")
+        )
         return "ok"
 
     _, response_text = await _apply_decision(
@@ -137,7 +139,9 @@ async def handle_price_callback(
 
     approver = await resolve_price_approver(session, int(telegram_id))
     if approver is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     cd = CallbackData.decode(callback_query.get("data"))

@@ -13,6 +13,7 @@ from app.services.channel_sku_price_service import (
 )
 from app.telegram.client import TelegramClientProtocol
 from app.telegram.keyboards import CallbackData
+from app.templates.messages_ru import render_template
 from app.utils.whitelist import resolve_price_approver
 
 _OUTCOME_TEXT = {
@@ -44,7 +45,9 @@ async def handle_channel_price_callback(
 
     approver = await resolve_price_approver(session, from_id)
     if approver is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     request_id = cd.arg
@@ -62,7 +65,9 @@ async def handle_channel_price_callback(
             )
         )
         if not allowed:
-            await telegram.answer_callback_query(callback_id, text="Нет доступа")
+            await telegram.answer_callback_query(
+                callback_id, text=render_template("access_denied")
+            )
             return "ignored"
 
     if cd.action == "dismiss":

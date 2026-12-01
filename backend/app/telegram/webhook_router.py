@@ -34,6 +34,7 @@ from app.telegram.client import get_telegram_client
 from app.telegram.deps import verify_telegram_secret_token
 from app.telegram.home_buttons import EMPLOYEE_BUTTONS, OWNER_BUTTONS, OWNER_MENU
 from app.telegram.keyboards import CallbackData
+from app.templates.messages_ru import render_template
 from app.utils.idempotency import is_duplicate_update, mark_update_processed
 from app.utils.telegram import extract_message_text
 from app.utils.whitelist import (
@@ -264,7 +265,9 @@ async def _route_callback(
 
     if cd.namespace == "admin":
         if not await is_owner(session, int(from_id)):
-            await telegram.answer_callback_query(callback_id, text="Нет доступа")
+            await telegram.answer_callback_query(
+                callback_id, text=render_template("access_denied")
+            )
             return "ignored"
         return await handle_admin_callback(session, callback_query)
 
@@ -289,7 +292,9 @@ async def _route_callback(
 
     if cd.namespace == "price":
         if await resolve_price_approver(session, int(from_id)) is None:
-            await telegram.answer_callback_query(callback_id, text="Нет доступа")
+            await telegram.answer_callback_query(
+                callback_id, text=render_template("access_denied")
+            )
             return "ignored"
         return await handle_price_callback(session, callback_query)
 

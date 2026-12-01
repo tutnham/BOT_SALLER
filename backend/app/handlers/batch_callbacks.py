@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import RequestBatch
+from app.db.models import Request, RequestBatch
 from app.services.batch_request_service import (
     BatchNotEditableError,
     BatchVersionConflictError,
@@ -100,7 +100,9 @@ async def handle_batch_callback(
 
     employee = await get_employee_by_telegram_id(session, telegram_id, require_active=True)
     if employee is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     batch = await load_batch_for_employee(
@@ -111,7 +113,9 @@ async def handle_batch_callback(
         is_private_chat=is_private,
     )
     if batch is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     await telegram.answer_callback_query(callback_id)
@@ -153,7 +157,7 @@ async def handle_batch_callback(
                     and r.status not in (RequestStatus.closed, RequestStatus.cancelled)
                 ]
                 if unresolved:
-                    miss_pairs: list[tuple[object, Reason]] = []
+                    miss_pairs: list[tuple[Request, Reason]] = []
                     for miss in unresolved:
                         lookup = await lookup_approved_price_list(
                             session,

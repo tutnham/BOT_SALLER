@@ -9,17 +9,24 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import MessageIn, Quote, QuoteSource, Request, RequestStatus, Supplier
+from app.db.models import (
+    MessageIn,
+    Quote,
+    QuoteSource,
+    Request,
+    RequestStatus,
+    Supplier,
+)
 from app.parsers.price_parse import parse_price_from_text
 from app.parsers.product_normalizer import extract_product_attrs
 from app.parsers.regex_parser import parse_supplier_reply
 from app.services.candidate_loader_service import load_eligible_candidates
 from app.services.quote_service import display_price_for_group, upsert_quote
+from app.services.reply_binding_service import find_clear_text_match
 from app.services.staff_ephemeral_notify import (
     deliver_request_group_price_notice,
     render_staff_quote_parsed,
 )
-from app.services.reply_binding_service import find_clear_text_match
 from app.services.supplier_review_service import ensure_review_item_for_message
 from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template

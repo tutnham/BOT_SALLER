@@ -1792,7 +1792,23 @@ async def test_main_menu_has_parser_button(
     assert resp.json()["status"] == "ok"
 
     callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
-    assert any(data.startswith("admin:parser:0:") for data in callbacks)
+    assert any(data.startswith("admin:price_hub:0:") for data in callbacks)
+
+    mock_telegram.sent.clear()
+    mock_telegram.edited.clear()
+    resp_hub = await webhook_client.post(
+        "/telegram/webhook",
+        json=_callback_payload(
+            OWNER_TG_ID,
+            "cb_price_hub",
+            CallbackData(namespace="admin", action="price_hub", arg=0),
+        ),
+        headers=webhook_headers,
+    )
+    assert resp_hub.json()["status"] == "ok"
+
+    hub_callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
+    assert any(data.startswith("admin:parser:0:") for data in hub_callbacks)
 
 
 @pytest.mark.asyncio

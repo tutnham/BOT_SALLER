@@ -51,7 +51,11 @@ from app.services.recheck_service import (
 from app.services.request_card_service import format_supplier_quote_lines
 from app.services.request_service import create_request, load_request_for_employee
 from app.telegram.client import TelegramClientProtocol
-from app.templates.messages_ru import format_supplier_label, render_template
+from app.templates.messages_ru import (
+    format_supplier_label,
+    render_invalid_command,
+    render_template,
+)
 from app.utils.telegram import extract_message_text
 from app.utils.whitelist import get_employee_by_telegram_id
 
@@ -580,14 +584,18 @@ async def _handle_setprice(
     text = _message_text(message)
     match = _SETPRICE_COMMAND_RE.match(text)
     if not match:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
+        await telegram.send_message(
+            chat_id, render_invalid_command("setprice")
+        )
         return "ok"
 
     request_id = int(match.group(1))
     supplier_id = int(match.group(2))
     price = _parse_decimal_token(match.group(3))
     if price is None:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
+        await telegram.send_message(
+            chat_id, render_invalid_command("setprice")
+        )
         return "ok"
     qty = int(match.group(4)) if match.group(4) else None
 
@@ -742,18 +750,18 @@ async def _handle_deal(
         supplier_id: int | None = int(match.group(2))
         final_price = _parse_decimal_token(match.group(3))
         if final_price is None:
-            await telegram.send_message(chat_id, render_template("invalid_command"))
+            await telegram.send_message(chat_id, render_invalid_command("deal"))
             return "ok"
     else:
         no_supplier_match = _DEAL_NO_SUPPLIER_RE.match(text)
         if not no_supplier_match:
-            await telegram.send_message(chat_id, render_template("invalid_command"))
+            await telegram.send_message(chat_id, render_invalid_command("deal"))
             return "ok"
         request_id = int(no_supplier_match.group(1))
         supplier_id = None
         final_price = _parse_decimal_token(no_supplier_match.group(2))
         if final_price is None:
-            await telegram.send_message(chat_id, render_template("invalid_command"))
+            await telegram.send_message(chat_id, render_invalid_command("deal"))
             return "ok"
 
     return await _run_deal(
@@ -780,7 +788,7 @@ async def _handle_status(
     text = _message_text(message)
     match = _STATUS_COMMAND_RE.match(text)
     if not match:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
+        await telegram.send_message(chat_id, render_invalid_command("status"))
         return "ok"
 
     request_id = int(match.group(1))
@@ -849,7 +857,7 @@ async def _handle_cancel(
     text = _message_text(message)
     match = _CANCEL_COMMAND_RE.match(text)
     if not match:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
+        await telegram.send_message(chat_id, render_invalid_command("cancel"))
         return "ok"
 
     request_id = int(match.group(1))
@@ -932,7 +940,8 @@ async def handle_employee_message(
         return "ok"
 
     if is_help_command(message):
-        await telegram.send_message(int(chat_id), render_template("help"))
+        help_key = "help_rfq_off" if not get_settings().supplier_rfq_enabled else "help"
+        await telegram.send_message(int(chat_id), render_template(help_key))
         return "ok"
 
     text = _message_text(message)

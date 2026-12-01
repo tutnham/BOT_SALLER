@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template
 
 if TYPE_CHECKING:
+    from app.db.models import Request
     from app.services.price_service import IngestStats, ParseStats
 
 ALERT_DEDUPE_WINDOW = timedelta(minutes=20)
@@ -361,7 +363,7 @@ async def price_lookup_miss_counts(session: AsyncSession) -> dict[str, int]:
 async def record_lookup_misses(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
-    misses: list[tuple[object, Reason]],
+    misses: Sequence[tuple[Request, Reason]],
 ) -> None:
     """Счётчики промахов мгновенной цены + дедуп-алерт операторам по коду.
 

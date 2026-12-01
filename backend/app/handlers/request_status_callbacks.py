@@ -34,7 +34,9 @@ async def handle_request_status_callback(
     owner = await get_owner_by_telegram_id(session, from_id)
     employee = await get_employee_by_telegram_id(session, from_id)
     if owner is None and employee is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     cd = CallbackData.decode(callback_query.get("data"))
@@ -147,6 +149,41 @@ async def handle_request_status_callback(
                     reason_text=reason.plain(),
                 )[:200],
             )
+        await telegram.send_message(
+            chat_id,
+            await render_request_card(session, request),
+            reply_markup=request_card_keyboard(request),
+        )
+        return "ok"
+
+    if cd.action == "deal":
+        # RFQ выключен: сделка фиксируется по цене из опубликованной выборки.
+        from app.config import get_settings
+
+        if get_settings().supplier_rfq_enabled:
+            await telegram.answer_callback_query(
+                callback_id, text="Используйте команду /deal в чате"
+            )
+            return "ok"
+        from app.services.deal_service import (
+            DealAlreadyExistsError,
+            DealNoPriceSourceError,
+            create_deal_from_selection,
+        )
+
+        if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+            await telegram.answer_callback_query(callback_id, text="Заявка закрыта")
+            return "ok"
+        try:
+            await create_deal_from_selection(session, request_id=request.id)
+        except DealAlreadyExistsError:
+            await telegram.answer_callback_query(callback_id, text="Сделка уже есть")
+        except DealNoPriceSourceError:
+            await telegram.answer_callback_query(
+                callback_id, text="Сначала отправьте цену клиенту"
+            )
+        else:
+            await telegram.answer_callback_query(callback_id, text="Сделка зафиксирована")
         await telegram.send_message(
             chat_id,
             await render_request_card(session, request),

@@ -270,6 +270,8 @@ TEMPLATES: dict[str, str] = {
     "request_not_open": "Заявка #{request_id} уже закрыта или отменена",
     "deal_already_exists": "По заявке #{request_id} уже есть сделка",
     "invalid_command": "Неверный формат команды",
+    "invalid_command_with_usage": "Неверный формат команды.\n{usage}",
+    "access_denied": "Нет доступа",
     "bargain_sent": (
         "Торг по заявке #{request_id}: запрошена цена {target_price} ₽ "
         "у поставщика {supplier_label}"
@@ -335,9 +337,11 @@ TEMPLATES: dict[str, str] = {
     ),
     "owner_start_ok": (
         "Вы владелец.\n"
-        "Кнопки внизу открывают меню, отчёты и наценки и скрываются после нажатия. "
+        "Кнопки внизу всегда на месте: меню, отчёты и наценки. "
         "Команды писать не нужно."
     ),
+    "admin_price_hub": "Прайс: каналы, публикация, парсер, наценки и ручной сбор.",
+    "admin_reports_hub": "Отчёты: день, неделя и закупки.",
     "employee_start_ok": (
         "Вы сотрудник.\n"
         "Кнопки внизу: новый запрос и список ваших заявок.\n"
@@ -395,6 +399,14 @@ TEMPLATES: dict[str, str] = {
         "Владелец: «Меню», отчёты и наценки.\n"
         "Если кнопок нет, откройте бота заново и нажмите Start."
     ),
+    "help_rfq_off": (
+        "Работайте кнопками в личке с ботом.\n"
+        "Сотрудник: «Новый запрос» и «Мои заявки» — цена берётся "
+        "из утверждённого прайса каналов поставщиков.\n"
+        "Владелец: «Меню» → «Прайс» и «Отчёты».\n"
+        "Полезные команды: /status <id>, /deal <id> <цена>, /cancel <id>.\n"
+        "Если кнопок нет, откройте бота заново и нажмите Start."
+    ),
     # Owner admin menu
     "admin_main_menu": (
         "Администрирование бота\n\n"
@@ -424,6 +436,13 @@ TEMPLATES: dict[str, str] = {
         "Канал прайса: {price_channel_label}\n"
         "Бот прайса: {bot_label}\n"
         "Категории заявок: {categories_label}"
+    ),
+    "admin_supplier_detail_channel_only": (
+        "Поставщик #{supplier_id} {supplier_name}\n"
+        "Активен: {active}\n"
+        "Канал прайса: {price_channel_label}\n"
+        "Категории заявок: {categories_label}\n"
+        "Цены берутся только из канала прайса — личка и RFQ не используются."
     ),
     "admin_supplier_categories": (
         "Категории поставщика #{supplier_id} {supplier_name}\n\n"
@@ -831,4 +850,28 @@ def render_template(name: str, **kwargs: Any) -> str:
         kwargs.setdefault("bot_label", "не привязан")
         kwargs.setdefault("categories_label", "—")
 
+    if name == "admin_supplier_detail_channel_only":
+        kwargs.setdefault("price_channel_label", "не привязан")
+        kwargs.setdefault("categories_label", "—")
+
     return TEMPLATES[name].format(**kwargs)
+
+
+COMMAND_USAGE: dict[str, str] = {
+    "ask": "Товар пишите обычным сообщением после кнопки «Новый запрос» (или /ask <товар>).",
+    "deal": (
+        "Формат: /deal <id заявки> <цена> — сделка по цене из прайса; "
+        "либо /deal <id> <id поставщика> <цена>."
+    ),
+    "setprice": "Формат: /setprice <id заявки> <id поставщика> <цена> [кол-во].",
+    "status": "Формат: /status <id заявки>.",
+    "cancel": "Формат: /cancel <id заявки>.",
+    "approve_price": "Формат: /approve_price <id черновика> или /reject_price <id черновика>.",
+}
+
+
+def render_invalid_command(command: str | None = None) -> str:
+    usage = COMMAND_USAGE.get(command or "")
+    if usage:
+        return render_template("invalid_command_with_usage", usage=usage)
+    return render_template("invalid_command")

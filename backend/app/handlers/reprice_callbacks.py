@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.reprice_service import confirm_reprice
 from app.telegram.client import TelegramClientProtocol
 from app.telegram.keyboards import CallbackData
+from app.templates.messages_ru import render_template
 from app.utils.whitelist import get_employee_by_telegram_id, get_owner_by_telegram_id
 
 
@@ -28,7 +29,9 @@ async def handle_reprice_callback(
     owner = await get_owner_by_telegram_id(session, from_id)
     employee = await get_employee_by_telegram_id(session, from_id)
     if owner is None and employee is None:
-        await telegram.answer_callback_query(callback_id, text="Нет доступа")
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
 
     cd = CallbackData.decode(callback_query.get("data"))
