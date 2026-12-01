@@ -28,6 +28,12 @@ _RECHECK_PATTERNS = (
     re.compile(r"проверь\s+цен", re.IGNORECASE),
 )
 
+_CHEAPER_PATTERNS = (
+    re.compile(r"^дешевле\b", re.IGNORECASE),
+    re.compile(r"\bнайди\s+дешевле\b", re.IGNORECASE),
+    re.compile(r"\bсделай\s+дешевле\b", re.IGNORECASE),
+)
+
 _BARGAIN_PATTERNS = (
     re.compile(r"пройд[её]м\s+ли\s+по\s+цене\s+ниже", re.IGNORECASE),
     re.compile(r"можно\s+дешевле", re.IGNORECASE),
@@ -45,7 +51,7 @@ _HOURS_RE = re.compile(r"(?:через\s+)?(\d+)\s*ч(?:ас(?:а|ов)?)?", re.
 
 @dataclass(frozen=True)
 class NLCommand:
-    intent: Literal["bargain", "recheck", "deal"]
+    intent: Literal["bargain", "recheck", "deal", "cheaper"]
     request_id: int | None
     target_price: Decimal | None = None
     hours: int | None = None
@@ -124,6 +130,10 @@ def parse_nl_command(
                 request_id=request_id,
                 hours=_extract_hours(stripped),
             )
+
+    for pattern in _CHEAPER_PATTERNS:
+        if pattern.search(stripped):
+            return NLCommand(intent="cheaper", request_id=request_id)
 
     for pattern in _BARGAIN_PATTERNS:
         if pattern.search(stripped):

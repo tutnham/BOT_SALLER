@@ -16,6 +16,7 @@ from app.jobs import (
     run_llm_billing_reminder,
     run_morning_price,
     run_recheck_due,
+    run_supplier_bot_sync,
 )
 from app.telegram.client import TelegramClientProtocol, get_telegram_client
 from app.telegram.deps import verify_webhook_secret
@@ -102,6 +103,13 @@ async def morning_price_job(
         "morning-price",
         run_morning_price,
     )
+
+
+@router.post("/supplier-bot-sync", dependencies=[Depends(verify_webhook_secret)])
+async def supplier_bot_sync_job(
+    session: AsyncSession = Depends(get_db),
+) -> JobResult:
+    return await _run_locked(session, "supplier_bot_sync", run_supplier_bot_sync)
 
 
 @router.post("/recheck-due", dependencies=[Depends(verify_webhook_secret)])

@@ -31,6 +31,10 @@ def get_parser_http_client() -> httpx.AsyncClient:
 class ParserClientError(Exception):
     """Parser API unavailable, auth failure, or invalid response."""
 
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
 
 class ParserPost(BaseModel):
     """Single post from GET /posts (envelope-tolerant field names)."""
@@ -132,6 +136,12 @@ async def _request(
                         f"{base}{path}",
                         headers=_headers(),
                     )
+                elif method == "PATCH":
+                    response = await client.patch(
+                        f"{base}{path}",
+                        json=json_body,
+                        headers=_headers(),
+                    )
                 else:
                     raise ParserClientError(f"unsupported_method:{method}")
             except httpx.HTTPError as exc:
@@ -150,7 +160,12 @@ async def _request(
         raise ParserClientError("parser_no_response")
     if response.status_code >= 400:
         record_parser_error()
-        raise ParserClientError(f"parser_http_{response.status_code}")
+        code = None
+        if response.status_code in {404, 405} and (
+            "/clicks" in path or "/buttons" in path or "/collects" in path
+        ):
+            code = "clicks_transport_missing"
+        raise ParserClientError(f"parser_http_{response.status_code}", code=code)
 
     try:
         payload = response.json()
@@ -419,3 +434,194 @@ async def fetch_parser_ready(
     if isinstance(payload, dict) and payload.get("status") == "ok":
         return True, payload
     return False, payload if isinstance(payload, dict) else {"status": "unknown"}
+
+
+_BOT = "/internal/supplier-bot"
+
+
+def _as_dict_list(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, list):
+        raise ParserClientError("parser_invalid_json")
+    return [row for row in payload if isinstance(row, dict)]
+
+
+async def list_bot_sources(
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> list[dict[str, Any]]:
+    payload = await _request("GET", f"{_BOT}/sources", http_client=http_client)
+    return _as_dict_list(payload)
+
+
+async def get_bot_source(
+    source_key: str,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "GET", f"{_BOT}/sources/{source_key}", http_client=http_client
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def create_bot_source(
+    body: dict[str, Any],
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "POST", f"{_BOT}/sources", json_body=body, http_client=http_client
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def patch_bot_source(
+    source_key: str,
+    body: dict[str, Any],
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "PATCH",
+        f"{_BOT}/sources/{source_key}",
+        json_body=body,
+        http_client=http_client,
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def resolve_bot_peer(
+    source_key: str,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "POST",
+        f"{_BOT}/sources/{source_key}/resolve-peer",
+        http_client=http_client,
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def iter_bot_snapshots(
+    *,
+    source_key: str,
+    after: int = 0,
+    http_client: httpx.AsyncClient | None = None,
+) -> list[dict[str, Any]]:
+    payload = await _request(
+        "GET",
+        f"{_BOT}/snapshots",
+        params={"source_key": source_key, "after": str(after), "limit": "100"},
+        http_client=http_client,
+    )
+    return _as_dict_list(payload)
+
+
+async def ack_bot_snapshot(
+    *,
+    source_key: str,
+    source_revision: str,
+    http_client: httpx.AsyncClient | None = None,
+) -> None:
+    await _request(
+        "POST",
+        f"{_BOT}/snapshots/ack",
+        params={"source_key": source_key},
+        json_body={"source_revision": source_revision},
+        http_client=http_client,
+    )
+
+
+async def request_feed_snapshot(
+    *,
+    source_key: str,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "POST",
+        f"{_BOT}/feed/snapshot",
+        json_body={"source_key": source_key, "force": False},
+        http_client=http_client,
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def get_feed_state(
+    source_key: str,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "GET",
+        f"{_BOT}/feed/state",
+        params={"source_key": source_key},
+        http_client=http_client,
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def get_bot_buttons(
+    source_key: str,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> list[dict[str, Any]]:
+    payload = await _request(
+        "GET", f"{_BOT}/sources/{source_key}/buttons", http_client=http_client
+    )
+    if isinstance(payload, dict) and isinstance(payload.get("buttons"), list):
+        return [row for row in payload["buttons"] if isinstance(row, dict)]
+    return _as_dict_list(payload)
+
+
+async def post_bot_click(
+    body: dict[str, Any],
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "POST", f"{_BOT}/clicks", json_body=body, http_client=http_client
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def get_bot_collect(
+    collect_request_id: str,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "GET", f"{_BOT}/collects/{collect_request_id}", http_client=http_client
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload
+
+
+async def cancel_bot_collect(
+    collect_request_id: str,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    payload = await _request(
+        "POST",
+        f"{_BOT}/clicks/{collect_request_id}/cancel",
+        http_client=http_client,
+    )
+    if not isinstance(payload, dict):
+        raise ParserClientError("parser_invalid_json")
+    return payload

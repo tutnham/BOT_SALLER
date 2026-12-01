@@ -30,6 +30,7 @@ from app.parsers.canonical_sku import (
     parse_batch_line,
 )
 from app.services.channel_sku_price_service import offer_channel_price_safe
+from app.services.first_price_publication_service import publish_price_list_price_safe
 from app.services.product_classifier import classify_product_deterministic
 
 _NORMALIZE_KIND = "normalize_batch_line"
@@ -273,6 +274,8 @@ async def confirm_batch(
             RequestPriceState.collecting.value,
         )
         if pending:
+            if await publish_price_list_price_safe(session, request):
+                continue
             await offer_channel_price_safe(session, request, telegram=telegram)
 
     from app.services.supplier_rfq_batch_service import send_grouped_rfq_for_batch

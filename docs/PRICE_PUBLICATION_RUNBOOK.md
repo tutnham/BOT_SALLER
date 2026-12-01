@@ -2,7 +2,8 @@
 
 ## Поведение
 
-- Каждый запрос уходит поставщикам. Сегодняшний кэш `daily_sku_prices` цену в чат заказчика не подставляет.
+- При `PRICE_LIST_INSTANT_ANSWER_ENABLED=true` отметка бота сотрудником в чате клиента сначала ищет цену в последнем утверждённом прайсе. Совпадение сразу публикуется клиенту, поставщикам запрос не уходит. Нет совпадения — обычный запрос поставщикам, служебные сообщения только персоналу.
+- Каждый запрос без совпадения с утверждённым прайсом уходит поставщикам. Сегодняшний кэш `daily_sku_prices` цену в чат заказчика не подставляет.
 - Первый подходящий ответ по этой заявке публикуется сразу: закупочная цена плюс наценка из `markup_rules`. Поздние копятся внутри. Более низкая поздняя цена даёт сотруднику уведомление с кнопками. Замена цены у заказчика — только после повторного подтверждения.
 - Полночь не отзывает уже отправленную цену. Исторические котировки не удаляются.
 - Пакетная заявка (многострочный `/ask`, `batch_id`): при `AUTO_PUBLISH_FIRST_VALID_PRICE=true` первая валидная цена публикуется так же, как по одиночной. При выключенном флаге поштучные цены в чат не уходят — клиенту отправляется только сводный прайс кнопкой «Опубликовать» (`publish_batch_to_client`).
@@ -19,6 +20,10 @@
 
 При `AUTO_PUBLISH_FIRST_VALID_PRICE=true` и `CLIENT_PRICE_INLINE_DELIVERY=false` без живого воркера цена помечается опубликованной в БД (`request_price_selections`, `price_state=published`), но **в Telegram не уходит**. С включённой inline-доставкой web сам забирает очередь и пишет heartbeat `worker`, поэтому `/ready` не требует отдельного процесса. `/health/details` показывает `pending_client_prices` и `oldest_client_price_age_seconds`.
 
+## Цены ботов поставщиков
+
+Снимок бота попадает в черновик утреннего прайса и в проекцию `channel_sku_prices` только после `SUPPLIER_BOT_INGEST_ENABLED=true`. Клиентское сообщение из этой цены не создаётся, пока `SUPPLIER_BOT_AUTO_PUBLISH_ENABLED=false` (значение по умолчанию). Ручной `/price` от поставщика этот флаг не закрывает. Дата цены — время сообщения в Telegram, не время забора.
+
 ## Флаги
 
 | Переменная | По умолчанию | Эффект |
@@ -29,6 +34,7 @@
 | `CONTINUE_COLLECTING_AFTER_PUBLICATION` | `true` | Сбор цен после публикации |
 | `NOTIFY_EMPLOYEE_ON_BETTER_LATE_PRICE` | `true` | Уведомление о более низкой поздней цене |
 | `DAILY_PRICE_REUSE_ENABLED` | `true` | Обновляет дневную проекцию SKU; в чат заказчика не подставляется |
+| `PRICE_LIST_INSTANT_ANSWER_ENABLED` | `false` | Мгновенная цена клиенту из последнего утверждённого прайса; при совпадении RFQ поставщикам не уходит |
 | `MANUAL_PRICE_USE_MARKUP` | `true` | Ручная кнопка «▶ Запустить прайс»: минимум между каналами + наценка, как в кроне |
 | `CHANNEL_SKU_PRICE_PROJECTION_ENABLED` | `false` | Наполнять проекцию `channel_sku_prices` (цены каналов в канонических ключах заявок) |
 | `CHANNEL_PRICE_OFFER_ENABLED` | `false` | Карточка «цена из прайс-канала» сотруднику по входящей заявке |
@@ -68,6 +74,48 @@ WHERE kind = 'price_publish' AND status IN ('pending','processing','dead')
 ORDER BY created_at;
 ```
 
+## Мгновенная цена из утверждённого прайса
+
+При включённом `PRICE_LIST_INSTANT_ANSWER_ENABLED` одиночный и пакетный `/ask`
+сначала проверяют последний черновик со статусом `approved`, `approved_partial`
+или `approved_queued` (порядок по `approved_at DESC, id DESC`). `approved_partial`
+и `approved_queued` — исходы доставки прайса, не частичное утверждение позиций.
+
+- Ключ позиции `items[].sku_key` (`model|storage|color|region|sim`) переводится
+  через `bridge_parsed_to_canonical` и сравнивается с `requests.canonical_sku_key`.
+  Цвет, память и регион не угадываются; не-iPhone и неизвестные модели дают фолбэк.
+- Клиентская цена — `items[].our_price`, закуп — `review_sources[].purchase`.
+  Пустой `review_sources` запрещает использование черновика: ручной прайс без
+  наценки содержит закуп и не должен уходить клиенту как розничная цена.
+- Прайс действует до следующего утверждения; отдельного TTL нет.
+- При совпадении создаётся `request_price_selections` (`status='published'`,
+  `selection_reason='approved_price_list'`, ключ `request:{id}:price-list`) и одна
+  строка outbox `supplier_quote_parsed`. `price_state='published'`, RFQ поставщикам
+  не отправляется, карточка канального оффера не создаётся.
+- При отсутствии совпадения выполняется прежний сценарий: канальный оффер
+  сотруднику и запрос поставщикам. Клиент не видит ни закуп, ни поставщика,
+  ни номер заявки, ни служебные подтверждения; ack уходит в личку сотруднику.
+
+Проверка и откат: `pytest tests/test_price_list_instant_answer.py`. Откат —
+`PRICE_LIST_INSTANT_ANSWER_ENABLED=false`, без миграций и потери уже созданных заявок.
+
+## Стадия 2: `/cheaper N` / «дешевле»
+
+Только явная команда сотрудника (или NL «дешевле», «найди дешевле», «сделай
+дешевле»). NL «можно дешевле» остаётся `/bargain` и требует целевую цену.
+
+- Нужен `CHANNEL_SKU_PRICE_PROJECTION_ENABLED=true`; свежесть проверяется по
+  `CHANNEL_PRICE_MAX_AGE_MINUTES` от даты исходного поста.
+- Новая цена публикуется только если клиентская цена ниже отправленной, а закуп
+  канала не ниже текущего закупа. Старая строка становится `superseded`, новая получает
+  следующую `selection_version`, ключ `request:{id}:cheaper:v{version}`.
+- Если закуп канала ниже текущего, клиенту ничего не уходит: владельцы и сотрудники
+  получают ephemeral в группе и уведомление в личку. Закуп и поставщик не видны клиенту.
+- Все ответы `/cheaper` и NL уходят в личку сотрудника (`staff_chat_id`), не в
+  клиентскую группу. Клиент получает только шаблон цены `supplier_quote_parsed`.
+
+Автотесты: `backend/tests/test_price_list_instant_answer.py`.
+
 ## Оффер цены из прайс-канала по заявке
 
 `CHANNEL_SKU_PRICE_PROJECTION_ENABLED` + `CHANNEL_PRICE_OFFER_ENABLED`:
@@ -91,13 +139,14 @@ ORDER BY created_at;
 ## Деплой
 
 1. Бэкап БД.
-2. Деплой с `AUTO_PUBLISH_FIRST_VALID_PRICE=false`.
-3. `alembic upgrade head`. Текущий head backend — `0035_price_publish_channels`. Последние четыре (`0032_parsed_sku_key_slugs`, `0033_price_draft_review_sources`, `0034_channel_sku_prices`, `0035_price_publish_channels`) добавляют колонки и таблицы, поведение по умолчанию не меняют.
+2. Деплой с `AUTO_PUBLISH_FIRST_VALID_PRICE=false`, `PRICE_LIST_INSTANT_ANSWER_ENABLED=false`.
+3. `alembic upgrade head`. Текущий head backend — `0036_supplier_bot_inbox`. Миграции `0032_parsed_sku_key_slugs`, `0033_price_draft_review_sources`, `0034_channel_sku_prices`, `0035_price_publish_channels`, `0036_supplier_bot_inbox` добавляют колонки и таблицы, поведение по умолчанию не меняют.
 4. `python -m scripts.ensure_owners --telegram-id <id>`.
 5. Владелец пишет боту `/start`, проверка `/menu`.
 6. Проверка: вчерашняя цена не предлагается, повторная публикация не создаёт второе сообщение.
 7. Доставка. При `CLIENT_PRICE_INLINE_DELIVERY=true` (по умолчанию) отдельный worker не обязателен: web забирает `telegram_outbox` сам. Поднимать `backend-worker` (`python -m app.workers.main`, те же `DATABASE_URL` и `TELEGRAM_BOT_TOKEN`) нужно, если inline-доставка выключена или включён любой из `WEBHOOK_ASYNC_ENABLED`, `AUTO_PUBLISH_FIRST_VALID_PRICE`, `PRICE_PUBLISH_VIA_OUTBOX`, `CHANNEL_PRICE_OFFER_ENABLED`. Без живого дренажа `/ready` отдаёт 503 `worker`, а `approve_price_draft` при outbox и выключенном inline возвращает `delivery_unavailable` и не ставит черновик в `approved`.
-8. Включить `AUTO_PUBLISH_FIRST_VALID_PRICE=true` (Coolify env → Redeploy web и worker).
+8. Для мгновенных цен включить `PRICE_LIST_INSTANT_ANSWER_ENABLED=true`; для `/cheaper` также нужен `CHANNEL_SKU_PRICE_PROJECTION_ENABLED=true` (Coolify env → Redeploy web и worker).
+9. Включить `AUTO_PUBLISH_FIRST_VALID_PRICE=true` (Coolify env → Redeploy web и worker).
 
 ## Проверка после включения
 
@@ -117,6 +166,8 @@ ORDER BY created_at;
 
 ## Откат
 
+`PRICE_LIST_INSTANT_ANSWER_ENABLED=false` отключает мгновенные ответы и возвращает обычный RFQ без миграций.
+
 Без даунграда схемы: `PRICE_PUBLISH_VIA_OUTBOX=false`, `CHANNEL_PRICE_OFFER_ENABLED=false`, `CHANNEL_SKU_PRICE_PROJECTION_ENABLED=false`, `MANUAL_PRICE_USE_MARKUP=false` возвращают поведение до этой работы (публикация прямым `send_message` по env, карточек «цена из прайс-канала» нет, ручная кнопка — как раньше).
 
-`AUTO_PUBLISH_FIRST_VALID_PRICE=false` останавливает автопубликацию. Сбор цен и карточки продолжают работать. Откат только серии прайс-каналов с head `0035_price_publish_channels`: из `backend/` выполнить `alembic downgrade 0031_parsed_sku_key_canonical`. Откат до `0027_supplier_ai_decisions` дополнительно снимает `0035`…`0028`, включая `price_publish_channels`, `channel_sku_prices`, `review_sources` и `raw_prices.post_date`. Номер версии внутри одной заявки сериализуется `pg_advisory_xact_lock(CAST(hashtext(key) AS bigint))`.
+`AUTO_PUBLISH_FIRST_VALID_PRICE=false` останавливает автопубликацию. Сбор цен и карточки продолжают работать. Откат только серии прайс-каналов к состоянию после `0035_price_publish_channels`: из `backend/` выполнить `alembic downgrade 0035_price_publish_channels`. Откат до `0027_supplier_ai_decisions` дополнительно снимает `0035`…`0028`, включая `price_publish_channels`, `channel_sku_prices`, `review_sources` и `raw_prices.post_date`. Номер версии внутри одной заявки сериализуется `pg_advisory_xact_lock(CAST(hashtext(key) AS bigint))`.

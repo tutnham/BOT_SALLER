@@ -1187,7 +1187,7 @@ async def _dispatch_callback(
         return
 
     if action == "publish_channel_delete":
-        label = await publish_channel_service.delete_publish_channel(
+        removed = await publish_channel_service.delete_publish_channel(
             session, channel_id=cd.arg, actor_telegram_id=owner_id
         )
         await _send_publish_channels(
@@ -1196,8 +1196,8 @@ async def _dispatch_callback(
             chat_id,
             message_id=message_id,
             notice=(
-                render_template("admin_publish_channel_removed", label=label)
-                if label is not None
+                render_template("admin_publish_channel_removed", label=removed)
+                if removed is not None
                 else render_template("admin_publish_channel_missing")
             ),
         )
@@ -1215,6 +1215,11 @@ async def _dispatch_callback(
         return
 
     if action == "parser_run":
+        if cd.arg == 2:
+            from app.handlers.admin_bot_sources import run_bot_feeds
+
+            await run_bot_feeds(session, telegram, chat_id, message_id)
+            return
         await _run_parser_morning_price(session, telegram, chat_id, cd.arg, message_id)
         return
 
@@ -1240,6 +1245,22 @@ async def _dispatch_callback(
             message_id=message_id,
         )
         return
+
+    if action == "supplier_bot" or action.startswith("bot_"):
+        from app.handlers.admin_bot_sources import handle_bot_action
+
+        handled = await handle_bot_action(
+            session,
+            telegram,
+            chat_id,
+            owner_id,
+            action,
+            cd.arg,
+            cd.page,
+            message_id,
+        )
+        if handled:
+            return
 
     if action == "noop":
         return
@@ -1645,6 +1666,12 @@ async def _send_employee_detail(
     )
 
 
+def _supplier_bot_label(supplier: Supplier) -> str:
+    from app.handlers.admin_bot_sources import bot_label
+
+    return bot_label(supplier)
+
+
 def _supplier_price_channel_label(supplier: Supplier) -> str:
     if supplier.price_channel_id is None:
         return "не привязан"
@@ -1683,6 +1710,7 @@ async def _send_supplier_detail(
         telegram_id=supplier.telegram_id or "—",
         dm_ok=supplier.dm_ok,
         price_channel_label=_supplier_price_channel_label(supplier),
+        bot_label=_supplier_bot_label(supplier),
         categories_label=_categories_label(enabled),
     )
     rows = [
@@ -1698,6 +1726,7 @@ async def _send_supplier_detail(
         ],
         [
             menu_button("📡 Канал прайса", "supplier_channel", supplier_id),
+            menu_button("🤖 Бот прайса", "supplier_bot", supplier_id),
         ],
         [
             menu_button(
@@ -1969,7 +1998,7 @@ async def _bound_price_channel_ids(session: AsyncSession) -> set[int]:
     result = await session.execute(
         select(Supplier.price_channel_id).where(Supplier.price_channel_id.is_not(None))
     )
-    return {int(value) for value in result.scalars().all()}
+    return {int(value) for value in result.scalars().all() if value is not None}
 
 
 async def _send_price_channels(
@@ -2123,7 +2152,7 @@ async def _send_price_channel_bind_list(
     )
 
 
-_PARSER_TAB_LABELS = ("Цены", "Каналы и статус")
+_PARSER_TAB_LABELS = ("Цены", "Каналы и статус", "Боты-поставщик")
 _MANUAL_MORNING_PRICE_TIMEOUT = 1800.0
 _FULL_HISTORY_PULL_BUDGET = 900.0
 _PARSER_LINE_LIMIT = 120
@@ -2245,11 +2274,15 @@ async def _send_parser_screen(
     message_id: int | None = None,
     notice: str | None = None,
 ) -> None:
-    tab = tab if tab in (0, 1) else 0
+    tab = tab if tab in (0, 1, 2) else 0
     page = max(page, 0)
     try:
         if tab == 0:
             lines, meta = await _parser_prices_block(session)
+        elif tab == 2:
+            from app.handlers.admin_bot_sources import parser_bots_block
+
+            lines, meta = await parser_bots_block(session)
         else:
             lines, meta = await _parser_channels_block(session)
     except parser_client.ParserClientError as exc:
@@ -2285,11 +2318,18 @@ async def _send_parser_screen(
     rows = _parser_pager(tab, page, total)
     rows.append(
         [
-            menu_button(_PARSER_TAB_LABELS[1 - tab], "parser", 1 - tab),
-            menu_button("🔄 Обновить", "parser", tab),
+            menu_button(label, "parser", index)
+            for index, label in enumerate(_PARSER_TAB_LABELS)
+            if index != tab
         ]
     )
-    rows.append([menu_button("▶ Запустить прайс", "parser_run", tab)])
+    rows.append([menu_button("🔄 Обновить", "parser", tab)])
+    if tab == 2:
+        from app.handlers.admin_bot_sources import bot_tab_rows
+
+        rows.extend(await bot_tab_rows())
+    else:
+        rows.append([menu_button("▶ Запустить прайс", "parser_run", tab)])
     rows.append([menu_button("В меню", "main_menu")])
     await _send_or_edit(
         telegram,
@@ -2357,7 +2397,10 @@ async def _pull_bound_channel_posts(session: AsyncSession) -> tuple[bool, str | 
             all_complete = False
             notes.append("истёк общий лимит ожидания парсера (900 с)")
             break
-        channel_id = int(supplier.price_channel_id)
+        bound_channel = supplier.price_channel_id
+        if bound_channel is None:
+            continue
+        channel_id = int(bound_channel)
         try:
             status = await parser_client.sync_channel_history(
                 channel_id,
@@ -2397,7 +2440,10 @@ async def _finish_manual_morning_price(chat_id: int) -> None:
         factory = get_scheduler_session_factory()
         async with factory() as session:
             try:
-                async def _pull_then_price(locked_session, telegram_client):  # noqa: ANN001
+                async def _pull_then_price(
+                    locked_session: AsyncSession,
+                    telegram_client: TelegramClientProtocol,
+                ) -> dict[str, Any]:
                     pull_ok, note = await _pull_bound_channel_posts(locked_session)
                     if not pull_ok:
                         return {
@@ -2475,7 +2521,7 @@ async def _run_parser_morning_price(
         session,
         telegram,
         chat_id,
-        tab=tab if tab in (0, 1) else 0,
+        tab=tab if tab in (0, 1, 2) else 0,
         message_id=message_id,
         notice=render_template(
             "admin_parser_run_started",
@@ -2497,6 +2543,13 @@ async def _handle_dialog_text(
     state = dialog.state
     payload = dialog.payload or {}
     text = extract_message_text(message)
+
+    if state in {"await_bot_handle", "await_bot_consent"}:
+        from app.handlers.admin_bot_sources import handle_bot_dialog_text
+
+        return await handle_bot_dialog_text(
+            session, dialog, owner_id, chat_id, text, telegram
+        )
 
     if state == "await_markup_amount":
         from decimal import Decimal, InvalidOperation

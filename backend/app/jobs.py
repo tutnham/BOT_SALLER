@@ -236,3 +236,107 @@ async def run_llm_billing_reminder(
         "sent": sent,
         "failed": failed,
     }
+
+
+_CURSOR_PREFIX = "supplier_bot_snapshot_cursor:"
+
+
+async def run_supplier_bot_sync(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+) -> dict[str, Any]:
+    """Забрать снимки ленты. Выключенный приём не ходит в парсер."""
+    if not get_settings().supplier_bot_ingest_enabled:
+        return {"status": "skipped", "reason": "ingest_disabled"}
+
+    from app.services import parser_client
+    from app.services.price_service import rebuild_today_draft
+
+    try:
+        sources = await parser_client.list_bot_sources()
+    except parser_client.ParserClientError as exc:
+        return {"status": "error", "reason": parser_client.classify_parser_error(exc)}
+
+    stored = 0
+    errors: list[str] = []
+    for source in sources:
+        key = str(source.get("source_key") or "")
+        if not key:
+            continue
+        try:
+            stored += await _pull_bot_source(session, key)
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            errors.append(f"{key}:{type(exc).__name__}")
+            logger.exception("supplier_bot_sync source failed key={}", key)
+
+    acked = await _ack_bot_snapshots(session)
+    draft_id = None
+    if stored:
+        draft = await rebuild_today_draft(session, telegram)
+        await session.commit()
+        draft_id = draft.get("draft_id")
+    return {"status": "ok", "stored": stored, "acked": acked, "errors": errors, "draft_id": draft_id}
+
+
+async def _pull_bot_source(session: AsyncSession, source_key: str) -> int:
+    from app.db.models import AppSetting
+    from app.services import parser_client
+    from app.services.supplier_bot_ingest import ingest_bot_price
+
+    cursor_key = f"{_CURSOR_PREFIX}{source_key}"
+    row = await session.get(AppSetting, cursor_key)
+    after = int(row.value) if row is not None and str(row.value).isdigit() else 0
+    snapshots = await parser_client.iter_bot_snapshots(source_key=source_key, after=after)
+    stored = 0
+    max_id = after
+    for snap in snapshots:
+        payload = snap.get("snapshot_json")
+        if isinstance(payload, dict):
+            result = await ingest_bot_price(
+                session,
+                source_key=source_key,
+                ingest_channel="feed_snapshot",
+                payload=payload,
+            )
+            if result.status == "stored":
+                stored += 1
+        snap_id = snap.get("id")
+        if isinstance(snap_id, int) and snap_id > max_id:
+            max_id = snap_id
+    if row is None:
+        session.add(AppSetting(key=cursor_key, value=str(max_id)))
+    else:
+        row.value = str(max_id)
+    await session.flush()
+    return stored
+
+
+async def _ack_bot_snapshots(session: AsyncSession) -> int:
+    from app.db.models import SupplierBotInbox
+    from app.services import parser_client
+
+    rows = (
+        await session.scalars(
+            select(SupplierBotInbox).where(
+                SupplierBotInbox.ingest_channel == "feed_snapshot",
+                SupplierBotInbox.acked_at.is_(None),
+                SupplierBotInbox.error_code.is_(None),
+            )
+        )
+    ).all()
+    acked = 0
+    for inbox in rows:
+        try:
+            await parser_client.ack_bot_snapshot(
+                source_key=inbox.source_key,
+                source_revision=inbox.source_revision,
+            )
+        except parser_client.ParserClientError:
+            logger.warning("supplier_bot ack failed source={}", inbox.source_key)
+            continue
+        inbox.acked_at = datetime.now(UTC)
+        acked += 1
+    await session.commit()
+    return acked

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -12,6 +12,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -319,6 +320,7 @@ class ParserRuntimeHeartbeat(Base):
     last_channel_reload_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    feed_state: Mapped[str | None] = mapped_column(Text)
 
 
 class SupplierBotRunState(str, enum.Enum):
@@ -364,6 +366,16 @@ supplier_bot_delivery_state_enum = _pg_enum(
 
 class SupplierBotSource(Base):
     __tablename__ = "supplier_bot_sources"
+    __table_args__ = (
+        CheckConstraint(
+            "feed_mode IN ('command_pilot', 'broadcast_feed')",
+            name="ck_supplier_bot_source_feed_mode",
+        ),
+        CheckConstraint(
+            "peer_resolve_state IN ('idle', 'pending', 'resolved', 'failed')",
+            name="ck_supplier_bot_source_peer_resolve",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     source_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
@@ -382,6 +394,25 @@ class SupplierBotSource(Base):
     )
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=sa_text("false")
+    )
+    feed_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, default="command_pilot", server_default=sa_text("'command_pilot'")
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bot_title: Mapped[str | None] = mapped_column(Text)
+    peer_kind: Mapped[str | None] = mapped_column(Text)
+    peer_resolve_state: Mapped[str] = mapped_column(
+        Text, nullable=False, default="idle", server_default=sa_text("'idle'")
+    )
+    peer_resolve_error: Mapped[str | None] = mapped_column(Text)
+    last_error_code: Mapped[str | None] = mapped_column(Text)
+    error_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=sa_text("0")
+    )
+    last_error_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    snapshot_request_date: Mapped[date | None] = mapped_column(Date)
+    snapshot_force: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sa_text("false")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -411,6 +442,13 @@ class SupplierBotRun(Base):
             "next_attempt_at",
             "lease_until",
         ),
+        Index(
+            "uq_supplier_bot_runs_feed_day",
+            "source_id",
+            "business_date",
+            unique=True,
+            postgresql_where=sa_text("business_date IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -438,6 +476,7 @@ class SupplierBotRun(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     baseline_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    business_date: Mapped[date | None] = mapped_column(Date)
     error_code: Mapped[str | None] = mapped_column(Text)
     operator_reason: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -13,8 +13,13 @@
 | Первая котировка с ценой по заявке (`AUTO_PUBLISH_FIRST_VALID_PRICE=false`) | Одно обычное сообщение `supplier_quote_parsed` — только цена клиенту с наценкой | Все участники группы |
 | Вторая и далее котировки, исправление цены, `price_changed`, low-confidence | Ничего публичного | Копия **ephemeral** каждому активному `employees` и каждому `owners` — шаблоны `supplier_quote_staff`, `price_changed_staff`, `supplier_low_confidence_staff` (закуп, поставщик, клиентская цена) |
 | Первая клиентская цена при `AUTO_PUBLISH_FIRST_VALID_PRICE=true` | Сообщение через `telegram_outbox` (`kind='client_price'`) как раньше | Все участники; последующие котировки по-прежнему только ephemeral персоналу |
+| Мгновенная цена из утверждённого прайса (`PRICE_LIST_INSTANT_ANSWER_ENABLED=true`) | Одно сообщение `supplier_quote_parsed`: только цена с наценкой | Все участники; ack сотруднику только в личку |
+| `/cheaper N`: закуп канала ниже текущего | Ничего публичного | Ephemeral каждому сотруднику/владельцу + уведомление инициатора в личку |
+| `/cheaper N`: клиентская цена ниже, закуп не ниже | Одно сообщение `supplier_quote_parsed` с новой ценой | Все участники; подтверждение сотруднику только в личку |
 
-Код: `app/services/staff_ephemeral_notify.py`, вызовы из `supplier_messages`, `supplier_batch_service`, `daily_sku_price_service`.
+Код: `app/services/staff_ephemeral_notify.py`, вызовы из `supplier_messages`, `supplier_batch_service`, `daily_sku_price_service`, `channel_sku_price_service`.
+
+Известные ограничения аудита вне scope этой фичи: заголовок сводки пакета содержит `batch_id`; ответы старых NL-команд в группе могут быть служебными. Новый `/cheaper` и его NL-синонимы всегда отвечают в личку сотрудника.
 
 ## Требования к Telegram
 

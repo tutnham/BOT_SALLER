@@ -34,6 +34,8 @@ from app.utils.business_time import get_business_day_bounds
 FIRST_PRICE_KEY = "request:{request_id}:first-client-price"
 REASON_FIRST_QUOTE = "first_valid_today"
 REASON_KNOWN_TODAY = "known_today"
+REASON_PRICE_LIST = "approved_price_list"
+PRICE_LIST_KEY = "request:{request_id}:price-list"
 
 
 def first_client_price_key(request_id: int) -> str:
@@ -126,6 +128,95 @@ async def publish_first_valid_price(
     return True
 
 
+async def publish_price_list_price(
+    session: AsyncSession,
+    *,
+    request: Request,
+    now: datetime | None = None,
+) -> bool:
+    """Publish the approved list price once, without contacting suppliers."""
+    settings = get_settings()
+    if not settings.price_list_instant_answer_enabled or not request.canonical_sku_key:
+        return False
+    if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+        return False
+    if request.price_state == RequestPriceState.published:
+        return False
+
+    from app.services.price_service import find_approved_price_list_price
+
+    match = await find_approved_price_list_price(
+        session, canonical_sku_key=request.canonical_sku_key
+    )
+    if match is None:
+        return False
+
+    moment = now or datetime.now(UTC)
+    key = PRICE_LIST_KEY.format(request_id=request.id)
+    await lock_price_selection(session, request.id)
+    inserted_id = await _insert_published_selection(
+        session,
+        request=request,
+        result_quote_id=None,
+        result_supplier_id=None,
+        purchase=match.purchase_price,
+        qty=request.requested_qty,
+        client_price=match.client_price,
+        candidate_count=1,
+        rejected={},
+        key=key,
+        reason=REASON_PRICE_LIST,
+        moment=moment,
+        selection_reason=REASON_PRICE_LIST,
+    )
+    if inserted_id is None:
+        from app.services.telemetry import record_duplicate_publication_prevented
+
+        record_duplicate_publication_prevented()
+        return False
+
+    outbox_id = await enqueue_client_message(
+        session,
+        dedupe_key=key,
+        chat_id=int(request.group_chat_id),
+        text=render_template(
+            "supplier_quote_parsed", request_id=request.id, price=match.client_price
+        ),
+        request_id=request.id,
+    )
+    selection = await session.get(RequestPriceSelection, inserted_id)
+    if selection is not None:
+        selection.telegram_outbox_id = outbox_id
+    request.price_state = RequestPriceState.published
+    await session.flush()
+
+    from app.services.audit_service import record_audit
+    from app.services.telemetry import record_client_price_publication
+
+    record_client_price_publication(REASON_PRICE_LIST)
+    await record_audit(
+        session,
+        action="price_list_instant_answer",
+        entity_type="request",
+        entity_id=str(request.id),
+        new_state={
+            "draft_id": match.draft_id,
+            "client_price": str(match.client_price),
+            "sku_key": match.sku_key,
+        },
+    )
+    return True
+
+
+async def publish_price_list_price_safe(session: AsyncSession, request: Request) -> bool:
+    """Price lookup must not break the existing supplier request fallback."""
+    try:
+        return await publish_price_list_price(session, request=request)
+    except Exception:
+        logger.exception("price_list_instant_answer_failed request_id={}", request.id)
+        return False
+
+
 async def enqueue_client_message(
     session: AsyncSession,
     *,
@@ -172,7 +263,7 @@ async def _insert_published_selection(
     session: AsyncSession,
     *,
     request: Request,
-    result_quote_id: int,
+    result_quote_id: int | None,
     result_supplier_id: int | None,
     purchase: Decimal | None,
     qty: int | None,

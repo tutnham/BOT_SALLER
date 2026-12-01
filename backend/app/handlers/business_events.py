@@ -16,6 +16,7 @@ from app.services.app_settings_service import (
     get_setting,
 )
 from app.telegram.client import TelegramClientProtocol
+from app.utils.connection_mask import mask_business_connection_id
 from app.utils.whitelist import get_supplier_by_telegram_id
 
 
@@ -124,9 +125,13 @@ async def handle_edited_business_message(
     from app.parsers.price_parse import parse_price_from_text
     from app.services.alert_service import notify_operators
     from app.services.quote_service import display_price_for_group
+    from app.services.supplier_bot_business import maybe_ingest_business_edit
     from app.services.supplier_correction_service import record_quote_correction
     from app.services.supplier_review_service import ensure_review_item_for_message
     from app.templates.messages_ru import render_template
+
+    if await maybe_ingest_business_edit(session, payload):
+        return "ok"
 
     connection_id = payload.get("business_connection_id")
     chat = payload.get("chat") or {}
@@ -252,6 +257,10 @@ async def handle_deleted_business_messages(
     from datetime import datetime
 
     from sqlalchemy import select
+
+    from app.services.supplier_bot_business import maybe_note_business_delete
+
+    await maybe_note_business_delete(session, payload)
 
     from app.db.models import Deal, MessageIn, Quote
     from app.services.alert_service import notify_operators
@@ -379,12 +388,18 @@ async def handle_business_message(
     if connection is None or not connection.is_enabled:
         logger.info(
             "business_message ignored: connection missing or disabled id={}",
-            connection_id,
+            mask_business_connection_id(str(connection_id)),
         )
         return "ignored"
 
+    from app.services.supplier_bot_business import maybe_ingest_business_message
+
+    await maybe_ingest_business_message(session, message)
     if message.get("sender_business_bot"):
-        logger.info("business_message ignored: sender_business_bot connection_id={}", connection_id)
+        logger.info(
+            "business_message ignored: sender_business_bot connection_id={}",
+            mask_business_connection_id(str(connection_id)),
+        )
         return "ignored"
 
     from_user = message.get("from") or {}

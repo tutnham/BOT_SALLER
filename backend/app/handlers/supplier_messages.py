@@ -39,12 +39,6 @@ from app.services.binding_labels import candidate_label
 from app.services.candidate_loader_service import load_eligible_candidates
 from app.services.price_service import insert_raw_price
 from app.services.quote_service import display_price_for_group, upsert_quote
-from app.services.staff_ephemeral_notify import (
-    deliver_request_group_price_notice,
-    render_staff_low_confidence,
-    render_staff_price_changed,
-    render_staff_quote_parsed,
-)
 from app.services.reply_binding_service import (
     BindingDecision,
     compatible_model_candidates,
@@ -53,6 +47,12 @@ from app.services.reply_binding_service import (
 )
 from app.services.route_identity import routes_match
 from app.services.routing_service import resolve_supplier_by_chat
+from app.services.staff_ephemeral_notify import (
+    deliver_request_group_price_notice,
+    render_staff_low_confidence,
+    render_staff_price_changed,
+    render_staff_quote_parsed,
+)
 from app.services.supplier_bind_session_service import (
     create_bind_session,
     try_handle_supplier_bind_session_reply,
@@ -587,6 +587,7 @@ async def handle_reply(
             supplier_id=supplier.id,
             text=price_body,
             source="manual_message",
+            source_kind="manual_message",
         )
         await telegram.send_message(
             int(chat_id),

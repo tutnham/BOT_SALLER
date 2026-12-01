@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     supplier_bot_run_timeout_seconds: int = Field(default=300, gt=0)
     supplier_bot_lease_seconds: int = Field(default=60, gt=0)
     supplier_bot_max_actions: int = Field(default=12, gt=0)
+    supplier_bot_feed_enabled: bool = False
+    supplier_bot_feed_snapshot_time: str = Field(
+        default="10:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    )
+    supplier_bot_feed_window_minutes: int = Field(default=120, ge=1, le=240)
+    supplier_bot_feed_quiet_period_seconds: int = Field(default=30, ge=2, le=300)
+    supplier_bot_feed_max_file_mb: int = Field(default=20, gt=0)
 
     # API
     api_auth_token: str = Field(min_length=1)

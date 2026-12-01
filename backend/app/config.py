@@ -100,6 +100,15 @@ class Settings(BaseSettings):
     channel_sku_price_projection_enabled: bool = False
     channel_price_offer_enabled: bool = False
     channel_price_max_age_minutes: int = 1440
+    # Instant client answer from the latest approved morning price list.
+    price_list_instant_answer_enabled: bool = False
+    # Цены ботов поставщиков. По умолчанию выключено: приём, публикация, business и клики.
+    supplier_bot_ingest_enabled: bool = False
+    supplier_bot_auto_publish_enabled: bool = False
+    supplier_bot_business_channel_enabled: bool = False
+    supplier_bot_clicks_enabled: bool = False
+    supplier_bot_collect_timeout_seconds: int = 60
+    supplier_bot_collect_quiet_seconds: int = 30
     # Публикация утверждённого прайса через telegram_outbox (ретраи, DLQ, экран)
     # вместо прямой отправки в момент нажатия. false = прежний send_message.
     price_publish_via_outbox: bool = False

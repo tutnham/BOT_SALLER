@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from datetime import UTC, datetime, time
-from decimal import Decimal
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any, NamedTuple
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -34,6 +36,7 @@ from app.llm.schemas import (
     validate_price_list_payload,
 )
 from app.parsers.cache import get_cached, normalize_input_text, set_cached
+from app.parsers.canonical_sku import bridge_parsed_to_canonical
 from app.parsers.product_normalizer import (
     canonicalize_catalog_fields,
     extract_product_attrs,
@@ -247,6 +250,16 @@ async def insert_raw_price(
     source_post_id: int | None = None,
     source_message_link: str | None = None,
     post_date: datetime | None = None,
+    source_kind: str | None = None,
+    source_key: str | None = None,
+    source_revision: str | None = None,
+    collect_request_id: UUID | None = None,
+    telegram_message_at: datetime | None = None,
+    telegram_edited_at: datetime | None = None,
+    fetched_at: datetime | None = None,
+    supplier_valid_from: datetime | None = None,
+    supplier_valid_until: datetime | None = None,
+    freshness_status: str | None = None,
 ) -> tuple[RawPrice | None, bool]:
     """
     Conflict-safe insert into ``raw_prices``.
@@ -265,6 +278,16 @@ async def insert_raw_price(
             source_post_id=source_post_id,
             source_message_link=source_message_link,
             post_date=post_date,
+            source_kind=source_kind,
+            source_key=source_key,
+            source_revision=source_revision,
+            collect_request_id=collect_request_id,
+            telegram_message_at=telegram_message_at,
+            telegram_edited_at=telegram_edited_at,
+            fetched_at=fetched_at,
+            supplier_valid_from=supplier_valid_from,
+            supplier_valid_until=supplier_valid_until,
+            freshness_status=freshness_status,
         )
         .on_conflict_do_nothing(index_elements=["content_hash"])
         .returning(RawPrice.id)
@@ -360,6 +383,7 @@ async def ingest_channel_prices(
                                         supplier_id=supplier.id,
                                         text=text_body,
                                         source="channel_post",
+                                        source_kind="channel",
                                         source_post_id=post.post_id,
                                         source_message_link=post.message_link,
                                         post_date=post_date,
@@ -462,6 +486,7 @@ async def ingest_latest_channel_prices(
             supplier_id=supplier.id,
             text=combined,
             source="channel_last_messages",
+            source_kind="channel",
             source_post_id=source_post_id,
             source_message_link=message_link,
             post_date=post_date,
@@ -716,6 +741,8 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
                 rp.supplier_id,
                 rp.post_date AS source_post_date,
                 rp.source_message_link,
+                rp.source_kind,
+                rp.source_key,
                 s.name AS supplier_name,
                 s.price_channel_username,
                 ROW_NUMBER() OVER (
@@ -746,6 +773,8 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
             w.price_channel_username,
             w.source_post_date,
             w.source_message_link,
+            w.source_kind,
+            w.source_key,
             alt.price AS alt_price,
             alt.supplier_name AS alt_supplier_name,
             alt.price_channel_username AS alt_price_channel_username
@@ -764,8 +793,22 @@ async def aggregate_today(session: AsyncSession) -> list[dict[str, Any]]:
     Groups by ``(sku_key, currency)``; draft path uses RUB only.
     """
     day_start = _today_start_utc(get_settings().tz)
-    sql = text(_aggregate_rows_sql(scope_sql="rp.received_at >= :day_start", mode="cheapest"))
-    result = await session.execute(sql, {"day_start": day_start})
+    day_end = day_start + timedelta(days=1)
+    # Канал и ручной /price не имеют telegram_message_at и остаются на received_at.
+    # Снимок бота с датой Telegram не из сегодняшнего дня в цену дня не входит.
+    scope = """
+        rp.received_at >= :day_start
+        AND (
+            rp.telegram_message_at IS NULL
+            OR (
+                rp.telegram_message_at >= :day_start
+                AND rp.telegram_message_at < :day_end
+                AND COALESCE(rp.freshness_status, '') <> 'stale'
+            )
+        )
+    """
+    sql = text(_aggregate_rows_sql(scope_sql=scope, mode="cheapest"))
+    result = await session.execute(sql, {"day_start": day_start, "day_end": day_end})
     return [dict(row) for row in result.mappings().all()]
 
 
@@ -853,6 +896,72 @@ def build_draft_items(
             }
         )
     return draft_items
+
+
+@dataclass(frozen=True)
+class ApprovedPriceListMatch:
+    draft_id: int
+    sku_key: str
+    client_price: Decimal
+    purchase_price: Decimal | None
+
+
+async def find_approved_price_list_price(
+    session: AsyncSession,
+    *,
+    canonical_sku_key: str,
+) -> ApprovedPriceListMatch | None:
+    """Exact lookup in the latest approved price list, without guessing attrs."""
+    draft = await session.scalar(
+        select(PriceListDraft)
+        .where(
+            PriceListDraft.status.in_(("approved", "approved_partial", "approved_queued"))
+        )
+        .order_by(PriceListDraft.approved_at.desc().nulls_last(), PriceListDraft.id.desc())
+        .limit(1)
+    )
+    if draft is None or not draft.review_sources:
+        return None
+
+    purchase_by_sku = {
+        str(row.get("sku_key")): row.get("purchase")
+        for row in draft.review_sources
+        if isinstance(row, dict) and row.get("sku_key")
+    }
+    matches: list[ApprovedPriceListMatch] = []
+    for item in draft.items:
+        if not isinstance(item, dict):
+            continue
+        sku_key = str(item.get("sku_key") or "")
+        parts = sku_key.split("|")
+        if len(parts) != 5:
+            continue
+        canonical = bridge_parsed_to_canonical(
+            model=parts[0],
+            storage=parts[1] or None,
+            color=parts[2] or None,
+            region=parts[3] or None,
+            sim=parts[4] or None,
+        )
+        if canonical != canonical_sku_key:
+            continue
+        try:
+            client_price = Decimal(str(item["our_price"]))
+            purchase_raw = purchase_by_sku.get(sku_key)
+            purchase = Decimal(str(purchase_raw)) if purchase_raw is not None else None
+        except (KeyError, InvalidOperation):
+            continue
+        matches.append(
+            ApprovedPriceListMatch(
+                draft_id=draft.id,
+                sku_key=sku_key,
+                client_price=client_price,
+                purchase_price=purchase,
+            )
+        )
+    if not matches:
+        return None
+    return min(matches, key=lambda match: match.client_price)
 
 
 def _amount(value: Any) -> str | None:
@@ -1386,6 +1495,38 @@ async def _project_channel_prices(
             await rebuild_channel_sku_prices(session, aggregated, invalidate_missing=True)
     except Exception:
         logger.exception("channel_sku_price_projection_failed")
+
+
+async def rebuild_today_draft(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+) -> dict[str, Any]:
+    """Пересобрать черновик из уже разобранных цен. Каналы заново не качает."""
+    settings = get_settings()
+    aggregated = await aggregate_today(session)
+    rules = await load_rules(session)
+    draft_items = build_draft_items(aggregated, rules, settings.default_markup)
+    await _project_channel_prices(session, aggregated)
+    result: dict[str, Any] = {
+        "status": "ok",
+        "draft_id": None,
+        "items": len(draft_items),
+        "raw_prices_new": 0,
+        "degraded": 0,
+        "markup_prompt_rule_ids": [],
+        "notify_draft": False,
+    }
+    return await _draft_or_alert(
+        session,
+        telegram,
+        result=result,
+        stats=IngestStats(raw_new=0, degraded=0, channels_checked=1, posts_seen=len(aggregated)),
+        draft_items=draft_items,
+        review_sources=build_review_sources(aggregated, draft_items),
+        aggregated_items=len(aggregated),
+        unparsed_raw=await count_unparsed_raw_prices_today(session),
+        low_confidence=await count_low_confidence_items_today(session),
+    )
 
 
 async def build_morning_price(

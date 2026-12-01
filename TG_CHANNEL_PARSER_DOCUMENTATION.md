@@ -2,7 +2,7 @@
 
 Версия: 1.1
 Обновлено: 2026-12-01.
-Статус относительно основного проекта («бот закупок»): **отдельный сервис**. Своя БД `tg_parser`, свой Alembic (head `0009_supplier_bot_pilot`; цепочка … → `0007_backfill_task_type` → `0008_task_history_limit` → `0009_supplier_bot_pilot`). Backend ходит только по HTTP (`PARSER_API_URL`, Bearer `PARSER_API_TOKEN`).
+Статус относительно основного проекта («бот закупок»): **отдельный сервис**. Своя БД `tg_parser`, свой Alembic (head `0010_supplier_bot_feed`; цепочка … → `0008_task_history_limit` → `0009_supplier_bot_pilot` → `0010_supplier_bot_feed`). Backend ходит только по HTTP (`PARSER_API_URL`, Bearer `PARSER_API_TOKEN`).
 
 **Фактический runtime-контракт кода (актуализировано 2026-12-01):** один процесс `tg-runtime` (`app.mtproto.runtime`: listener, poll задач, heartbeat) и `tg-parser-api`. Отдельных постоянных сервисов `tg-listener` и `tg-worker` в `docker-compose.tg-parser.yml` нет. Разбор прайсов делает backend (`morning-price`). Задачи `ai_process` не ставятся: каталога `app/ai/` нет, флаг `AI_PROCESS_ENABLED` только пишет предупреждение в лог. Схемы ниже, где нарисованы `tg-listener`, `tg-worker` и Ollama, описывают ранний набросок, не текущий compose.
 
@@ -80,27 +80,45 @@ Telethon — равноценная альтернатива (`StringSession`, `
 
 Redis/очередь задач (Celery, arq) — не входит в MVP; таблица `parser_tasks` с опросом (polling) закрывает требование «задачи обработки» без дополнительной инфраструктуры. Переход на Redis-очередь возможен позже без изменения схемы БД.
 
-### 3.1 Supplier-bot pilot: текущая граница
+### 3.1 Supplier-bot: command pilot и пассивная лента
 
 Пилот использует **ту же** пользовательскую MTProto-сессию и только `tg-runtime`; API/migrate не получают `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_STRING`. Второй MTProto-процесс с той же сессией запрещён из-за риска `AUTH_KEY_DUPLICATED`.
 
-В рабочем дереве на 2026-12-01 реализованы только Phase 0–1. Кандидат `@vsegopomnogu_bot` выбран для будущего пилота, но username не заменяет паспорт: неизвестны `backend_supplier_id`, стабильный peer ID, разрешение поставщика, интерфейс, ожидаемый формат и правило свежести. `/start`, команды, callback, скачивания и создание enabled source запрещены до утверждения паспорта. Read-only reconnaissance допустим только после разрешения и в одном `tg-runtime`.
+`feed_mode=command_pilot` — каркас исполнителя команд. `SUPPLIER_BOT_PILOT_ENABLED=false`. Отправки и callback нет. `claim_next_run` берёт только `command_pilot`.
 
-Реализовано:
+`feed_mode=broadcast_feed` — пассивная лента. Бот поставщика сам пишет прайс. Сборщик читает историю и файлы. `SUPPLIER_BOT_FEED_ENABLED=false` по умолчанию: API жив, цикл в `tg-runtime` не стартует. Это единственный рубильник сбора. Источник ленты не создаёт `parser_channels` и `parser_posts` и не виден на экране каналов backend.
+
+Регистрация ленты требует `consent_ref`, `approved_by`, `approved_at`. `enabled` по умолчанию false. `enabled=true` только после `peer_resolve_state=resolved` и числового peer. Кандидат `@vsegopomnogu_bot` по-прежнему без паспорта: OPS-021. Живой бот не вызывается.
+
+Жизненный цикл feed-run: одна строка на источник и `business_date` (`uq_supplier_bot_runs_feed_day`). Состояние `pending` → `running` → `completed`. Неполный, старый или неоднозначный прайс после дедлайна становится `requires_operator` с `error_code` `incomplete` / `stale` / `ambiguous`. Снимок при этом не пишется. Потеря lease не повторяет отправку: отправки нет, снимок этого fence не коммитится. Частичный unique `uq_supplier_bot_runs_one_active` по-прежнему держит один активный run на источник.
+
+Конверт снимка `supplier_bot_feed.v1` (`extra=forbid` на обеих сторонах) лежит в `supplier_bot_outbox.snapshot_json`. В нём нет цен. Ценовая дата части — `telegram_message_at`. `collected_at` только техническая метка. `source_revision` — SHA-256 canonical JSON частей, текстов и sha256 файлов. Повтор той же ревизии не создаёт вторую строку (`uq_supplier_bot_snapshot_revision`).
+
+`GET /snapshots` только читает. `POST /snapshots/ack` значит: backend сохранил снимок у себя. Это не доставка клиенту и не публикация цены. Повторный ack не двигает первый `acknowledged_at`. Ack незавершённого run не проходит.
+
+`POST /sources/{key}/resolve-peer` и `POST /feed/snapshot` не открывают Client. Они ставят флаг, а `tg-runtime` читает Telegram. Сборщик выключен: snapshot отвечает `409 feed_disabled`. Готового снимка нет: `202 pending`.
+
+`GET /files/{file_id}` отдаёт файл только если `file_id` — sha256 из `file_refs`. Имя скачивания `{sha256}.{ext}`. Чужой ключ и обход пути — `404 file_not_available`.
+
+Контракт кликов ещё не реализован в парсере. Backend вызывает его только при `SUPPLIER_BOT_CLICKS_ENABLED=true` и при 404/405 показывает «нет транспорта», не подменяя клик:
+
+- `GET /internal/supplier-bot/sources/{key}/buttons` — клавиатура последнего сообщения без нажатия
+- `POST /internal/supplier-bot/clicks` — один клик, тело `{source_key, message_id, callback_data_hash, collect_request_id, operator_id}`; повтор того же `collect_request_id` возвращает состояние и второй клик не делает
+- `GET /internal/supplier-bot/collects/{collect_request_id}` — `pending|collecting|done|unknown|denied`
+- `POST /internal/supplier-bot/clicks/{collect_request_id}/cancel`
+
+Реализовано для command pilot:
 
 - `supplier_bot_sources`: поставщик, bot peer, immutable scenario version/hash/JSON, `consent_ref` и approval;
 - `supplier_bot_runs`: durable states, deadline, lease, fence, step, operator reason; частичный unique index не допускает более одного активного run на source;
 - `supplier_bot_events` и `supplier_bot_actions`: intent/sent/unknown/failed, `random_id`, идемпотентность по run/message/revision и run/step;
-- `supplier_bot_outbox`: snapshot revision, file refs, pending/delivered/acknowledged. `GET /snapshots` только читает и не меняет состояние. Ack completed run ставит `acknowledged` один раз и сохраняет первый `acknowledged_at`. Ack незавершённого run не проходит. `updated_at` у source обновляет ORM `onupdate`; прямой SQL его не двигает;
-- один активный run на source (partial unique) и не больше одного `intent` на run. Claim берёт run через `FOR UPDATE SKIP LOCKED` и только если у source есть `bot_peer_id`. Lease и fence проверяются в SQL (`fence` и `lease_until > now()`). Отдельного advisory lock диалога нет: транзакционный lock заканчивался на commit claim и отправку не держал. Истёкший lease при живом `intent` переводит action в `unknown`, run в `requires_operator` и увеличивает fence. Повтор того же шага — ошибка, не новая отправка. `POST /runs/{id}/cancel` снимает активный run. `claim` при выключенном флаге ничего не берёт;
-- strict Pydantic scenario: только `send_text`/`click_callback`, уникальные шаги. Текст после NFKC: без управляющих и форматных символов, один скрипт, charset без `.` и `@`. Denylist режется по границе буквы, не по подстроке. `callback_data` — печатный ASCII, не больше 64 байт. Hash сценария закрепляется в run;
-- внутренний token-protected API и kill switch; исходники по умолчанию выключены.
+- `supplier_bot_outbox`: snapshot revision, file refs, pending/delivered/acknowledged;
+- один активный run на source и не больше одного `intent` на run. Claim command pilot при выключенном флаге ничего не берёт. Истёкший lease при живом `intent` переводит action в `unknown`. `POST /runs/{id}/cancel` снимает активный run;
+- strict Pydantic scenario: `request_price` требует `send_text`/`click_callback`; `broadcast_feed` требует пустой `actions` и `FeedSpec`.
 
-**Не реализовано:** утверждение паспорта `@vsegopomnogu_bot`, provisioning источников, worker loop в `runtime.py`, отправка команд/кнопок, сбор и корреляция сообщений/edits/документов, completeness/freshness gate, формирование snapshot, скачивание файлов (`GET /files/{file_id}` пока возвращает 404), backend inbox/ingestion и operator UI. Действия с живым Telegram не выполняются.
+**Не реализовано:** паспорт `@vsegopomnogu_bot`, исполнитель команд (PHASE-2B), разбор цен и Canonical SKU (это backend), operator UI. Живой Telegram лентой не вызывается, пока флаг и согласие выключены.
 
-Чтение snapshot не означает доставку. `acknowledged_at` ставится только ack-ом и только после commit на стороне будущего backend inbox. Сейчас inbox нет, поэтому выдача snapshot end-to-end не работает. Курсор `after` можно сдвигать только после своего commit: пропущенная из-за блокировки строка при `SKIP LOCKED` терялась бы, поэтому список больше не блокирует строки.
-
-Старое сообщение, полученное сегодня, не является сегодняшним прайсом. В будущем backend должен отдельно хранить Telegram `date`/`edit_date`, fetch time и supplier validity; автоматически в клиентскую цену допускается только `confirmed` snapshot. `unverified` остаётся staff-only/audit. Ручной supplier `/price` сохраняется как fallback.
+Старое сообщение, полученное сегодня, не является сегодняшним прайсом: `message_at` обязан попасть в бизнес-день `business_tz` и быть не старше `max_age_hours`. Ручной supplier `/price` остаётся fallback.
 
 ---
 
@@ -581,14 +599,21 @@ else:
 | `POST` | `/channels/backfill` | `{"channel_id", "history_limit"?: 3}` → задача `backfill_channel` |
 | `GET` | `/posts/{id}` | один пост |
 | `GET` | `/health` | без auth: `{"status":"ok","db":"ok\|error"}` |
-| `POST` | `/internal/supplier-bot/runs` | pilot skeleton: `{"source_key","dry_run"}` → 201; флаг выключен — 403; нет источника — 404; источник выключен/не утверждён, чужой scenario, слишком длинный сценарий или уже есть активный run — 409. Чужой constraint не маскируется под 409 |
+| `POST` | `/internal/supplier-bot/runs` | `command_pilot`: `{"source_key","dry_run"}` → 201; флаг выключен — 403; нет источника — 404; источник выключен/не утверждён, чужой scenario, слишком длинный сценарий, уже есть активный run или источник `broadcast_feed` — 409 |
 | `GET` | `/internal/supplier-bot/runs/{run_id}` | состояние run, fence, step, deadline и причина ручного действия; без scenario JSON |
 | `POST` | `/internal/supplier-bot/runs/{run_id}/cancel` | активный run → `cancelled`, fence + 1, висящий intent → `unknown`; терминальный run — 409, неизвестный — 404 |
-| `GET` | `/internal/supplier-bot/snapshots?source_key=&after=&limit=` | только completed runs, курсор по ID, без смены `delivery_state`; источника snapshots пока нет |
-| `POST` | `/internal/supplier-bot/snapshots/ack?source_key=` | ack completed run по `source_revision`; повтор не меняет первый `acknowledged_at`; нет snapshot или run не completed — 404 |
-| `GET` | `/internal/supplier-bot/files/{file_id}` | заглушка: всегда 404 `file_not_available`; скачивание не реализовано |
+| `GET` | `/internal/supplier-bot/snapshots?source_key=&after=&limit=` | только completed runs, курсор по ID, без смены `delivery_state` |
+| `POST` | `/internal/supplier-bot/snapshots/ack?source_key=` | ack completed run по `source_revision`: backend сохранил снимок, это не доставка клиенту. Повтор не меняет первый `acknowledged_at`; нет snapshot или run не completed — 404 |
+| `GET` | `/internal/supplier-bot/files/{file_id}` | sha256 из `file_refs`; поток файла, имя `{sha256}.{ext}`. Неизвестный id, чужой ключ и обход пути — 404 `file_not_available` |
+| `POST` | `/internal/supplier-bot/sources` | создать `broadcast_feed`. Согласие обязательно. Дубль — 409. Пустое согласие — 422. `enabled=true` до resolve — 409 |
+| `GET` | `/internal/supplier-bot/sources` | список лент |
+| `GET` | `/internal/supplier-bot/sources/{key}` | одна лента |
+| `PATCH` | `/internal/supplier-bot/sources/{key}` | `enabled`, feed spec, архив. Без Telegram |
+| `POST` | `/internal/supplier-bot/sources/{key}/resolve-peer` | 202, только флаг `pending`. Runtime читает peer. Канал — `peer_not_bot` |
+| `POST` | `/internal/supplier-bot/feed/snapshot` | `{"source_key","business_date"?,"force":false}`. Сборщик выключен — 409. Готовый снимок — 200. Иначе 202 |
+| `GET` | `/internal/supplier-bot/feed/state?source_key=` | enabled, peer, дата снимка, возраст части, `parts_seen`, статус `ok/incomplete/stale/ambiguous/paused`, ошибки, heartbeat |
 
-Supplier-bot API не отправляет команды и не создаёт MTProto Client. `POST /runs` только ставит durable run в очередь; исполняющего цикла пока нет.
+Supplier-bot API не отправляет команды и не создаёт MTProto Client. `POST /runs` только ставит durable run `command_pilot`. Сбор ленты делает один `tg-runtime`, и только при `SUPPLIER_BOT_FEED_ENABLED=true`.
 
 ---
 
@@ -727,7 +752,7 @@ docker compose -f docker-compose.tg-parser.yml run --rm -it --no-deps \
   tg-runtime python -m app.mtproto.auth_cli
 # скопировать выведенный session_string в .env и Coolify → TELEGRAM_SESSION_STRING
 
-# 3. Применение миграций (head 0009_supplier_bot_pilot)
+# 3. Применение миграций (head 0010_supplier_bot_feed)
 docker compose run --rm tg-parser-migrate alembic upgrade head
 
 # 4. Первичная загрузка истории (опционально)

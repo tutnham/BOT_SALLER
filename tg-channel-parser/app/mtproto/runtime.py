@@ -68,12 +68,22 @@ async def run_mtproto_runtime() -> None:
     logger.info("tg-runtime started (listener + task worker)")
     poll_task = asyncio.create_task(run_task_poll_loop(client))
     heartbeat_task = asyncio.create_task(_runtime_heartbeat_loop(client, instance_id))
+    feed_task: asyncio.Task[None] | None = None
+    if settings.supplier_bot_feed_enabled:
+        from app.supplier_bot.feed_listener import run_feed_loop
+
+        feed_task = asyncio.create_task(run_feed_loop(client, settings))
+        logger.info("supplier-bot feed collector started")
     try:
         await _reload_loop(client, handlers, settings)
     finally:
         heartbeat_task.cancel()
         poll_task.cancel()
-        for task in (heartbeat_task, poll_task):
+        tasks: list[asyncio.Task[Any]] = [heartbeat_task, poll_task]
+        if feed_task is not None:
+            feed_task.cancel()
+            tasks.append(feed_task)
+        for task in tasks:
             try:
                 await task
             except asyncio.CancelledError:

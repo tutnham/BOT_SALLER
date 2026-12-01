@@ -25,6 +25,7 @@ from app.parsers.canonical_sku import (
 from app.parsers.request_normalizer import parse_request_text
 from app.services.alert_service import notify_operators, notify_request_staff
 from app.services.channel_sku_price_service import offer_channel_price_safe
+from app.services.first_price_publication_service import publish_price_list_price_safe
 from app.services.product_classifier import resolve_product_category, split_positions
 from app.services.routing_service import resolve_rfq_targets
 from app.services.supplier_delivery import deliver, is_queued, is_sent
@@ -271,7 +272,8 @@ async def create_request(
     for segment in segments:
         normalized_json = await build_normalized_json(session, segment)
         category = str(normalized_json.get("category") or "unknown")
-        sku_key = build_canonical_sku_key(parse_batch_line(segment))
+        attrs = parse_batch_line(segment)
+        sku_key = build_canonical_sku_key(attrs)
         request = Request(
             group_chat_id=group_chat_id,
             employee_id=employee_id,
@@ -279,6 +281,7 @@ async def create_request(
             normalized_json=normalized_json,
             canonical_sku_key=sku_key,
             normalizer_version=NORMALIZER_VERSION if sku_key else None,
+            requested_qty=attrs.quantity,
             status=RequestStatus.open,
         )
         session.add(request)
@@ -289,6 +292,8 @@ async def create_request(
 
     for request in created:
         category = str((request.normalized_json or {}).get("category") or "unknown")
+        if await publish_price_list_price_safe(session, request):
+            continue
         await offer_channel_price_safe(session, request, telegram=telegram)
         sent_count, failed_lines = await _broadcast_request(
             session,

@@ -39,6 +39,13 @@ from app.telegram.client import TelegramClientProtocol
 from app.telegram.keyboards import CallbackData, button, inline_keyboard
 
 PRICE_REASON = "channel_price"
+
+
+def supplier_bot_may_publish(source_kind: str | None) -> bool:
+    """Цена бота уходит клиенту только при отдельном флаге. Канал и /price не здесь."""
+    if source_kind and source_kind.startswith("supplier_bot_"):
+        return get_settings().supplier_bot_auto_publish_enabled
+    return True
 OFFER_STATUS = "proposed"
 # Одна карточка на ценовой снимок: пересборка проекции повышает selection_version.
 OFFER_KEY = "channel-price-offer:{request_id}:{price_id}:{price_version}"
@@ -144,6 +151,8 @@ async def rebuild_channel_sku_prices(
             "supplier_id": int(row["supplier_id"]),
             "channel_id": channel_by_supplier.get(int(row["supplier_id"])),
             "parsed_item_id": row.get("parsed_item_id"),
+            "source_kind": row.get("source_kind"),
+            "source_key": row.get("source_key"),
             "observed_at": observed,
             "expires_at": expires,
             "normalizer_version": NORMALIZER_VERSION,
@@ -318,7 +327,7 @@ async def offer_channel_price_for_request(
     price = await get_fresh_channel_price(
         session, canonical_sku_key=request.canonical_sku_key, now=moment
     )
-    if price is None:
+    if price is None or not supplier_bot_may_publish(price.source_kind):
         return False
 
     key = OFFER_KEY.format(
@@ -443,6 +452,8 @@ async def confirm_channel_price_offer(
         if offer.canonical_sku_key
         else None
     )
+    if fresh is not None and not supplier_bot_may_publish(fresh.source_kind):
+        return "stale"
     if published_id is not None or fresh is None or (
         fresh.client_unit_price != offer.client_unit_price
     ):
@@ -515,6 +526,164 @@ async def confirm_channel_price_offer(
         actor_telegram_id=actor_telegram_id,
         previous_state={"offer_status": OFFER_STATUS},
         new_state={"client_unit_price": str(offer.client_unit_price)},
+    )
+    return "published"
+
+
+CHEAPER_KEY = "request:{request_id}:cheaper:v{version}"
+
+
+async def publish_cheaper_channel_price(
+    session: AsyncSession,
+    *,
+    telegram: TelegramClientProtocol,
+    request_id: int,
+    actor_employee_id: int | None = None,
+    actor_telegram_id: int | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Publish a better channel price, keeping below-purchase offers staff-only."""
+    from app.services.audit_service import record_admin_mutation
+    from app.services.first_price_publication_service import (
+        _next_selection_version,
+        enqueue_client_message,
+        first_client_price_key,
+        lock_price_selection,
+    )
+    from app.services.staff_ephemeral_notify import notify_staff_ephemeral_in_group
+    from app.services.telemetry import record_client_price_publication
+    from app.templates.messages_ru import render_template
+
+    request = await session.get(Request, request_id)
+    if request is None:
+        return "not_found"
+    if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+        return "closed"
+    if not request.canonical_sku_key:
+        return "no_price"
+
+    moment = now or datetime.now(UTC)
+    await lock_price_selection(session, request_id)
+    published = await session.scalar(
+        select(RequestPriceSelection).where(
+            RequestPriceSelection.request_id == request_id,
+            RequestPriceSelection.status == PriceSelectionStatus.published.value,
+        )
+    )
+    fresh = await get_fresh_channel_price(
+        session, canonical_sku_key=request.canonical_sku_key, now=moment
+    )
+    if fresh is None:
+        return "no_price"
+    if not supplier_bot_may_publish(fresh.source_kind):
+        return "stale"
+
+    current_purchase = published.purchase_unit_price if published is not None else None
+    if current_purchase is None:
+        from app.services.best_quote_service import select_best_quote_for_request
+
+        result = await select_best_quote_for_request(session, request_id, now=moment)
+        current_purchase = result.purchase_unit_price
+
+    if (
+        current_purchase is not None
+        and fresh.purchase_unit_price < current_purchase
+    ):
+        supplier = await session.get(Supplier, fresh.supplier_id)
+        await notify_staff_ephemeral_in_group(
+            session,
+            telegram,
+            group_chat_id=int(request.group_chat_id),
+            text=render_template(
+                "supplier_below_channel_price",
+                request_id=request.id,
+                supplier_id=fresh.supplier_id,
+                supplier_name=supplier.name if supplier is not None else "",
+                price=fresh.purchase_unit_price,
+            ),
+            request_id=request.id,
+        )
+        await record_admin_mutation(
+            session,
+            action="cheaper_channel_price_staff_only",
+            entity_type="request",
+            entity_id=str(request_id),
+            actor_telegram_id=actor_telegram_id,
+            new_state={"purchase_unit_price": str(fresh.purchase_unit_price)},
+        )
+        return "below_purchase"
+
+    if published is not None and (
+        published.client_unit_price is None
+        or fresh.client_unit_price >= published.client_unit_price
+    ):
+        return "no_better"
+
+    key = (
+        CHEAPER_KEY.format(request_id=request_id, version=published.selection_version + 1)
+        if published is not None
+        else first_client_price_key(request_id)
+    )
+    existing = await session.scalar(
+        select(RequestPriceSelection.id).where(
+            RequestPriceSelection.idempotency_key == key
+        )
+    )
+    if existing is not None:
+        return "already"
+
+    new_row = RequestPriceSelection(
+        request_id=request_id,
+        batch_id=request.batch_id,
+        canonical_sku_key=request.canonical_sku_key,
+        status=PriceSelectionStatus.published.value,
+        selected_supplier_id=fresh.supplier_id,
+        purchase_unit_price=fresh.purchase_unit_price,
+        requested_qty=request.requested_qty,
+        client_unit_price=fresh.client_unit_price,
+        selection_reason=PRICE_REASON,
+        candidate_count=1,
+        selection_version=await _next_selection_version(session, request_id),
+        selected_at=moment,
+        published_at=moment,
+        published_by=actor_employee_id,
+        publication_reason="cheaper_channel_price",
+        idempotency_key=key,
+    )
+    if published is not None:
+        published.status = PriceSelectionStatus.superseded.value
+        await session.flush()
+    session.add(new_row)
+    await session.flush()
+    if published is not None:
+        published.superseded_by_id = new_row.id
+        await session.flush()
+
+    outbox_id = await enqueue_client_message(
+        session,
+        dedupe_key=key,
+        chat_id=int(request.group_chat_id),
+        text=render_template(
+            "supplier_quote_parsed", request_id=request_id, price=fresh.client_unit_price
+        ),
+        request_id=request_id,
+    )
+    new_row.telegram_outbox_id = outbox_id
+    request.price_state = RequestPriceState.published
+    record_client_price_publication("cheaper_channel_price")
+    await record_admin_mutation(
+        session,
+        action="cheaper_channel_price_published",
+        entity_type="request",
+        entity_id=str(request_id),
+        actor_telegram_id=actor_telegram_id,
+        previous_state={
+            "selection_id": published.id if published is not None else None,
+            "client_unit_price": (
+                str(published.client_unit_price) if published is not None else None
+            ),
+        },
+        new_state={"selection_id": new_row.id, "client_unit_price": str(fresh.client_unit_price)},
     )
     return "published"
 

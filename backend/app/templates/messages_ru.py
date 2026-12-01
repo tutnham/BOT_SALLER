@@ -17,6 +17,22 @@ TEMPLATES: dict[str, str] = {
     ),
     "ask_empty": "Нужен текст запроса или reply на сообщение клиента",
     "ask_sent": "Запрос #{request_id} отправлен",
+    "ask_price_list_answered": (
+        "Запрос #{request_id}: цена из утверждённого прайса отправлена клиенту. "
+        "Поставщикам запрос не отправлялся."
+    ),
+    "cheaper_no_price": "Заявка #{request_id}: свежей цены в прайс-каналах нет.",
+    "cheaper_no_better": "Заявка #{request_id}: цены ниже отправленной нет.",
+    "cheaper_published_staff": (
+        "Заявка #{request_id}: клиенту отправлена новая цена {price_text}."
+    ),
+    "cheaper_already": "Заявка #{request_id}: цена уже отправлена клиенту.",
+    "cheaper_closed": "Заявка #{request_id} закрыта или отменена.",
+    "cheaper_not_found": "Заявка #{request_id} не найдена.",
+    "cheaper_stale": "Заявка #{request_id}: цена прайс-канала недоступна.",
+    "cheaper_below_purchase": (
+        "Заявка #{request_id}: цена ниже текущего закупа доступна только персоналу."
+    ),
     "ask_sent_multi": "Запросы {request_ids} отправлены",
     "batch_preview": (
         "Заявка-пакет #{batch_id}\n"
@@ -365,6 +381,7 @@ TEMPLATES: dict[str, str] = {
         "Telegram ID: {telegram_id}\n"
         "ЛС открыт (dm_ok): {dm_ok}\n"
         "Канал прайса: {price_channel_label}\n"
+        "Бот прайса: {bot_label}\n"
         "Категории заявок: {categories_label}"
     ),
     "admin_supplier_categories": (
@@ -479,6 +496,47 @@ TEMPLATES: dict[str, str] = {
     "admin_parser_error": (
         "🔍 Парсер недоступен: {detail}\n"
         "Проверь PARSER_API_URL (порт 8000) и PARSER_API_TOKEN = API_AUTH_TOKEN парсера."
+    ),
+    "admin_bot_sources": "Боты поставщиков:\n{body_block}\n\n{meta_block}",
+    "admin_bot_sources_error": "Не удалось прочитать ботов поставщиков: {detail}",
+    "admin_await_bot_handle": (
+        "Введите @username бота поставщика.\n"
+        "Автоматических сообщений и кликов их боту не отправляем."
+    ),
+    "admin_await_bot_consent": (
+        "Введите номер или ссылку согласия поставщика (consent_ref).\n"
+        "Без согласия источник не включается."
+    ),
+    "admin_bot_not_ready": (
+        "Источник ещё нельзя включить: {reason}\n"
+        "Нужны согласие, поставщик и проверка, что это бот или личный диалог."
+    ),
+    "admin_bot_taken": "Этот бот уже привязан к другому поставщику.",
+    "admin_bot_bound": "Бот {label} привязан к поставщику #{supplier_id}. Пока выключен.",
+    "admin_bot_unbound": "Бот отвязан. Пассивный сбор этого источника выключен.",
+    "admin_bot_paused": "Ленты ботов поставщиков на паузе: {count}.",
+    "admin_bot_feed_state": (
+        "Источник {source_key}\n"
+        "Частей: {parts}\n"
+        "Возраст: {age}\n"
+        "Полнота: {completeness}\n"
+        "Свежесть: {freshness}\n"
+        "Бизнес: {business}\n"
+        "Ошибка клика: {click_error}"
+    ),
+    "admin_bot_buttons_screen": (
+        "Кнопки их бота {source_key}, сообщение от {message_at}\n"
+        "{body_block}\n"
+        "{transport_note}"
+    ),
+    "admin_bot_collect_started": "Сбор по кнопке запущен. Клик делает парсер, не этот бот.",
+    "admin_bot_collect_result": "Собрано позиций: {items}. Черновик: {draft}.",
+    "admin_bot_collect_denied": "Клик не выполнен: {reason}",
+    "admin_bot_run_started": (
+        "Сбор лент ботов запущен. Утренний прайс каналов эта кнопка не трогает."
+    ),
+    "admin_business_window_expired": (
+        "Окно ответа в этом чате истекло (около 24 часов без входящего). Повтора нет."
     ),
     "admin_await_supplier_name": "Введите название нового поставщика:",
     "admin_await_rename": "Введите новое название поставщика:",
@@ -676,6 +734,8 @@ def render_template(name: str, **kwargs: Any) -> str:
 
     if name == "client_price_updated":
         kwargs.setdefault("price_text", _format_price(kwargs.pop("price", None)))
+    if name == "cheaper_published_staff":
+        kwargs.setdefault("price_text", _format_price(kwargs.pop("price", None)))
 
     if name == "channel_price_offer":
         kwargs.setdefault("price_text", _format_price(kwargs.pop("price", None)))
@@ -710,6 +770,11 @@ def render_template(name: str, **kwargs: Any) -> str:
         kwargs.setdefault("body_block", "—")
         kwargs.setdefault("meta_block", "")
 
+    if name == "admin_bot_buttons_screen":
+        kwargs.setdefault("body_block", "Кнопок нет.")
+        kwargs.setdefault("transport_note", "")
+        kwargs.setdefault("message_at", "—")
+
     if name == "markup_new_product_prompt":
         kwargs.setdefault("rule_label", "товар")
 
@@ -720,6 +785,7 @@ def render_template(name: str, **kwargs: Any) -> str:
         kwargs.setdefault("telegram_id", "—")
         kwargs.setdefault("dm_ok", "—")
         kwargs.setdefault("price_channel_label", "не привязан")
+        kwargs.setdefault("bot_label", "не привязан")
         kwargs.setdefault("categories_label", "—")
 
     return TEMPLATES[name].format(**kwargs)

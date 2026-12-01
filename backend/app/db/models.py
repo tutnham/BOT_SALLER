@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy import (
@@ -13,6 +14,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -28,6 +30,7 @@ from sqlalchemy import (
     text as sa_text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -196,6 +199,14 @@ class Supplier(Base):
     price_channel_id: Mapped[int | None] = mapped_column(BigInteger)
     price_channel_username: Mapped[str | None] = mapped_column(Text)
     last_price_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bot_source_key: Mapped[str | None] = mapped_column(Text, unique=True)
+    bot_peer_id: Mapped[int | None] = mapped_column(BigInteger)
+    bot_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sa_text("false")
+    )
+    bot_business_connection_id: Mapped[str | None] = mapped_column(Text)
+    bot_last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bot_last_collect_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -978,6 +989,8 @@ class ChannelSkuPrice(Base):
     selection_version: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=sa_text("1")
     )
+    source_kind: Mapped[str | None] = mapped_column(Text)
+    source_key: Mapped[str | None] = mapped_column(Text)
 
     supplier: Mapped[Supplier] = relationship()
 
@@ -1001,9 +1014,120 @@ class RawPrice(Base):
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    source_kind: Mapped[str | None] = mapped_column(Text)
+    source_key: Mapped[str | None] = mapped_column(Text)
+    source_revision: Mapped[str | None] = mapped_column(Text)
+    inbox_id: Mapped[int | None] = mapped_column(BigInteger)
+    collect_request_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    telegram_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    telegram_edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    supplier_valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    supplier_valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    freshness_status: Mapped[str | None] = mapped_column(Text)
 
     supplier: Mapped[Supplier] = relationship()
     parsed_items: Mapped[list[ParsedItem]] = relationship(back_populates="raw_price")
+
+
+class SupplierBotSourceRef(Base):
+    """Целый id для callback_data: source_key в кнопку не помещается."""
+
+    __tablename__ = "supplier_bot_source_refs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+
+
+class SupplierBotCollectRequest(Base):
+    __tablename__ = "supplier_bot_collect_requests"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_key",
+            "message_id",
+            "callback_data_hash",
+            "business_date",
+            name="uq_supplier_bot_collect_button_day",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'collecting', 'done', 'unknown', 'denied', 'cancelled')",
+            name="ck_supplier_bot_collect_status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    callback_data_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    business_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    operator_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class SupplierBotInbox(Base):
+    __tablename__ = "supplier_bot_inbox"
+    __table_args__ = (
+        UniqueConstraint("source_key", "source_revision", name="uq_supplier_bot_inbox_revision"),
+        CheckConstraint(
+            "ingest_channel IN ('feed_snapshot', 'business_update', 'staff_click')",
+            name="ck_supplier_bot_inbox_channel",
+        ),
+        CheckConstraint(
+            "completeness_status IN ('complete', 'incomplete', 'ambiguous')",
+            name="ck_supplier_bot_inbox_completeness",
+        ),
+        CheckConstraint(
+            "freshness_status IN ('fresh', 'stale', 'unknown')",
+            name="ck_supplier_bot_inbox_freshness",
+        ),
+        Index("ix_supplier_bot_inbox_supplier_day", "backend_supplier_id", "business_date"),
+        Index("ix_supplier_bot_inbox_channel_ack", "ingest_channel", "acked_at"),
+        Index("ix_supplier_bot_inbox_collect", "collect_request_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_key: Mapped[str] = mapped_column(Text, nullable=False)
+    backend_supplier_id: Mapped[int | None] = mapped_column(BigInteger)
+    business_date: Mapped[date] = mapped_column(Date, nullable=False)
+    ingest_channel: Mapped[str] = mapped_column(Text, nullable=False)
+    source_revision: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    parts_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    completeness_status: Mapped[str] = mapped_column(Text, nullable=False)
+    freshness_status: Mapped[str] = mapped_column(Text, nullable=False)
+    telegram_first_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    telegram_last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    collect_request_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    raw_price_id: Mapped[int | None] = mapped_column(BigInteger)
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(Text)
+
+
+class SupplierBotButtonRef(Base):
+    __tablename__ = "supplier_bot_button_refs"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_ref_id",
+            "button_hash",
+            "business_date",
+            name="uq_supplier_bot_button_hash_day",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    source_ref_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("supplier_bot_source_refs.id", ondelete="CASCADE"), nullable=False
+    )
+    button_hash: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    callback_data: Mapped[str] = mapped_column(Text, nullable=False)
+    button_text: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("''"))
+    business_date: Mapped[date] = mapped_column(Date, nullable=False)
 
 
 class ParsedItem(Base):

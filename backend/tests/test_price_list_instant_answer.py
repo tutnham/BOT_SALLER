@@ -1,0 +1,415 @@
+"""Instant approved-price answers and employee-triggered cheaper channel prices."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.db.models import (
+    ChannelSkuPrice,
+    MessageKind,
+    MessageOut,
+    PriceListDraft,
+    Request,
+    RequestPriceSelection,
+    RequestPriceState,
+    Supplier,
+    SupplierRfqBatchItem,
+    TelegramOutbox,
+)
+from app.handlers.employee_commands import handle_employee_message
+from app.llm.client import set_llm_client
+from app.parsers.canonical_sku import bridge_parsed_to_canonical
+from app.parsers.nl_commands import parse_nl_command
+from app.services.channel_sku_price_service import (
+    publish_cheaper_channel_price,
+    rebuild_channel_sku_prices,
+)
+from app.services.first_price_publication_service import publish_price_list_price
+from app.services.price_service import (
+    aggregate_today,
+    canonical_sku_key,
+    find_approved_price_list_price,
+)
+from app.services.request_service import create_request
+from tests.conftest import MockLLMClient, MockTelegramClient
+from tests.test_channel_sku_price_projection import (
+    KEY_15,
+    TODAY,
+    _seed_channel_price,
+)
+
+DRAFT_SKU = canonical_sku_key(
+    model="iPhone 15",
+    storage="256GB",
+    color="Black",
+    region=None,
+    sim=None,
+    strict=True,
+)
+
+
+async def _approved_draft(
+    session: AsyncSession,
+    *,
+    status: str = "approved",
+    approved_at: datetime = TODAY,
+    items: list[dict] | None = None,
+    with_sources: bool = True,
+) -> PriceListDraft:
+    draft_items = items if items is not None else [
+        {"sku_key": DRAFT_SKU, "title": "iPhone 15", "our_price": "100500.00", "currency": "RUB"}
+    ]
+    review = [{"sku_key": DRAFT_SKU, "purchase": "100000.00"}] if with_sources else []
+    draft = PriceListDraft(
+        items=draft_items,
+        review_sources=review,
+        status=status,
+        approved_at=approved_at,
+    )
+    session.add(draft)
+    await session.flush()
+    return draft
+
+
+async def _request(session: AsyncSession, employee_id: int, group_chat_id: int) -> Request:
+    request = Request(
+        group_chat_id=group_chat_id,
+        employee_id=employee_id,
+        source_text="iPhone 15 256GB Black",
+        canonical_sku_key=KEY_15,
+        requested_qty=2,
+        status="open",
+    )
+    session.add(request)
+    await session.flush()
+    return request
+
+
+@pytest.fixture
+def instant_answer_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "true")
+    get_settings.cache_clear()
+
+
+def _enable_instant(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "true")
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_lookup_bridges_strict_draft_key(db_session: AsyncSession) -> None:
+    draft = await _approved_draft(db_session)
+    match = await find_approved_price_list_price(db_session, canonical_sku_key=KEY_15)
+    assert match is not None
+    assert match.draft_id == draft.id
+    assert match.client_price == Decimal("100500.00")
+    assert match.purchase_price == Decimal("100000.00")
+    assert bridge_parsed_to_canonical(model="Samsung S24", storage="256GB") is None
+
+
+@pytest.mark.asyncio
+async def test_create_request_publishes_price_and_skips_suppliers(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    instant_answer_on: None,
+) -> None:
+    await _approved_draft(db_session)
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 15 256GB Black",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+
+    request = outcome.requests[0]
+    assert outcome.sent_count == 0
+    assert request.price_state == RequestPriceState.published
+    assert request.requested_qty == 1
+    assert (await db_session.scalars(select(MessageOut).where(MessageOut.kind == MessageKind.ask))).all() == []
+    rows = (await db_session.scalars(select(TelegramOutbox))).all()
+    assert len(rows) == 1
+    assert rows[0].text == "По вашему запросу\nЦена: 100500 ₽"
+    assert rows[0].dedupe_key == f"request:{request.id}:price-list"
+    selection = await db_session.scalar(
+        select(RequestPriceSelection).where(RequestPriceSelection.request_id == request.id)
+    )
+    assert selection is not None
+    assert selection.selected_quote_id is None
+    assert selection.purchase_unit_price == Decimal("100000.00")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "with_sources"),
+    [("pending", True), ("rejected", True), ("approved", False)],
+)
+async def test_missing_usable_price_falls_back_to_supplier_request(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    with_sources: bool,
+) -> None:
+    _enable_instant(monkeypatch)
+    await _approved_draft(db_session, status=status, with_sources=with_sources)
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text="iPhone 15 256GB Black",
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+    assert outcome.sent_count >= 1
+    assert outcome.requests[0].price_state != RequestPriceState.published
+    assert (await db_session.scalars(select(TelegramOutbox))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_latest_approval_wins_and_publication_is_idempotent(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    instant_answer_on: None,
+) -> None:
+    await _approved_draft(db_session, approved_at=TODAY)
+    await _approved_draft(
+        db_session,
+        approved_at=TODAY + timedelta(hours=1),
+        items=[{"sku_key": DRAFT_SKU, "title": "iPhone 15", "our_price": "99900.00", "currency": "RUB"}],
+    )
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    assert await publish_price_list_price(db_session, request=request) is True
+    assert await publish_price_list_price(db_session, request=request) is False
+    rows = (await db_session.scalars(select(TelegramOutbox))).all()
+    assert len(rows) == 1
+    assert "99900" in rows[0].text
+
+
+async def _seed_channel(
+    db_session: AsyncSession,
+    mock_llm: MockLLMClient,
+    supplier: Supplier,
+    purchase: int,
+) -> None:
+    now = datetime.now(UTC)
+    await _seed_channel_price(
+        db_session, mock_llm, supplier, purchase, post_date=now
+    )
+    await rebuild_channel_sku_prices(db_session, await aggregate_today(db_session), now=now)
+
+
+@pytest.mark.asyncio
+async def test_cheaper_channel_reprice_and_staff_only_below_purchase(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_owner,
+    seed_group_chat_id: int,
+    seed_channel_supplier: Supplier,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    channel_price_flags_on: None,
+    instant_answer_on: None,
+) -> None:
+    await _approved_draft(
+        db_session,
+        items=[{"sku_key": DRAFT_SKU, "title": "iPhone 15", "our_price": "102000.00", "currency": "RUB"}],
+    )
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    assert await publish_price_list_price(db_session, request=request)
+    set_llm_client(mock_llm)
+    try:
+        await _seed_channel(db_session, mock_llm, seed_channel_supplier, 100200)
+        now = datetime.now(UTC)
+        fresh = await db_session.scalar(select(ChannelSkuPrice))
+        assert fresh is not None
+        assert fresh.client_unit_price == Decimal("100700.00"), fresh.client_unit_price
+        published = await db_session.scalar(select(RequestPriceSelection).where(RequestPriceSelection.status == "published"))
+        from app.services.channel_sku_price_service import get_fresh_channel_price
+        fresh_lookup = await get_fresh_channel_price(db_session, canonical_sku_key=KEY_15, now=now)
+        assert fresh_lookup is not None and fresh_lookup.client_unit_price == Decimal("100700.00"), fresh_lookup
+        assert published is not None and published.client_unit_price == Decimal("102000.00"), published
+        assert fresh_lookup.client_unit_price < published.client_unit_price
+        assert await publish_cheaper_channel_price(
+            db_session, telegram=mock_telegram, request_id=request.id, now=now
+        ) == "published"
+        rows = (await db_session.scalars(select(TelegramOutbox))).all()
+        assert len(rows) == 2
+        assert "100700" in rows[-1].text
+        assert await publish_cheaper_channel_price(
+            db_session, telegram=mock_telegram, request_id=request.id, now=now
+        ) == "no_better"
+
+        # A lower purchase price stays staff-only and cannot replace the client price.
+        fresh = await db_session.scalar(select(ChannelSkuPrice))
+        assert fresh is not None
+        fresh.purchase_unit_price = Decimal("99000")
+        fresh.client_unit_price = Decimal("99500")
+        await db_session.flush()
+        assert await publish_cheaper_channel_price(
+            db_session, telegram=mock_telegram, request_id=request.id, now=now
+        ) == "below_purchase"
+        assert len((await db_session.scalars(select(TelegramOutbox))).all()) == 2
+        assert mock_telegram.ephemeral_message_parameters[-1] is not None
+    finally:
+        set_llm_client(None)
+
+
+@pytest.mark.asyncio
+async def test_batch_skips_rfq_only_for_price_list_match(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_client_group,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    instant_answer_on: None,
+) -> None:
+    from app.services.batch_request_service import confirm_batch, create_draft_batch
+
+    await _approved_draft(db_session)
+    batch = await create_draft_batch(
+        db_session,
+        group_chat_id=seed_client_group.chat_id,
+        employee_id=seed_employee.id,
+        source_text="iPhone 15 256GB Black\niPhone 14 128GB Yellow",
+    )
+    await confirm_batch(
+        db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
+    )
+    rfq_requests = set(
+        (await db_session.scalars(
+            select(SupplierRfqBatchItem.request_id).where(
+                SupplierRfqBatchItem.request_id.in_([item.id for item in batch.requests])
+            )
+        )).all()
+    )
+    matched = next(item for item in batch.requests if item.canonical_sku_key == KEY_15)
+    unmatched = next(item for item in batch.requests if item.canonical_sku_key != KEY_15)
+    assert matched.price_state == RequestPriceState.published
+    assert matched.id not in rfq_requests
+    assert unmatched.id in rfq_requests
+
+
+@pytest.mark.asyncio
+async def test_mention_handler_answers_and_acks_employee_only(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    instant_answer_on: None,
+) -> None:
+    await _approved_draft(db_session)
+    set_llm_client(mock_llm)
+    try:
+        message = {
+            "from": {"id": seed_employee_telegram_id},
+            "chat": {"id": seed_group_chat_id, "type": "supergroup"},
+            "text": "/ask iPhone 15 256GB Black",
+        }
+        assert await handle_employee_message(
+            db_session, message, telegram=mock_telegram
+        ) == "ok"
+    finally:
+        set_llm_client(None)
+    assert len(mock_telegram.sent) == 1
+    assert mock_telegram.sent[0][0] == seed_employee_telegram_id
+    assert "утверждённого прайса" in mock_telegram.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_cheaper_command_sends_ack_to_employee_dm(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    seed_suppliers: list[Supplier],
+    mock_telegram: MockTelegramClient,
+    channel_price_flags_on: None,
+) -> None:
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    mock_telegram.sent.clear()
+    message = {
+        "from": {"id": seed_employee_telegram_id},
+        "chat": {"id": seed_group_chat_id, "type": "supergroup"},
+        "text": f"/cheaper {request.id}",
+    }
+    assert await handle_employee_message(
+        db_session, message, telegram=mock_telegram
+    ) == "ok"
+    assert len(mock_telegram.sent) == 1
+    assert mock_telegram.sent[0][0] == seed_employee_telegram_id
+
+
+@pytest.mark.asyncio
+async def test_cheaper_command_rejects_request_from_another_group(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    channel_price_flags_on: None,
+) -> None:
+    request = await _request(db_session, seed_employee.id, -1009999999999)
+    message = {
+        "from": {"id": seed_employee_telegram_id},
+        "chat": {"id": seed_group_chat_id, "type": "supergroup"},
+        "text": f"/cheaper {request.id}",
+    }
+    telegram = MockTelegramClient()
+    assert await handle_employee_message(db_session, message, telegram=telegram) == "ok"
+    assert (await db_session.scalars(select(TelegramOutbox))).all() == []
+    assert len(telegram.sent) == 1
+    assert telegram.sent[0][0] == seed_employee_telegram_id
+    assert "не найдена" in telegram.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_cheaper_nl_ack_goes_to_employee_dm(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    channel_price_flags_on: None,
+) -> None:
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    telegram = MockTelegramClient()
+    message = {
+        "from": {"id": seed_employee_telegram_id},
+        "chat": {"id": seed_group_chat_id, "type": "supergroup"},
+        "text": f"дешевле #{request.id}",
+    }
+    assert await handle_employee_message(db_session, message, telegram=telegram) == "ok"
+    assert len(telegram.sent) == 1
+    assert telegram.sent[0][0] == seed_employee_telegram_id
+
+
+def test_cheaper_nl_does_not_steal_bargain_synonym() -> None:
+    assert parse_nl_command("дешевле #12").intent == "cheaper"
+    assert parse_nl_command("найди дешевле #12").intent == "cheaper"
+    bargain = parse_nl_command("можно дешевле 90000 #12")
+    assert bargain is not None
+    assert bargain.intent == "bargain"

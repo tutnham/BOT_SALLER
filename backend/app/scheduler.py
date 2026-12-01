@@ -22,6 +22,7 @@ from app.jobs import (
     run_llm_billing_reminder,
     run_morning_price,
     run_recheck_due,
+    run_supplier_bot_sync,
 )
 from app.services.alert_service import send_admin_alert
 from app.telegram.client import TelegramClientProtocol, get_telegram_client
@@ -44,6 +45,7 @@ class JobSpec(NamedTuple):
 def build_job_specs(settings: Settings) -> tuple[JobSpec, ...]:
     return (
         JobSpec("morning_price", "0 11 * * *", "morning-price", 300.0, True, 300),
+        JobSpec("supplier_bot_sync", "10 11 * * *", "supplier_bot_sync", 300.0, True, 300),
         JobSpec("recheck_due", "*/15 * * * *", "recheck-due", 120.0, False, 300),
         JobSpec("daily_report_day", "0 21 * * *", "daily-report-day", 60.0, False, 300),
         JobSpec("weekly_report", "0 9 * * 1", "weekly-report", 60.0, False, 300),
@@ -111,6 +113,15 @@ async def job_morning_price() -> None:
     await _run_guarded(
         "morning-price",
         run_morning_price,
+        timeout_seconds=300.0,
+        alert_on_failure=True,
+    )
+
+
+async def job_supplier_bot_sync() -> None:
+    await _run_guarded(
+        "supplier_bot_sync",
+        run_supplier_bot_sync,
         timeout_seconds=300.0,
         alert_on_failure=True,
     )
@@ -185,6 +196,7 @@ async def job_llm_billing_reminder() -> None:
 
 _JOB_CALLABLES: dict[str, Callable[[], Awaitable[None]]] = {
     "morning_price": job_morning_price,
+    "supplier_bot_sync": job_supplier_bot_sync,
     "recheck_due": job_recheck_due,
     "daily_report_day": job_daily_report_day,
     "weekly_report": job_weekly_report,

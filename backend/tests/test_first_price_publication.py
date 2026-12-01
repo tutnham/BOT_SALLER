@@ -92,7 +92,7 @@ async def test_first_quote_publishes_second_does_not(
     assert "Supplier" not in outbox[0].text
     assert "95000" not in outbox[0].text
     assert "90000" not in outbox[0].text
-    assert str(published[0].client_unit_price) in outbox[0].text
+    assert "95500" in outbox[0].text
 
 
 @pytest.mark.asyncio
@@ -228,7 +228,8 @@ async def test_outbox_worker_delivers_price_to_origin_group(
     assert sent == 1
     group_sends = [item for item in mock_telegram.sent if item[0] == request.group_chat_id]
     assert len(group_sends) == 1
-    assert str(request.id) in group_sends[0][1]
+    assert "91500" in group_sends[0][1]
+    assert str(request.id) not in group_sends[0][1]
 
     row = await db_session.scalar(
         select(TelegramOutbox).where(

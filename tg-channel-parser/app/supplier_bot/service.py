@@ -90,14 +90,57 @@ class ActionAlreadyAttemptedError(SupplierBotError):
     code = "action_already_attempted"
 
 
-def is_active_run_violation(exc: IntegrityError) -> bool:
+class FeedExecutorForbiddenError(SupplierBotError):
+    code = "feed_source_has_no_executor"
+
+
+class FeedDisabledError(SupplierBotError):
+    code = "feed_disabled"
+
+
+class PeerUnresolvedError(SupplierBotError):
+    code = "peer_unresolved"
+
+
+class DuplicateSourceError(SupplierBotError):
+    code = "source_conflict"
+
+
+def _constraint_named(exc: IntegrityError, name: str) -> bool:
     orig = exc.orig
-    if getattr(orig, "constraint_name", None) == _ACTIVE_RUN_CONSTRAINT:
+    if getattr(orig, "constraint_name", None) == name:
         return True
     diag = getattr(orig, "diag", None)
-    if getattr(diag, "constraint_name", None) == _ACTIVE_RUN_CONSTRAINT:
+    if getattr(diag, "constraint_name", None) == name:
         return True
-    return _ACTIVE_RUN_CONSTRAINT in str(orig)
+    return name in str(orig)
+
+
+def is_active_run_violation(exc: IntegrityError) -> bool:
+    return _constraint_named(exc, _ACTIVE_RUN_CONSTRAINT)
+
+
+def is_feed_day_violation(exc: IntegrityError) -> bool:
+    return _constraint_named(exc, "uq_supplier_bot_runs_feed_day")
+
+
+def is_snapshot_revision_violation(exc: IntegrityError) -> bool:
+    return _constraint_named(exc, "uq_supplier_bot_snapshot_revision")
+
+
+def is_source_conflict(exc: IntegrityError) -> bool:
+    text = str(exc.orig)
+    return any(
+        name in text
+        for name in (
+            "supplier_bot_sources_source_key_key",
+            "supplier_bot_sources_backend_supplier_id_key",
+            "supplier_bot_sources_bot_peer_id_key",
+            "source_key",
+            "backend_supplier_id",
+            "bot_peer_id",
+        )
+    )
 
 
 def _approved_source(source: SupplierBotSource) -> None:
@@ -194,6 +237,8 @@ async def create_run(
     _approved_source(source)
     if not source.enabled:
         raise SourceDisabledError()
+    if source.feed_mode == "broadcast_feed":
+        raise FeedExecutorForbiddenError()
     _validated_scenario(source, max_actions)
     active = await session.execute(
         select(SupplierBotRun.id).where(
@@ -225,7 +270,9 @@ async def create_run(
 async def expire_stale_runs(session: AsyncSession, *, now: datetime) -> int:
     result = await session.execute(
         select(SupplierBotRun)
+        .join(SupplierBotSource, SupplierBotSource.id == SupplierBotRun.source_id)
         .where(
+            SupplierBotSource.feed_mode == "command_pilot",
             SupplierBotRun.state.in_(_ACTIVE_STATES),
             or_(
                 SupplierBotRun.state == SupplierBotRunState.pending,
@@ -233,7 +280,7 @@ async def expire_stale_runs(session: AsyncSession, *, now: datetime) -> int:
             ),
             SupplierBotRun.deadline <= now,
         )
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=SupplierBotRun, skip_locked=True)
     )
     expired = 0
     for run in result.scalars().all():
@@ -265,6 +312,7 @@ async def claim_next_run(
         select(SupplierBotRun)
         .join(SupplierBotSource, SupplierBotSource.id == SupplierBotRun.source_id)
         .where(
+            SupplierBotSource.feed_mode == "command_pilot",
             SupplierBotSource.enabled.is_(True),
             SupplierBotSource.bot_peer_id.is_not(None),
             SupplierBotRun.deadline > now,
@@ -306,6 +354,100 @@ async def claim_next_run(
     run.started_at = run.started_at or db_now
     await session.flush()
     return run
+
+
+async def claim_feed_run(
+    session: AsyncSession,
+    *,
+    now: datetime,
+    lease_seconds: int,
+    feed_enabled: bool,
+) -> SupplierBotRun | None:
+    if not feed_enabled:
+        return None
+    result = await session.execute(
+        select(SupplierBotRun)
+        .join(SupplierBotSource, SupplierBotSource.id == SupplierBotRun.source_id)
+        .where(
+            SupplierBotSource.feed_mode == "broadcast_feed",
+            SupplierBotSource.enabled.is_(True),
+            SupplierBotSource.archived_at.is_(None),
+            SupplierBotSource.bot_peer_id.is_not(None),
+            or_(
+                SupplierBotRun.state == SupplierBotRunState.pending,
+                and_(
+                    SupplierBotRun.state == SupplierBotRunState.running,
+                    or_(
+                        SupplierBotRun.lease_until.is_(None),
+                        SupplierBotRun.lease_until <= now,
+                    ),
+                ),
+            ),
+        )
+        .order_by(SupplierBotRun.created_at.asc())
+        .limit(1)
+        .with_for_update(of=SupplierBotRun, skip_locked=True)
+    )
+    run = result.scalar_one_or_none()
+    if run is None:
+        return None
+    intents = await _intent_actions(session, run.id)
+    if intents:
+        _mark_intents_unknown(intents, "feed_action_forbidden")
+        run.state = SupplierBotRunState.requires_operator
+        run.error_code = "ambiguous"
+        run.operator_reason = _UNKNOWN_OPERATOR_REASON
+        run.fence += 1
+        run.lease_until = None
+        run.finished_at = now
+        await session.flush()
+        return None
+    db_now = await _db_now(session)
+    run.fence += 1
+    run.state = SupplierBotRunState.running
+    run.lease_until = db_now + timedelta(seconds=lease_seconds)
+    run.started_at = run.started_at or db_now
+    await session.flush()
+    return run
+
+
+async def publish_feed_snapshot(
+    session: AsyncSession,
+    *,
+    run_id: UUID,
+    expected_fence: int,
+    snapshot_json: dict[str, Any],
+    file_refs: list[dict[str, Any]],
+) -> SupplierBotOutbox:
+    owned = await _require_leased_run(session, run_id, expected_fence)
+    revision = str(snapshot_json["source_revision"])
+    row = SupplierBotOutbox(
+        source_id=owned.source_id,
+        run_id=owned.id,
+        source_revision=revision,
+        snapshot_json=snapshot_json,
+        file_refs=file_refs,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(row)
+            await session.flush()
+    except IntegrityError as exc:
+        if not is_snapshot_revision_violation(exc):
+            raise
+        found = await session.execute(
+            select(SupplierBotOutbox).where(
+                SupplierBotOutbox.source_id == owned.source_id,
+                SupplierBotOutbox.source_revision == revision,
+            )
+        )
+        row = found.scalar_one()
+    owned.state = SupplierBotRunState.completed
+    owned.error_code = None
+    owned.lease_until = None
+    owned.finished_at = await _db_now(session)
+    await session.flush()
+    return row
 
 
 async def prepare_action_intent(

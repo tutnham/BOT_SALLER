@@ -41,6 +41,29 @@ async def touch_runtime_heartbeat(
     await session.execute(stmt)
 
 
+async def touch_feed_state(
+    session: AsyncSession,
+    *,
+    instance_id: str,
+    feed_state: str,
+) -> None:
+    """Update feed liveness without clearing channel reload time."""
+    now = datetime.now(UTC)
+    values = {
+        "instance_id": instance_id,
+        "started_at": now,
+        "heartbeat_at": now,
+        "session_state": "connected",
+        "feed_state": feed_state,
+    }
+    stmt = insert(ParserRuntimeHeartbeat).values(**values)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["instance_id"],
+        set_={"heartbeat_at": now, "feed_state": feed_state},
+    )
+    await session.execute(stmt)
+
+
 async def latest_runtime_heartbeat_at(session: AsyncSession) -> datetime | None:
     value = (
         await session.execute(select(func.max(ParserRuntimeHeartbeat.heartbeat_at)))

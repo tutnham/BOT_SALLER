@@ -1,0 +1,671 @@
+"""Inbox ботов поставщиков: миграция, свежесть, клики, флаги."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlparse, urlunparse
+
+import asyncpg
+import pytest
+from alembic import command
+from alembic.config import Config
+from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.db.models import (
+    AdminAuditLog,
+    ParsedItem,
+    Quote,
+    RawPrice,
+    SupplierBotCollectRequest,
+    SupplierBotInbox,
+)
+from app.handlers.admin_bot_sources import enable_block_reason
+from app.handlers.admin_menu import _PARSER_TAB_LABELS
+from app.handlers.business_events import handle_business_message
+from app.jobs import run_supplier_bot_sync
+from app.services.admin_service import add_supplier
+from app.services.price_service import aggregate_today, insert_raw_price
+from app.services.supplier_bot_clicks import execute_collect, prepare_click
+from app.services.supplier_bot_ingest import ingest_bot_price
+from app.telegram.keyboards import CallbackData
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+TEST_DB_NAME = "zakupki_migrate_0036"
+
+
+def _envelope(
+    *,
+    source_key: str,
+    supplier_id: int,
+    revision: str,
+    text: str,
+    message_id: int = 10,
+    when: datetime | None = None,
+    within: bool = True,
+    schema: str = "supplier_bot_feed.v1",
+) -> dict:
+    moment = when or datetime.now(UTC)
+    return {
+        "schema": schema,
+        "source_key": source_key,
+        "backend_supplier_id": supplier_id,
+        "business_date": moment.date().isoformat(),
+        "business_tz": "Europe/Moscow",
+        "source_revision": revision,
+        "scenario_version": "feed.v1",
+        "scenario_hash": "abc",
+        "parts": [
+            {
+                "index": 0,
+                "message_id": message_id,
+                "content_type": "text",
+                "telegram_message_at": moment.isoformat(),
+                "telegram_edited_at": None,
+                "text": text,
+                "file": None,
+            }
+        ],
+        "file_refs": [],
+        "completeness": {
+            "parts_seen": 1,
+            "min_parts": 1,
+            "end_marker_seen": True,
+            "complete": True,
+        },
+        "freshness": {
+            "max_age_hours": 24,
+            "oldest_part_at": moment.isoformat(),
+            "within_business_day": within,
+        },
+        "collected_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def _base_url() -> str:
+    return os.environ.get(
+        "TEST_DATABASE_URL",
+        os.environ.get(
+            "DATABASE_URL",
+            "postgresql+asyncpg://zakupki:changeme@127.0.0.1:5432/zakupki",
+        ),
+    )
+
+
+def _db_url(name: str) -> str:
+    parsed = urlparse(_base_url())
+    return urlunparse(parsed._replace(path=f"/{name}"))
+
+
+def _conn_kwargs(database: str) -> dict[str, object]:
+    parsed = urlparse(_base_url().replace("postgresql+asyncpg", "postgresql"))
+    return {
+        "user": parsed.username,
+        "password": parsed.password,
+        "host": parsed.hostname,
+        "port": parsed.port or 5432,
+        "database": database,
+    }
+
+
+async def _admin_execute(sql: str) -> None:
+    conn = await asyncpg.connect(**_conn_kwargs("postgres"))
+    try:
+        await conn.execute(sql)
+    finally:
+        await conn.close()
+
+
+def _can_create_database() -> bool:
+    async def _probe() -> None:
+        await _admin_execute(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}"')
+        await _admin_execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
+        await _admin_execute(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}"')
+
+    try:
+        asyncio.run(_probe())
+    except (OSError, asyncpg.PostgresError):
+        return False
+    return True
+
+
+def _alembic_cfg(url: str) -> Config:
+    cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_ROOT / "app" / "migrations"))
+    os.environ["DATABASE_URL"] = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    get_settings.cache_clear()
+    return cfg
+
+
+@pytest.mark.skipif(not _can_create_database(), reason="role cannot CREATE DATABASE")
+def test_0036_upgrade_downgrade_upgrade() -> None:
+    async def _prepare() -> None:
+        await _admin_execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            f"WHERE datname = '{TEST_DB_NAME}' AND pid <> pg_backend_pid()"
+        )
+        await _admin_execute(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}"')
+        await _admin_execute(f'CREATE DATABASE "{TEST_DB_NAME}"')
+
+    asyncio.run(_prepare())
+    previous = os.environ.get("DATABASE_URL")
+    test_url = _db_url(TEST_DB_NAME)
+    os.environ["DATABASE_URL"] = test_url
+    get_settings.cache_clear()
+    cfg = _alembic_cfg(test_url)
+    try:
+        command.upgrade(cfg, "0035_price_publish_channels")
+
+        async def _seed() -> None:
+            conn = await asyncpg.connect(**_conn_kwargs(TEST_DB_NAME))
+            try:
+                supplier_id = await conn.fetchval(
+                    "INSERT INTO suppliers (name) VALUES ('backfill') RETURNING id"
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO raw_prices (supplier_id, text, content_hash, source)
+                    VALUES ($1, 'old', 'hash-old', 'channel_post')
+                    """,
+                    supplier_id,
+                )
+            finally:
+                await conn.close()
+
+        asyncio.run(_seed())
+        command.upgrade(cfg, "head")
+
+        async def _check_up() -> None:
+            conn = await asyncpg.connect(**_conn_kwargs(TEST_DB_NAME))
+            try:
+                assert await conn.fetchval("SELECT to_regclass('public.supplier_bot_inbox')")
+                assert await conn.fetchval("SELECT source_kind FROM raw_prices") == "channel"
+                index = await conn.fetchval(
+                    """
+                    SELECT indexname FROM pg_indexes
+                    WHERE indexname = 'uq_supplier_bot_inbox_revision'
+                    """
+                )
+                assert index == "uq_supplier_bot_inbox_revision"
+            finally:
+                await conn.close()
+
+        asyncio.run(_check_up())
+        command.downgrade(cfg, "0035_price_publish_channels")
+
+        async def _check_down() -> None:
+            conn = await asyncpg.connect(**_conn_kwargs(TEST_DB_NAME))
+            try:
+                assert await conn.fetchval("SELECT to_regclass('public.supplier_bot_inbox')") is None
+                assert await conn.fetchval("SELECT source FROM raw_prices") == "channel_post"
+            finally:
+                await conn.close()
+
+        asyncio.run(_check_down())
+        command.upgrade(cfg, "head")
+
+        async def _check_again() -> None:
+            conn = await asyncpg.connect(**_conn_kwargs(TEST_DB_NAME))
+            try:
+                assert await conn.fetchval("SELECT to_regclass('public.supplier_bot_inbox')")
+            finally:
+                await conn.close()
+
+        asyncio.run(_check_again())
+    finally:
+        if previous is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = previous
+        get_settings.cache_clear()
+        asyncio.run(_prepare())
+        asyncio.run(_admin_execute(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}"'))
+
+
+@pytest.mark.asyncio
+async def test_ingest_is_idempotent_across_channels(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+
+    async def _no_parse(*_args, **_kwargs) -> int:
+        return 0
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _no_parse)
+    supplier = await add_supplier(db_session, name="Бот")
+    supplier.bot_source_key = "shop_bot"
+    await db_session.flush()
+    for channel in ("feed_snapshot", "business_update", "staff_click"):
+        result = await ingest_bot_price(
+            db_session,
+            source_key="shop_bot",
+            ingest_channel=channel,  # type: ignore[arg-type]
+            payload=_envelope(
+                source_key="shop_bot",
+                supplier_id=supplier.id,
+                revision=f"rev-{channel}",
+                text=f"iPhone {channel} 100000",
+                message_id=20,
+            ),
+        )
+        assert result.status == "stored"
+        again = await ingest_bot_price(
+            db_session,
+            source_key="shop_bot",
+            ingest_channel=channel,  # type: ignore[arg-type]
+            payload=_envelope(
+                source_key="shop_bot",
+                supplier_id=supplier.id,
+                revision=f"rev-{channel}",
+                text=f"iPhone {channel} 100000",
+                message_id=20,
+            ),
+        )
+        assert again.status == "duplicate"
+    count = await db_session.scalar(select(func.count(SupplierBotInbox.id)))
+    raw_count = await db_session.scalar(select(func.count(RawPrice.id)))
+    assert count == 3
+    assert raw_count == 3
+
+
+@pytest.mark.asyncio
+async def test_edit_supersedes_previous_raw(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+
+    async def _no_parse(*_args, **_kwargs) -> int:
+        return 0
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _no_parse)
+    supplier = await add_supplier(db_session, name="Правка")
+    supplier.bot_source_key = "edit_bot"
+    await db_session.flush()
+    first = await ingest_bot_price(
+        db_session,
+        source_key="edit_bot",
+        ingest_channel="business_update",
+        payload=_envelope(
+            source_key="edit_bot",
+            supplier_id=supplier.id,
+            revision="a",
+            text="iPhone 15 100000",
+            message_id=7,
+        ),
+    )
+    assert first.raw_price_id is not None
+    db_session.add(
+        ParsedItem(
+            raw_price_id=first.raw_price_id,
+            sku_key="iphone-15",
+            price=Decimal("100000.00"),
+            currency="RUB",
+        )
+    )
+    await db_session.flush()
+    second = await ingest_bot_price(
+        db_session,
+        source_key="edit_bot",
+        ingest_channel="business_update",
+        payload=_envelope(
+            source_key="edit_bot",
+            supplier_id=supplier.id,
+            revision="b",
+            text="iPhone 15 90000",
+            message_id=7,
+        ),
+    )
+    assert second.status == "stored"
+    item = await db_session.scalar(
+        select(ParsedItem).where(ParsedItem.raw_price_id == first.raw_price_id)
+    )
+    assert item is not None
+    assert item.condition == "superseded:post_edit"
+
+
+@pytest.mark.asyncio
+async def test_stale_telegram_date_is_not_today_price(
+    db_session: AsyncSession,
+) -> None:
+    supplier = await add_supplier(db_session, name="Свежесть")
+    yesterday = datetime.now(UTC) - timedelta(days=2)
+    stale, _ = await insert_raw_price(
+        db_session,
+        supplier_id=supplier.id,
+        text="старое 100000",
+        source="supplier_bot_feed",
+        source_kind="supplier_bot_feed",
+        post_date=yesterday,
+        telegram_message_at=yesterday,
+        freshness_status="stale",
+    )
+    fresh, _ = await insert_raw_price(
+        db_session,
+        supplier_id=supplier.id,
+        text="канал 110000",
+        source="channel_post",
+        source_kind="channel",
+        post_date=datetime.now(UTC),
+    )
+    assert stale is not None and fresh is not None
+    db_session.add(
+        ParsedItem(
+            raw_price_id=stale.id,
+            sku_key="sku-stale",
+            price=Decimal("100000.00"),
+            currency="RUB",
+        )
+    )
+    db_session.add(
+        ParsedItem(
+            raw_price_id=fresh.id,
+            sku_key="sku-fresh",
+            price=Decimal("110000.00"),
+            currency="RUB",
+        )
+    )
+    await db_session.flush()
+    rows = await aggregate_today(db_session)
+    keys = {row["sku_key"] for row in rows}
+    assert "sku-stale" not in keys
+    assert "sku-fresh" in keys
+
+
+@pytest.mark.asyncio
+async def test_unknown_schema_does_not_create_price(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+    supplier = await add_supplier(db_session, name="Схема")
+    supplier.bot_source_key = "schema_bot"
+    await db_session.flush()
+    result = await ingest_bot_price(
+        db_session,
+        source_key="schema_bot",
+        ingest_channel="feed_snapshot",
+        payload=_envelope(
+            source_key="schema_bot",
+            supplier_id=supplier.id,
+            revision="bad",
+            text="100",
+            schema="supplier_bot_feed.v0",
+        ),
+    )
+    assert result.error_code == "schema_unsupported"
+    assert await db_session.scalar(select(func.count(RawPrice.id))) == 0
+
+
+@pytest.mark.asyncio
+async def test_clicks_denied_and_repeat_does_not_post(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "supplier_bot_clicks_enabled", False)
+    denied = await prepare_click(
+        db_session,
+        source_key="shop_bot",
+        message_id=1,
+        callback_data="cat:1",
+        button_text="iPhone",
+        kind="callback",
+        allowlist=["cat:1"],
+        enabled=True,
+        consent_ref="consent-1",
+        operator_telegram_id=1,
+    )
+    assert denied.detail == "нет транспорта"
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_clicks_enabled", True)
+    word = await prepare_click(
+        db_session,
+        source_key="shop_bot",
+        message_id=1,
+        callback_data="order",
+        button_text="Оформить заказ",
+        kind="callback",
+        allowlist=["order"],
+        enabled=True,
+        consent_ref="consent-1",
+        operator_telegram_id=1,
+    )
+    assert word.detail == "bot_click_denied"
+    missing = await prepare_click(
+        db_session,
+        source_key="shop_bot",
+        message_id=2,
+        callback_data="cat:2",
+        button_text="iPhone 15",
+        kind="callback",
+        allowlist=[],
+        enabled=True,
+        consent_ref="consent-1",
+        operator_telegram_id=1,
+    )
+    assert missing.detail == "bot_click_denied"
+    no_consent = await prepare_click(
+        db_session,
+        source_key="shop_bot",
+        message_id=3,
+        callback_data="cat:3",
+        button_text="iPhone 15",
+        kind="callback",
+        allowlist=["cat:3"],
+        enabled=True,
+        consent_ref=None,
+        operator_telegram_id=1,
+    )
+    assert no_consent.detail == "bot_disabled_without_consent"
+
+    posts: list[dict] = []
+
+    async def _post(body: dict) -> dict:
+        posts.append(body)
+        return {"collect_request_id": body["collect_request_id"]}
+
+    async def _get(collect_id: str) -> dict:
+        return {"state": "pending", "error_code": "bot_collect_timeout"}
+
+    monkeypatch.setattr("app.services.parser_client.post_bot_click", _post)
+    monkeypatch.setattr("app.services.parser_client.get_bot_collect", _get)
+    first = await prepare_click(
+        db_session,
+        source_key="shop_bot",
+        message_id=4,
+        callback_data="cat:4",
+        button_text="iPhone 15 128",
+        kind="callback",
+        allowlist=["cat:4"],
+        enabled=True,
+        consent_ref="consent-1",
+        operator_telegram_id=42,
+    )
+    assert first.created is True and first.collect_id is not None
+    outcome = await execute_collect(db_session, first.collect_id, quiet_seconds=30)
+    assert outcome["status"] == "unknown"
+    assert outcome["detail"] == "клик не повторяем"
+    second = await prepare_click(
+        db_session,
+        source_key="shop_bot",
+        message_id=4,
+        callback_data="cat:4",
+        button_text="iPhone 15 128",
+        kind="callback",
+        allowlist=["cat:4"],
+        enabled=True,
+        consent_ref="consent-1",
+        operator_telegram_id=42,
+    )
+    assert second.created is False
+    await execute_collect(db_session, first.collect_id, quiet_seconds=30)
+    assert len(posts) == 1
+    audit = await db_session.scalar(
+        select(func.count(AdminAuditLog.id)).where(AdminAuditLog.action == "supplier_bot_click")
+    )
+    assert audit == 1
+    row = await db_session.get(SupplierBotCollectRequest, first.collect_id)
+    assert row is not None
+    assert row.status == "unknown"
+
+
+def test_auto_publish_flag_blocks_bot_prices() -> None:
+    from app.services.channel_sku_price_service import supplier_bot_may_publish
+
+    assert supplier_bot_may_publish("supplier_bot_feed") is False
+    assert supplier_bot_may_publish("supplier_bot_click") is False
+    assert supplier_bot_may_publish(None) is True
+
+
+def test_enable_requires_consent() -> None:
+    assert enable_block_reason({}) == "нет consent_ref"
+    assert enable_block_reason({"consent_ref": "c-1"}) == "нет поставщика"
+    assert (
+        enable_block_reason({"consent_ref": "c-1", "supplier_id": 1, "feed": True}) is None
+    )
+    assert len(_PARSER_TAB_LABELS) == 3
+
+
+@pytest.mark.asyncio
+async def test_ingest_flag_off_skips_job(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = False
+
+    async def _sources() -> list:
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr("app.services.parser_client.list_bot_sources", _sources)
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", False)
+    result = await run_supplier_bot_sync(db_session, telegram=None)  # type: ignore[arg-type]
+    assert result["status"] == "skipped"
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_business_bot_message_does_not_create_quote(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db.models import BusinessConnection
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
+
+    async def _no_parse(*_args, **_kwargs) -> int:
+        return 0
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _no_parse)
+    supplier = await add_supplier(db_session, name="Их бот", telegram_id=555001)
+    supplier.bot_source_key = "their_bot"
+    supplier.bot_peer_id = 777
+    supplier.bot_enabled = True
+    supplier.bot_business_connection_id = "bc-test-connection"
+    db_session.add(
+        BusinessConnection(
+            tg_user_id=910009,
+            business_connection_id="bc-test-connection",
+            can_reply=True,
+            can_read_messages=True,
+            is_enabled=True,
+        )
+    )
+    await db_session.flush()
+    status = await handle_business_message(
+        db_session,
+        {
+            "business_connection_id": "bc-test-connection",
+            "sender_business_bot": {"id": 777},
+            "chat": {"id": 777, "type": "private"},
+            "message_id": 15,
+            "date": int(datetime.now(UTC).timestamp()),
+            "text": "iPhone 15 100000",
+            "from": {"id": 777, "is_bot": True},
+        },
+        telegram=None,  # type: ignore[arg-type]
+    )
+    assert status == "ignored"
+    assert await db_session.scalar(select(func.count(Quote.id))) == 0
+    inbox = await db_session.scalar(select(func.count(SupplierBotInbox.id)))
+    assert inbox == 1
+
+    other = await handle_business_message(
+        db_session,
+        {
+            "business_connection_id": "bc-test-connection",
+            "sender_business_bot": {"id": 888},
+            "chat": {"id": 888, "type": "private"},
+            "message_id": 16,
+            "date": int(datetime.now(UTC).timestamp()),
+            "text": "не наш бот",
+            "from": {"id": 888, "is_bot": True},
+        },
+        telegram=None,  # type: ignore[arg-type]
+    )
+    assert other == "ignored"
+    assert await db_session.scalar(select(func.count(SupplierBotInbox.id))) == 1
+
+
+@pytest.mark.asyncio
+async def test_window_expired_is_diagnostic(
+    db_session: AsyncSession,
+) -> None:
+    from app.services.supplier_bot_business import business_status_codes
+
+    supplier = await add_supplier(db_session, name="Окно")
+    supplier.bot_source_key = "window_bot"
+    supplier.bot_business_connection_id = "bc-window-0001"
+    from app.db.models import BusinessConnection
+
+    db_session.add(
+        BusinessConnection(
+            tg_user_id=42,
+            business_connection_id="bc-window-0001",
+            can_reply=False,
+            can_read_messages=True,
+            is_enabled=True,
+        )
+    )
+    await db_session.flush()
+    codes = await business_status_codes(db_session, supplier)
+    assert "business_rights_missing" in codes
+    assert "bc-window-0001" not in " ".join(codes)
+
+
+@pytest.mark.asyncio
+async def test_parser_run_tab_two_does_not_start_morning_price(
+    webhook_client: AsyncClient,
+    webhook_headers: dict[str, str],
+    seed_owner,
+    mock_telegram,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import jobs
+    from tests.test_admin_menu import OWNER_TG_ID, _callback_payload
+
+    calls: list[str] = []
+
+    async def _morning(*_args, **_kwargs) -> dict:
+        calls.append("morning")
+        return {"status": "ok"}
+
+    async def _feeds(*_args, **_kwargs) -> None:
+        calls.append("feeds")
+
+    monkeypatch.setattr(jobs, "run_morning_price", _morning)
+    monkeypatch.setattr("app.handlers.admin_bot_sources.run_bot_feeds", _feeds)
+    response = await webhook_client.post(
+        "/telegram/webhook",
+        json=_callback_payload(
+            OWNER_TG_ID,
+            "cb_bot_tab",
+            CallbackData(namespace="admin", action="parser_run", arg=2),
+        ),
+        headers=webhook_headers,
+    )
+    assert response.json()["status"] == "ok"
+    assert calls == ["feeds"]

@@ -12,7 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
-from app.db.models import Deal, Quote, QuoteSource, Request, RequestStatus, Supplier
+from app.db.models import (
+    Deal,
+    Quote,
+    QuoteSource,
+    Request,
+    RequestPriceSelection,
+    RequestPriceState,
+    RequestStatus,
+    Supplier,
+)
 from app.parsers.nl_commands import parse_nl_command
 from app.services.bargain_service import (
     BargainStatusError,
@@ -58,6 +67,9 @@ _CANCEL_COMMAND_RE = re.compile(r"^/cancel(?:@\w+)?\s+(\d+)\s*$", re.IGNORECASE)
 _BARGAIN_COMMAND_RE = re.compile(
     r"^/bargain(?:@\w+)?\s+(\d+)\s+([\d.]+)(?:\s+(\d+))?\s*$",
     re.IGNORECASE,
+)
+_CHEAPER_COMMAND_RE = re.compile(
+    r"^/cheaper(?:@\w+)?\s+(\d+)\s*$", re.IGNORECASE,
 )
 _RECHECK_COMMAND_RE = re.compile(
     r"^/recheck(?:@\w+)?\s+(\d+)(?:\s+(\d+))?\s*$",
@@ -326,6 +338,102 @@ async def _handle_bargain(
     )
 
 
+async def _run_cheaper(
+    session: AsyncSession,
+    *,
+    chat_id: int,
+    source_chat_id: int,
+    employee_id: int,
+    is_private_chat: bool,
+    telegram_id: int,
+    telegram: TelegramClientProtocol,
+    request_id: int,
+) -> str:
+    from app.services.channel_sku_price_service import publish_cheaper_channel_price
+
+    request = await load_request_for_employee(
+        session,
+        request_id=request_id,
+        employee_id=employee_id,
+        chat_id=source_chat_id,
+        is_private_chat=is_private_chat,
+    )
+    if request is None:
+        await telegram.send_message(
+            chat_id, render_template("request_not_found", request_id=request_id)
+        )
+        return "ok"
+
+    result = await publish_cheaper_channel_price(
+        session,
+        telegram=telegram,
+        request_id=request_id,
+        actor_employee_id=employee_id,
+        actor_telegram_id=telegram_id,
+    )
+    if result == "published":
+        from app.db.unit_of_work import commit_or_flush
+
+        await commit_or_flush(session)
+    elif result == "below_purchase":
+        await session.flush()
+    template_by_result = {
+        "no_price": "cheaper_no_price",
+        "stale": "cheaper_stale",
+        "no_better": "cheaper_no_better",
+        "already": "cheaper_already",
+        "closed": "cheaper_closed",
+        "not_found": "cheaper_not_found",
+        "below_purchase": "cheaper_below_purchase",
+    }
+    if result == "published":
+        published = await session.scalar(
+            select(RequestPriceSelection.client_unit_price)
+            .where(
+                RequestPriceSelection.request_id == request_id,
+                RequestPriceSelection.status == "published",
+            )
+        )
+        await telegram.send_message(
+            chat_id,
+            render_template(
+                "cheaper_published_staff", request_id=request_id, price=published
+            ),
+        )
+    elif result in template_by_result:
+        await telegram.send_message(
+            chat_id, render_template(template_by_result[result], request_id=request_id)
+        )
+    return "ok"
+
+
+async def _handle_cheaper(
+    session: AsyncSession,
+    message: dict,
+    *,
+    chat_id: int,
+    employee_id: int,
+    telegram_id: int,
+    is_private_chat: bool,
+    telegram: TelegramClientProtocol,
+) -> str:
+    match = _CHEAPER_COMMAND_RE.match(_message_text(message))
+    staff_chat_id = chat_id if is_private_chat else telegram_id
+    if not match:
+        await telegram.send_message(staff_chat_id, render_template("invalid_command"))
+        return "ok"
+    return await _run_cheaper(
+        session,
+        chat_id=staff_chat_id,
+        source_chat_id=chat_id,
+        employee_id=employee_id,
+        is_private_chat=is_private_chat,
+        telegram_id=telegram_id,
+        telegram=telegram,
+        request_id=int(match.group(1)),
+    )
+
+
 async def _handle_recheck(
     session: AsyncSession,
     message: dict,
@@ -409,6 +517,21 @@ async def _handle_nl_command(
             telegram=telegram,
             request_id=parsed.request_id,
             hours=hours,
+        )
+
+    if parsed.intent == "cheaper":
+        if parsed.request_id is None:
+            return "ignored"
+        telegram_id = int((message.get("from") or {}).get("id") or 0)
+        return await _run_cheaper(
+            session,
+            chat_id=chat_id if is_private_chat else telegram_id,
+            source_chat_id=chat_id,
+            employee_id=employee_id,
+            is_private_chat=is_private_chat,
+            telegram_id=telegram_id,
+            telegram=telegram,
+            request_id=parsed.request_id,
         )
 
     if parsed.target_price is None:
@@ -808,6 +931,17 @@ async def handle_employee_message(
             telegram=telegram,
         )
 
+    if text.startswith("/cheaper"):
+        return await _handle_cheaper(
+            session,
+            message,
+            chat_id=int(chat_id),
+            employee_id=employee.id,
+            telegram_id=int(telegram_id),
+            is_private_chat=is_private_chat,
+            telegram=telegram,
+        )
+
     if text.startswith("/bargain"):
         return await _handle_bargain(
             session,
@@ -893,16 +1027,34 @@ async def handle_employee_message(
         source_text=text_req,
         telegram=telegram,
     )
-    if len(outcome.requests) == 1:
+    if len(outcome.requests) == 1 and outcome.requests[0].price_state == RequestPriceState.published:
+        ack = render_template(
+            "ask_price_list_answered", request_id=outcome.requests[0].id
+        )
+        await telegram.send_message(staff_chat_id, ack)
+        return "ok"
+    if any(item.price_state == RequestPriceState.published for item in outcome.requests):
+        for item in outcome.requests:
+            await telegram.send_message(
+                staff_chat_id,
+                render_template(
+                    "ask_price_list_answered"
+                    if item.price_state == RequestPriceState.published
+                    else "ask_sent",
+                    request_id=item.id,
+                ),
+            )
+    elif len(outcome.requests) == 1:
         ack = render_template(
             "ask_sent",
             request_id=outcome.requests[0].id,
         )
+        await telegram.send_message(staff_chat_id, ack)
     else:
         ids = ", ".join(f"#{item.id}" for item in outcome.requests)
         ack = render_template(
             "ask_sent_multi",
             request_ids=ids,
         )
-    await telegram.send_message(staff_chat_id, ack)
+        await telegram.send_message(staff_chat_id, ack)
     return "ok"
