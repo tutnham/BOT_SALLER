@@ -167,14 +167,6 @@ async def bot_tab_rows(session: AsyncSession) -> list[list[dict[str, Any]]]:
     rows.extend(
         [
             [menu_button("▶ Собрать ленты", "parser_run", 2)],
-            [
-                menu_button("⏸ Пауза всех лент", "bot_pause"),
-                menu_button("▶ Возобновить ленты", "bot_resume"),
-            ],
-            [
-                menu_button("🚫 Запретить клики", "bot_ban"),
-                menu_button("Разрешить клики", "bot_allow"),
-            ],
             [menu_button("➕ Добавить бота", "bot_add")],
         ]
     )

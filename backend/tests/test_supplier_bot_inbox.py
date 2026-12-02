@@ -743,6 +743,9 @@ async def test_supplier_bot_card_deletes_the_feed(
     rows = await bot_tab_rows(db_session)
     flat = [button for row in rows for button in row]
     assert any(button["text"] == "@pricebot" for button in flat)
+    labels = {button["text"] for button in flat}
+    assert "⏸ Пауза всех лент" not in labels
+    assert "Разрешить клики" not in labels
     delete = next(button for button in flat if button["text"] == "Удалить")
     ref_id = int(delete["callback_data"].split(":")[2])
 
