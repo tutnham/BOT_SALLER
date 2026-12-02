@@ -182,9 +182,12 @@ async def ingest_bot_price(
         )
         if raw is not None:
             raw_id = raw.id
-            if eligible:
-                parsed_count = await parse_raw_prices_for_ids(session, [raw.id])
-                parsed = int(parsed_count or 0) > 0
+            # Категория в боте поставщика идёт в тот же разбор, что посты каналов:
+            # parse_raw_prices_for_ids вызывает llm.parse_price_list (DeepSeek).
+            if eligible or ingest_channel == "business_update":
+                stats = await parse_raw_prices_for_ids(session, [raw.id])
+                inserted = getattr(stats, "inserted", None)
+                parsed = (inserted if isinstance(inserted, int) else int(stats or 0)) > 0
     moments = [_as_utc(part.telegram_message_at) for part in envelope.parts]
     inbox = SupplierBotInbox(
         source_key=source_key,

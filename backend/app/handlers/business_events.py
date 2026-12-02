@@ -395,7 +395,12 @@ async def handle_business_message(
     from app.config import get_settings
     from app.services.supplier_bot_business import maybe_ingest_business_message
 
-    await maybe_ingest_business_message(session, message, telegram=telegram)
+    await maybe_ingest_business_message(
+        session,
+        message,
+        telegram=telegram,
+        actor_telegram_id=int(connection.tg_user_id),
+    )
     if not get_settings().supplier_rfq_enabled:
         return "ignored"
     if message.get("sender_business_bot"):

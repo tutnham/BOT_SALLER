@@ -275,6 +275,40 @@ async def test_ingest_is_idempotent_across_channels(
 
 
 @pytest.mark.asyncio
+async def test_business_category_text_goes_to_price_parser(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.price_service import ParseStats
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+    seen: list[int] = []
+
+    async def _parsed(_session, raw_ids) -> ParseStats:
+        seen.extend(raw_ids)
+        return ParseStats(2, 0, 0)
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _parsed)
+    supplier = await add_supplier(db_session, name="Категория")
+    supplier.bot_source_key = "cat_bot"
+    await db_session.flush()
+    result = await ingest_bot_price(
+        db_session,
+        source_key="cat_bot",
+        ingest_channel="business_update",
+        payload=_envelope(
+            source_key="cat_bot",
+            supplier_id=supplier.id,
+            revision="rev-stale-category",
+            text="MacBook Pro 512 150000",
+            within=False,
+        ),
+    )
+    assert result.status == "stored"
+    assert result.parsed is True
+    assert seen
+
+
+@pytest.mark.asyncio
 async def test_edit_supersedes_previous_raw(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -688,6 +722,8 @@ async def test_business_message_collects_new_bot_text_into_draft(
     assert status == "ignored"
     assert supplier.bot_business_connection_id == "bc-live"
     assert drafts == [1]
+    assert any("Принято от @live_bot" in item[1] for item in telegram.sent)
+    assert telegram.sent[-1][0] == 910010
     own = await handle_business_message(
         db_session,
         {

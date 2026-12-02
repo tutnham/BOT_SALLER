@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import (
     BusinessConnection,
+    Owner,
     Supplier,
     SupplierBotInbox,
 )
@@ -120,11 +121,42 @@ def _envelope(
     }
 
 
+async def _notify_accepted(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    *,
+    supplier: Supplier,
+    text: str,
+    parsed: bool,
+    actor_telegram_id: int | None,
+) -> None:
+    recipients: list[int] = []
+    if actor_telegram_id is not None:
+        recipients.append(int(actor_telegram_id))
+    owners = await session.scalars(select(Owner.telegram_id).where(Owner.dm_ok.is_(True)))
+    for telegram_id in owners:
+        if telegram_id is not None and int(telegram_id) not in recipients:
+            recipients.append(int(telegram_id))
+    first = text.strip().split("\n", 1)[0][:120]
+    label = supplier.bot_source_key or "бот"
+    note = (
+        f"Принято от @{label}. Текст разобран, цены в черновике.\n{first}"
+        if parsed
+        else f"Принято от @{label}. Текст отправлен на разбор, позиций не получилось.\n{first}"
+    )
+    for chat_id in recipients:
+        try:
+            await telegram.send_message(chat_id, note)
+        except Exception:
+            logger.exception("supplier bot accept notice failed chat_id={}", chat_id)
+
+
 async def maybe_ingest_business_message(
     session: AsyncSession,
     message: dict[str, Any],
     *,
     telegram: TelegramClientProtocol | None = None,
+    actor_telegram_id: int | None = None,
 ) -> None:
     supplier = await _matched_supplier(session, message)
     if supplier is None or message.get("message_id") is None:
@@ -138,7 +170,26 @@ async def maybe_ingest_business_message(
         ingest_channel="business_update",
         payload=_envelope(supplier, message, revision=revision),
     )
-    if result.status != "stored" or not result.parsed or telegram is None:
+    if telegram is None:
+        return
+    if result.status == "skipped" and result.error_code == "ingest_disabled":
+        if actor_telegram_id is not None:
+            await telegram.send_message(
+                int(actor_telegram_id),
+                "Сообщение бота поставщика пришло, но приём выключен (SUPPLIER_BOT_INGEST_ENABLED).",
+            )
+        return
+    if result.status != "stored":
+        return
+    await _notify_accepted(
+        session,
+        telegram,
+        supplier=supplier,
+        text=text,
+        parsed=result.parsed,
+        actor_telegram_id=actor_telegram_id,
+    )
+    if not result.parsed:
         return
     from app.services.price_service import rebuild_today_draft
 
