@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     telegram_bot_username: str | None = None
     # Public HTTPS URL for setWebhook (ops); not required at runtime.
     public_backend_url: str | None = None
+    # Mini App CRM (эксперимент): kill switch, URL для кнопки меню и Secure у cookie.
+    # false = маршруты отдают 403, а транскрипт клиентских бесед не пишется.
+    miniapp_enabled: bool = False
+    miniapp_url: str | None = None
+    miniapp_cookie_secure: bool = True
     # Disable when running extra workers/replicas that must not double-fire cron.
     scheduler_enabled: bool = True
     # Web without an in-process scheduler still expects a scheduler process heartbeat.

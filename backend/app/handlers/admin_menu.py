@@ -1083,7 +1083,7 @@ async def _dispatch_callback(
                 handle = (matched.title or "").strip()
             if not handle:
                 raise parser_client.ParserClientError("parser_channel_handle_missing")
-            restored = await parser_client.add_channel(handle)
+            restored = await parser_client.add_channel(handle, purpose=matched.purpose)
         except parser_client.ParserClientError:
             await _send_or_edit(
                 telegram,

@@ -257,6 +257,26 @@ class TelegramClient:
             raise
         return result if isinstance(result, dict) else None
 
+    async def set_chat_menu_button(
+        self,
+        *,
+        url: str,
+        text: str = "Мини-приложение",
+        chat_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """setChatMenuButton: кнопка меню в личных чатах (или в одном) ведёт в мини-апп."""
+        payload: dict[str, Any] = {
+            "menu_button": {"type": "web_app", "text": text[:30], "web_app": {"url": url}}
+        }
+        if chat_id is not None:
+            payload["chat_id"] = chat_id
+        return await self._request(
+            "setChatMenuButton",
+            payload,
+            throttle_chat_id=None,
+            return_result=False,
+        )
+
 
 def _is_stale_callback_error(exc: TelegramSendError) -> bool:
     description = (exc.description or "").lower()

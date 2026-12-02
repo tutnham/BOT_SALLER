@@ -131,6 +131,32 @@ async def reclaim_stale_processing(session: AsyncSession) -> int:
     return int(result.rowcount or 0)
 
 
+def _chat_is_channel(chat: Any) -> bool:
+    """Нет type — старые ответы get_chat. Иначе только канал, не супергруппа и не личка."""
+    from pyrogram.enums import ChatType
+
+    chat_type = getattr(chat, "type", None)
+    if chat_type is None:
+        return True
+    return chat_type == ChatType.CHANNEL
+
+
+def _schedule_backfill_task(session: AsyncSession, channel: ParserChannel) -> None:
+    settings = get_settings()
+    session.add(
+        ParserTask(
+            post_id=None,
+            channel_id=channel.id,
+            task_type=ParserTaskType.backfill_channel,
+            status=ParserStatus.new,
+            attempts=0,
+            max_attempts=settings.media_max_retries,
+            scheduled_at=datetime.now(UTC)
+            + timedelta(seconds=settings.media_retry_backoff_base_seconds),
+        )
+    )
+
+
 async def _fail_or_retry(
     session: AsyncSession,
     task: ParserTask,
@@ -257,6 +283,13 @@ async def process_resolve_channel(
             channel.error_text = task.error_text
         return
 
+    if not _chat_is_channel(chat):
+        await _fail_or_retry(session, task, None, "peer_not_channel")
+        if task.status == ParserStatus.failed:
+            channel.status = ParserChannelStatus.failed
+            channel.error_text = task.error_text
+        return
+
     # Коллизия UNIQUE channel_id: тот же канал уже зарегистрирован другой строкой
     # (например, добавлен и по @username, и по числовому ID).
     existing = await get_channel_by_tg_id(session, int(chat.id))
@@ -270,6 +303,17 @@ async def process_resolve_channel(
         channel.error_text = f"duplicate_of_channel:{existing.id}"
         task.status = ParserStatus.processed
         task.error_text = channel.error_text
+        await session.execute(
+            update(ParserTask)
+            .where(
+                ParserTask.channel_id == channel.id,
+                ParserTask.id != task.id,
+                ParserTask.task_type == ParserTaskType.resolve_channel,
+                ParserTask.status == ParserStatus.new,
+            )
+            .values(status=ParserStatus.processed, error_text=channel.error_text)
+        )
+        _schedule_backfill_task(session, existing)
         await session.flush()
         logger.warning(
             "Resolve duplicate: channel row {} merged into {} (tg_id={})",
@@ -296,19 +340,7 @@ async def process_resolve_channel(
             exc,
         )
         # B4: канал уже active, но без истории — планируем повторный backfill
-        settings = get_settings()
-        session.add(
-            ParserTask(
-                post_id=None,
-                channel_id=channel.id,
-                task_type=ParserTaskType.backfill_channel,
-                status=ParserStatus.new,
-                attempts=0,
-                max_attempts=settings.media_max_retries,
-                scheduled_at=datetime.now(UTC)
-                + timedelta(seconds=settings.media_retry_backoff_base_seconds),
-            )
-        )
+        _schedule_backfill_task(session, channel)
         await session.flush()
 
 
@@ -510,6 +542,15 @@ async def _recover_crashed_task(task_id: int, error: str) -> None:
                 else None
             )
             await _fail_or_retry(session, task, post, error)
+            if (
+                task.status == ParserStatus.failed
+                and task.task_type == ParserTaskType.resolve_channel
+                and task.channel_id is not None
+            ):
+                channel = await session.get(ParserChannel, task.channel_id)
+                if channel is not None and channel.status == ParserChannelStatus.pending:
+                    channel.status = ParserChannelStatus.failed
+                    channel.error_text = task.error_text
             await session.commit()
     except Exception:
         logger.exception("Failed to recover crashed task_id={}", task_id)
@@ -519,16 +560,21 @@ async def run_task_poll_loop(client: Any) -> None:
     """Claim and process parser_tasks using the shared MTProto client."""
     settings = get_settings()
     while True:
-        factory = get_session_factory()
-        async with factory() as session:
-            reclaimed = await reclaim_stale_processing(session)
-            if reclaimed:
-                logger.warning("Reclaimed {} stale processing tasks", reclaimed)
-            skipped = await skip_supplier_price_media_downloads(session)
-            if skipped:
-                logger.info("Skipped {} price-channel media downloads", skipped)
-            await session.commit()
-        task_id = await _claim_next_task_id()
+        try:
+            factory = get_session_factory()
+            async with factory() as session:
+                reclaimed = await reclaim_stale_processing(session)
+                if reclaimed:
+                    logger.warning("Reclaimed {} stale processing tasks", reclaimed)
+                skipped = await skip_supplier_price_media_downloads(session)
+                if skipped:
+                    logger.info("Skipped {} price-channel media downloads", skipped)
+                await session.commit()
+            task_id = await _claim_next_task_id()
+        except Exception:
+            logger.exception("Task poll failed before processing")
+            await asyncio.sleep(settings.task_poll_interval_seconds)
+            continue
         if task_id is None:
             await asyncio.sleep(settings.task_poll_interval_seconds)
             continue

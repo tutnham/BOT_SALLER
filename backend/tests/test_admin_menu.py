@@ -826,15 +826,23 @@ async def test_price_channel_restore_callback(
     mock_telegram,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    added: list[str] = []
+    added: list[tuple[str, str]] = []
 
     async def _list() -> list[_FakeParserChannel]:
         return [
-            _FakeParserChannel(4, -100444, "deleted_ch", "Deleted", False, status="failed")
+            _FakeParserChannel(
+                4,
+                -100444,
+                "deleted_ch",
+                "Deleted",
+                False,
+                purpose="monitoring",
+                status="failed",
+            )
         ]
 
-    async def _add(handle: str) -> object:
-        added.append(handle)
+    async def _add(handle: str, purpose: str = "supplier_price_source") -> object:
+        added.append((handle, purpose))
         return _FakeParserChannel(4, -100444, "deleted_ch", "Deleted", True, status="pending")
 
     monkeypatch.setattr(parser_client, "list_channels", _list)
@@ -850,7 +858,7 @@ async def test_price_channel_restore_callback(
         headers=webhook_headers,
     )
     assert resp.json()["status"] == "ok"
-    assert added == ["@deleted_ch"]
+    assert added == [("@deleted_ch", "monitoring")]
     last_text = (
         mock_telegram.sent[-1][1] if mock_telegram.sent else mock_telegram.edited[-1][2]
     )
@@ -872,7 +880,7 @@ async def test_price_channel_restore_numeric_fallback(
             _FakeParserChannel(5, -100555, None, "Numeric", False, status="failed")
         ]
 
-    async def _add(handle: str) -> object:
+    async def _add(handle: str, purpose: str = "supplier_price_source") -> object:
         added.append(handle)
         return _FakeParserChannel(5, -100555, None, "Numeric", True, status="pending")
 
@@ -905,7 +913,7 @@ async def test_price_channel_restore_error_shows_friendly_message(
             _FakeParserChannel(4, -100444, "deleted_ch", "Deleted", False, status="failed")
         ]
 
-    async def _add(handle: str) -> object:
+    async def _add(handle: str, purpose: str = "supplier_price_source") -> object:
         raise parser_client.ParserClientError("parser_transport_error:connection refused")
 
     monkeypatch.setattr(parser_client, "list_channels", _list)

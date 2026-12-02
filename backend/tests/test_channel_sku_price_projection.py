@@ -240,7 +240,11 @@ async def test_morning_price_hook_writes_only_under_flag(
     set_llm_client(mock_llm)
     try:
         await _seed_channel_price(
-            db_session, mock_llm, seed_channel_supplier, 100000, post_date=TODAY
+            db_session,
+            mock_llm,
+            seed_channel_supplier,
+            100000,
+            post_date=datetime.now(UTC),
         )
         aggregated = await aggregate_today(db_session)
 

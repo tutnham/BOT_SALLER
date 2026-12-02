@@ -648,10 +648,28 @@ async def test_batch_reply_preloads_outgoing_once_and_respects_bargaining(
     )
     set_jev_client(_MatchR1ThenR2())
 
+    class _EmptyScalars:
+        def scalars(self):
+            return ()
+
+    class _StaffSession:
+        """Сессия без строк: scalars() итерируем, scalar/flush не падают."""
+
+        async def execute(self, stmt: object) -> _EmptyScalars:
+            del stmt
+            return _EmptyScalars()
+
+        async def scalar(self, stmt: object) -> None:
+            del stmt
+            return None
+
+        async def flush(self) -> None:
+            return None
+
     msg_in = MessageIn(id=55, supplier_id=1, chat_id=10, tg_message_id=777, raw_text="x")
     telegram_mock = AsyncMock()
     status = await process_batch_supplier_reply(
-        AsyncMock(),
+        _StaffSession(),  # type: ignore[arg-type]
         supplier=_supplier(),
         raw_text="iPhone 17 Pro 256 Blue 117900\niPhone 15 128 Black 68000",
         message_in=msg_in,

@@ -35,7 +35,7 @@ def test_head_matches_expected_revision() -> None:
     from app.db.revision import EXPECTED_ALEMBIC_REVISION
 
     head = _script_dir().get_current_head()
-    assert head == "0036_supplier_bot_inbox"
+    assert head == "0037_client_group_messages"
     assert EXPECTED_ALEMBIC_REVISION == head
 
 
@@ -65,7 +65,7 @@ def test_batch_revisions_follow_0021() -> None:
 
 def test_price_revisions_follow_0029() -> None:
     script = _script_dir()
-    rev = script.get_revision("0036_supplier_bot_inbox")
+    rev = script.get_revision("0037_client_group_messages")
     chain: list[str] = []
     while rev is not None:
         chain.append(rev.revision)
@@ -75,6 +75,7 @@ def test_price_revisions_follow_0029() -> None:
         assert isinstance(down, str)
         rev = script.get_revision(down)
     assert chain == [
+        "0037_client_group_messages",
         "0036_supplier_bot_inbox",
         "0035_price_publish_channels",
         "0034_channel_sku_prices",

@@ -678,6 +678,55 @@ async def test_resolve_positive_id_retries_with_canonical_prefix() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolve_canonical_prefix_rejects_non_channel() -> None:
+    """OPS-014: get_chat после -100 не привязывает супергруппу или личку."""
+    channel = ParserChannel(
+        id=1,
+        channel_id=None,
+        username=None,
+        title="1234567890",
+        purpose=ParserChannelPurpose.supplier_price_source,
+        status=ParserChannelStatus.pending,
+        is_active=True,
+    )
+    task = ParserTask(
+        id=9,
+        post_id=None,
+        channel_id=1,
+        task_type=ParserTaskType.resolve_channel,
+        status=ParserStatus.processing,
+        attempts=1,
+        max_attempts=5,
+    )
+
+    class _Chat:
+        id = -1001234567890
+        username = "not_a_channel"
+        title = "Group"
+        type = ChatType.SUPERGROUP
+
+    class _Client:
+        async def get_chat(self, ref: object) -> _Chat:
+            if ref == 1234567890:
+                raise PeerIdInvalid()
+            return _Chat()
+
+    class _Session:
+        async def get(self, model, ident):
+            return channel
+
+        async def flush(self) -> None:
+            return None
+
+    await task_worker.process_resolve_channel(_Session(), task, _Client())  # type: ignore[arg-type]
+
+    assert channel.channel_id is None
+    assert channel.status == ParserChannelStatus.pending
+    assert task.status == ParserStatus.new
+    assert task.error_text == "peer_not_channel"
+
+
+@pytest.mark.asyncio
 async def test_resolve_non_peer_error_does_not_try_canonical() -> None:
     """Не-PeerIdInvalid ошибка не запускает эвристику -100: обычный retry."""
     channel = ParserChannel(
@@ -965,15 +1014,22 @@ async def test_resolve_duplicate_channel_merges_and_reactivates_existing() -> No
         async def get_chat(self, ref: object) -> _Chat:
             return _Chat()
 
+    executed: list[object] = []
+    added: list[object] = []
+
     class _Session:
         async def get(self, model, ident):
             return duplicate
 
         async def execute(self, stmt):
+            executed.append(stmt)
             return _OneResult(existing)
 
         async def flush(self) -> None:
             return None
+
+        def add(self, obj: object) -> None:
+            added.append(obj)
 
     backfill_mock = AsyncMock()
     with patch.object(task_worker, "backfill_channel_on_activate", backfill_mock):
@@ -987,6 +1043,12 @@ async def test_resolve_duplicate_channel_merges_and_reactivates_existing() -> No
     assert existing.status == ParserChannelStatus.active
     assert existing.error_text is None
     backfill_mock.assert_not_awaited()
+    assert any(
+        getattr(obj, "task_type", None) == ParserTaskType.backfill_channel
+        and getattr(obj, "channel_id", None) == existing.id
+        for obj in added
+    )
+    assert any(type(stmt).__name__ == "Update" for stmt in executed)
 
 
 @pytest.mark.asyncio
@@ -1029,6 +1091,51 @@ async def test_recover_crashed_task_retries_via_fail_or_retry() -> None:
     assert task.status == ParserStatus.new
     assert task.error_text == "processor_crash:RuntimeError:boom"
     assert task.scheduled_at > datetime.now(UTC)
+
+
+@pytest.mark.asyncio
+async def test_recover_crashed_resolve_fails_pending_channel() -> None:
+    """OPS-016: окончательный processor_crash resolve ставит каналу failed."""
+    channel = ParserChannel(
+        id=1,
+        channel_id=None,
+        username="price",
+        title="Price",
+        purpose=ParserChannelPurpose.supplier_price_source,
+        status=ParserChannelStatus.pending,
+        is_active=True,
+    )
+    task = ParserTask(
+        id=55,
+        post_id=None,
+        channel_id=1,
+        task_type=ParserTaskType.resolve_channel,
+        status=ParserStatus.processing,
+        attempts=5,
+        max_attempts=5,
+    )
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, model, ident):
+            if model is ParserChannel:
+                return channel
+            return task
+
+        async def commit(self):
+            return None
+
+    with patch.object(task_worker, "get_session_factory", return_value=lambda: FakeSession()):
+        await task_worker._recover_crashed_task(55, "processor_crash:RuntimeError:boom")
+
+    assert task.status == ParserStatus.failed
+    assert channel.status == ParserChannelStatus.failed
+    assert channel.error_text == task.error_text
 
 
 @pytest.mark.asyncio
@@ -1076,6 +1183,43 @@ async def test_poll_loop_survives_processor_crash() -> None:
     assert "processor_crash:RuntimeError" in recover_args[1]
     # цикл дошёл до второй итерации (повторный claim), а не умер на первой
     assert claim_mock.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_poll_loop_survives_reclaim_error() -> None:
+    """OPS-015: сбой reclaim/claim не останавливает цикл при живом heartbeat."""
+
+    class _Stop(BaseException):
+        pass
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def commit(self):
+            return None
+
+    class FakeFactory:
+        def __call__(self):
+            return FakeSession()
+
+    reclaim_mock = AsyncMock(side_effect=[RuntimeError("db down"), 0])
+    claim_mock = AsyncMock(side_effect=_Stop())
+    with (
+        patch.object(task_worker, "get_session_factory", return_value=FakeFactory()),
+        patch.object(task_worker, "reclaim_stale_processing", reclaim_mock),
+        patch.object(task_worker, "skip_supplier_price_media_downloads", AsyncMock(return_value=0)),
+        patch.object(task_worker, "_claim_next_task_id", claim_mock),
+        patch.object(task_worker.asyncio, "sleep", AsyncMock()),
+    ):
+        with pytest.raises(_Stop):
+            await task_worker.run_task_poll_loop(MagicMock())
+
+    assert reclaim_mock.await_count == 2
+    claim_mock.assert_awaited_once()
 
 
 @pytest.mark.asyncio

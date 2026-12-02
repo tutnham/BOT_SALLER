@@ -28,6 +28,7 @@ from app.handlers.start_handler import handle_start, is_start_command
 from app.handlers.supplier_messages import handle_reply
 from app.services import admin_service
 from app.services.alert_service import send_admin_alert
+from app.services.client_transcript_service import record_client_group_message
 from app.services.price_service import is_price_command_chat
 from app.services.routing_service import chat_role
 from app.telegram.client import get_telegram_client
@@ -155,6 +156,10 @@ async def _route_message(
                 or waiting
             ):
                 return await handle_employee_message(session, message, telegram=telegram)
+            if get_settings().miniapp_enabled:
+                await record_client_group_message(
+                    session, chat_id=int(chat_id), message=message, text=text
+                )
             return "ignored"
         if role == "supplier_chat":
             if not get_settings().supplier_rfq_enabled:

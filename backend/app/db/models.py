@@ -1479,6 +1479,51 @@ class JobRun(Base):
     error_type: Mapped[str | None] = mapped_column(Text)
 
 
+class ClientGroupMessage(Base):
+    """Разговор в клиентской группе: то, что роутер сознательно игнорирует.
+
+    ``messages_in``/``messages_out`` для этого не годятся: там ``supplier_id``
+    обязателен, а у клиентской беседы поставщика нет. FK на ``client_groups``
+    нет по той же причине, что и у ``requests.group_chat_id``: группу можно
+    отвязать, не стирая историю переписки.
+    """
+
+    __tablename__ = "client_group_messages"
+    __table_args__ = (
+        CheckConstraint(
+            "direction IN ('inbound', 'outbound')",
+            name="ck_client_group_messages_direction",
+        ),
+        Index(
+            "uq_client_group_messages_tg_msg",
+            "chat_id",
+            "tg_message_id",
+            unique=True,
+            postgresql_where=sa_text("tg_message_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_client_group_messages_dedupe",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=sa_text("dedupe_key IS NOT NULL"),
+        ),
+        Index("ix_client_group_messages_chat_id", "chat_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    client_group_id: Mapped[int | None] = mapped_column(BigInteger)
+    tg_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    direction: Mapped[str] = mapped_column(Text, nullable=False)
+    from_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    actor_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    dedupe_key: Mapped[str | None] = mapped_column(Text)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class AdminAuditLog(Base):
     """Operator actions. No foreign keys, so business deletes cannot erase it."""
 

@@ -14,6 +14,7 @@
 - **`СЕРВИСЫ.md`** — production Coolify/VPS, env, deploy parser
 - **`PHASE4_SETUP.md`** — morning-price, parser env, чеклист
 - **`docs/STAFF_EPHEMERAL_PRICES.md`** — последующие цены поставщиков только персоналу в группе (Telegram ephemeral)
+- **`docs/MINIAPP_EXPERIMENT.md`** — эксперимент, не основной продукт: Telegram Mini App поверх существующих сервисов (`MINIAPP_ENABLED=false` по умолчанию)
 - **`TG_CHANNEL_PARSER_DOCUMENTATION.md`** — спека parser
 - **`Техническая документация  бот для закупок.md`** — спека backend
 - **`CLAUDE.md`** / **`AGENTS.md`** — правила для агентов
@@ -24,7 +25,7 @@
 - Backend: Coolify app `bot-saller`, Supabase Session pooler IPv4
 - Parser: отдельный Coolify Compose stack, **без публичного API**
 - Связь: `PARSER_API_URL` + `PARSER_API_TOKEN` (порт **8000**)
-- Схема backend: Alembic head `0036_supplier_bot_inbox` (`0028_price_publication` — публикация клиентской цены, `0029` — токены Jev, `0032`…`0035` — ключ SKU, происхождение черновика, `channel_sku_prices`, реестр каналов публикации, `0036` — inbox ботов поставщиков). Parser: head `0010_supplier_bot_feed` (предыдущий `0009_supplier_bot_pilot`), процесс `tg-runtime` (listener + worker + heartbeat) и внутренний `tg-parser-api:8000`.
+- Схема backend: Alembic head `0037_client_group_messages` (`0028_price_publication` — публикация клиентской цены, `0029` — токены Jev, `0032`…`0035` — ключ SKU, происхождение черновика, `channel_sku_prices`, реестр каналов публикации, `0036` — inbox ботов поставщиков, `0037` — транскрипт клиентских групп, нужен только эксперименту `docs/MINIAPP_EXPERIMENT.md`). Parser: head `0010_supplier_bot_feed` (предыдущий `0009_supplier_bot_pilot`), процесс `tg-runtime` (listener + worker + heartbeat) и внутренний `tg-parser-api:8000`.
 - Supplier-bot: `command_pilot` выключен (`SUPPLIER_BOT_PILOT_ENABLED=false`). Пассивная лента `broadcast_feed` тоже выключена (`SUPPLIER_BOT_FEED_ENABLED=false`), пока нет согласия и паспорта. Backend inbox (миграция `0036`) выключен флагами `SUPPLIER_BOT_INGEST_ENABLED`, `SUPPLIER_BOT_AUTO_PUBLISH_ENABLED`, `SUPPLIER_BOT_BUSINESS_CHANNEL_ENABLED`, `SUPPLIER_BOT_CLICKS_ENABLED`. Кандидат `@vsegopomnogu_bot` без consent (OPS-021). Runbook: `docs/SUPPLIER_BOT_FEED_RUNBOOK.md`. Полный `pytest` backend красный только на известном базовом составе (TEST-005/006/012/013, регрессий нет). Parser: `uv run pytest -q` из `tg-channel-parser/` — зелёный (156 passed). Ручной supplier `/price` остаётся fallback.
 - Webhook идемпотентен: `update_log` пишется до обработки. Повтор Telegram не дублирует действие. В sync-режиме упавшее обновление снимает отметку и попадает в `webhook_inbox` на повтор, затем в DLQ. Целевой prod-режим — `WEBHOOK_ASYNC_ENABLED=true`.
 - Быстрые проверки без Postgres: из `backend/` — `uv run pytest tests/test_config.py tests/test_migration_head_contract.py tests/test_jev_policy.py tests/test_jev_classify_unit.py tests/test_jev_client.py tests/test_jev_shadow_eval.py -q`. Полный `pytest` требует `DATABASE_URL` и Postgres. Parser: `uv run pytest -q` из `tg-channel-parser/`.

@@ -4,25 +4,25 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
 from app.db.models import (
     ClientGroup,
-    Quote,
     Request,
-    RequestPriceSelection,
     RequestPriceState,
-    RequestStatus,
 )
 from app.services import admin_service
 from app.services.bargain_service import start_bargain
 from app.services.deal_service import SupplierNotFoundError, create_deal
+from app.services.price_actor_service import resolve_manual_price_supplier
 from app.services.recheck_service import RECHECK_HOURS_DEFAULT, schedule_recheck
 from app.services.request_card_service import render_admin_request_detail
-from app.services.request_service import create_request, load_request_for_employee
+from app.services.request_service import (
+    create_request,
+    list_open_requests_for_employee,
+    load_request_for_employee,
+)
 from app.telegram.client import TelegramClientProtocol
 from app.telegram.home_buttons import (
     EMP_COLLECTED_PRICES,
@@ -36,13 +36,6 @@ from app.templates.messages_ru import format_supplier_label, render_template
 
 _AWAIT_ASK = "emp_await_ask"
 _AWAIT_PRICE = "emp_await_price"
-_OPEN = (
-    RequestStatus.open,
-    RequestStatus.awaiting_answers,
-    RequestStatus.priced,
-    RequestStatus.bargaining,
-    RequestStatus.needs_recheck,
-)
 
 
 def _emp_button(text: str, action: str, arg: int = 0) -> dict:
@@ -352,13 +345,7 @@ async def _send_my_requests(
     chat_id: int,
     telegram: TelegramClientProtocol,
 ) -> None:
-    result = await session.execute(
-        select(Request)
-        .where(Request.employee_id == employee_id, Request.status.in_(_OPEN))
-        .order_by(Request.id.desc())
-        .limit(8)
-    )
-    requests = list(result.scalars().all())
+    requests = await list_open_requests_for_employee(session, employee_id=employee_id)
     if not requests:
         await telegram.send_message(chat_id, render_template("employee_requests_empty"))
         return
@@ -503,34 +490,13 @@ async def _apply_price_text(
         )
         return
     if supplier_id is None:
-        quotes = (
-            await session.execute(
-                select(Quote)
-                .options(selectinload(Quote.supplier))
-                .where(Quote.request_id == request_id)
+        supplier_id = await resolve_manual_price_supplier(session, request_id=request_id)
+        if supplier_id is None:
+            await telegram.send_message(
+                chat_id,
+                render_template("employee_price_prompt", request_id=request_id),
             )
-        ).scalars().all()
-        if len(quotes) == 1:
-            supplier_id = quotes[0].supplier_id
-        else:
-            # Котировок нет: берём поставщика из опубликованной цены прайса.
-            selection_supplier_id = await session.scalar(
-                select(RequestPriceSelection.selected_supplier_id)
-                .where(
-                    RequestPriceSelection.request_id == request_id,
-                    RequestPriceSelection.status == "published",
-                )
-                .order_by(RequestPriceSelection.id.desc())
-                .limit(1)
-            )
-            if selection_supplier_id is not None:
-                supplier_id = selection_supplier_id
-            else:
-                await telegram.send_message(
-                    chat_id,
-                    render_template("employee_price_prompt", request_id=request_id),
-                )
-                return
+            return
     if kind == "req_deal":
         try:
             deal = await create_deal(

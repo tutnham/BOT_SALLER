@@ -39,7 +39,8 @@ class ChannelOut(BaseModel):
 
 class ChannelCreate(BaseModel):
     handle: str = Field(..., description="@username or numeric id")
-    purpose: ParserChannelPurpose = ParserChannelPurpose.supplier_price_source
+    # None на реактивации сохраняет текущий purpose. Новый канал без поля — прайс.
+    purpose: ParserChannelPurpose | None = None
 
 
 class ChannelBackfillIn(BaseModel):
@@ -184,7 +185,8 @@ async def create_channel(
             )
         existing.username = username or existing.username
         existing.title = payload.handle.strip() if numeric_id is not None else existing.title
-        existing.purpose = payload.purpose
+        if payload.purpose is not None:
+            existing.purpose = payload.purpose
         existing.status = ParserChannelStatus.pending
         existing.is_active = True
         existing.error_text = None
@@ -205,7 +207,7 @@ async def create_channel(
         channel_id=None,
         username=username,
         title=payload.handle.strip() if numeric_id is not None else None,
-        purpose=payload.purpose,
+        purpose=payload.purpose or ParserChannelPurpose.supplier_price_source,
         status=ParserChannelStatus.pending,
         is_active=True,
     )

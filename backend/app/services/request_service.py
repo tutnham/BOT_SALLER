@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -41,6 +42,16 @@ from app.telegram.keyboards import CallbackData, button, inline_keyboard
 from app.templates.messages_ru import render_template
 
 _NORMALIZE_KIND = "normalize_request"
+
+# Статусы, которые сотрудник считает «открытыми» заявками: один источник
+# правды и для клавиатуры бота, и для мини-аппа.
+OPEN_REQUEST_STATUSES: Final[tuple[RequestStatus, ...]] = (
+    RequestStatus.open,
+    RequestStatus.awaiting_answers,
+    RequestStatus.priced,
+    RequestStatus.bargaining,
+    RequestStatus.needs_recheck,
+)
 
 
 def lookup_miss_keyboard(miss_requests: list[Request]) -> dict:
@@ -92,6 +103,22 @@ async def load_request_for_employee(
     if is_private_chat:
         return request if request.employee_id == employee_id else None
     return request if request.group_chat_id == chat_id else None
+
+
+async def list_open_requests_for_employee(
+    session: AsyncSession,
+    *,
+    employee_id: int,
+    limit: int = 8,
+) -> list[Request]:
+    """Открытые заявки сотрудника — список для «Мои заявки» и для мини-аппа."""
+    result = await session.execute(
+        select(Request)
+        .where(Request.employee_id == employee_id, Request.status.in_(OPEN_REQUEST_STATUSES))
+        .order_by(Request.id.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
 
 
 def _merge_normalized(

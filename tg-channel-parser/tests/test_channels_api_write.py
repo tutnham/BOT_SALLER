@@ -454,3 +454,43 @@ async def test_backfill_rejects_unknown_and_pending(
         assert session.tasks == []
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_reactivate_without_purpose_keeps_monitoring(
+    client: AsyncClient, fake_session: Any
+) -> None:
+    """OPS-013: повторный POST без purpose не превращает monitoring в прайс-канал."""
+    from app.api.main import app
+    from app.db.models import ParserChannelPurpose
+    from app.db.session import get_db
+
+    session = fake_session()
+    session.channels.append(
+        ParserChannel(
+            id=7,
+            channel_id=-100777,
+            username="watch",
+            title="Watch",
+            purpose=ParserChannelPurpose.monitoring,
+            status=ParserChannelStatus.failed,
+            is_active=False,
+        )
+    )
+
+    async def override_get_db():
+        yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        response = await client.post(
+            "/channels",
+            json={"handle": "@watch"},
+            headers={"Authorization": f"Bearer {API_AUTH_TOKEN}"},
+        )
+        assert response.status_code == 202
+        assert response.json()["purpose"] == "monitoring"
+        assert session.channels[0].purpose == ParserChannelPurpose.monitoring
+        assert session.channels[0].is_active is True
+    finally:
+        app.dependency_overrides.clear()

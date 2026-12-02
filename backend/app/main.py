@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.session import dispose_engine, get_db, get_engine, get_session_factory
 from app.middleware.rate_limit import rate_limit_webhook_and_jobs
+from app.miniapp.router import router as miniapp_router
 from app.scheduler import setup_scheduler
 from app.telegram.jobs_router import router as jobs_router
 from app.telegram.webhook_router import router as telegram_router
@@ -161,6 +162,7 @@ async def enforce_request_body_limit(
 
 app.include_router(telegram_router)
 app.include_router(jobs_router)
+app.include_router(miniapp_router)
 
 
 @app.exception_handler(Exception)
