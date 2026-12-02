@@ -6,21 +6,18 @@ import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import (
     BusinessConnection,
-    ChannelSkuPrice,
-    ParsedItem,
-    RawPrice,
-    RequestPriceSelection,
     Supplier,
     SupplierBotInbox,
 )
-from app.services.channel_sku_price_service import PRICE_REASON
 from app.services.supplier_bot_ingest import ingest_bot_price
+from app.telegram.client import TelegramClientProtocol
 from app.utils.business_time import get_business_day_bounds
 
 WINDOW = timedelta(hours=24)
@@ -53,14 +50,20 @@ async def _matched_supplier(
     chat_id = chat.get("id")
     if connection_id is None or chat_id is None:
         return None
+    from_id = (message.get("from") or {}).get("id")
+    if from_id is not None and int(from_id) != int(chat_id):
+        return None
     supplier = await session.scalar(
         select(Supplier).where(
             Supplier.bot_peer_id == int(chat_id),
-            Supplier.bot_business_connection_id == str(connection_id),
             Supplier.bot_enabled.is_(True),
             Supplier.bot_source_key.is_not(None),
         )
     )
+    if supplier is None:
+        return None
+    if supplier.bot_business_connection_id != str(connection_id):
+        supplier.bot_business_connection_id = str(connection_id)
     return supplier
 
 
@@ -120,6 +123,8 @@ def _envelope(
 async def maybe_ingest_business_message(
     session: AsyncSession,
     message: dict[str, Any],
+    *,
+    telegram: TelegramClientProtocol | None = None,
 ) -> None:
     supplier = await _matched_supplier(session, message)
     if supplier is None or message.get("message_id") is None:
@@ -127,94 +132,47 @@ async def maybe_ingest_business_message(
     text = _message_text(message)
     when = str(message.get("edit_date") or message.get("date") or "")
     revision = business_revision(int(message["message_id"]), when, text)
-    await ingest_bot_price(
+    result = await ingest_bot_price(
         session,
         source_key=str(supplier.bot_source_key),
         ingest_channel="business_update",
         payload=_envelope(supplier, message, revision=revision),
     )
+    if result.status != "stored" or not result.parsed or telegram is None:
+        return
+    from app.services.price_service import rebuild_today_draft
+
+    try:
+        await rebuild_today_draft(session, telegram)
+    except Exception:
+        logger.exception("supplier bot business draft rebuild failed")
 
 
 async def maybe_ingest_business_edit(
     session: AsyncSession,
     message: dict[str, Any],
+    *,
+    telegram: TelegramClientProtocol | None = None,
 ) -> bool:
     """True, если это бот поставщика: котировки не трогаем."""
     supplier = await _matched_supplier(session, message)
     if supplier is None or message.get("message_id") is None:
         return False
-    await maybe_ingest_business_message(session, message)
+    await maybe_ingest_business_message(session, message, telegram=telegram)
     return True
 
 
 async def maybe_note_business_delete(
     session: AsyncSession,
     payload: dict[str, Any],
+    *,
+    telegram: TelegramClientProtocol | None = None,
 ) -> None:
-    supplier = await _matched_supplier(session, payload)
-    if supplier is None:
-        return
-    message_ids = payload.get("message_ids") or []
-    if not isinstance(message_ids, list):
-        return
-    for message_id in message_ids:
-        raws = (
-            await session.scalars(
-                select(RawPrice).where(
-                    RawPrice.supplier_id == supplier.id,
-                    RawPrice.source_kind == "supplier_bot_business",
-                    RawPrice.source_post_id == int(message_id),
-                )
-            )
-        ).all()
-        for raw in raws:
-            published = await _published_to_client(session, raw.id)
-            if not published:
-                await session.execute(
-                    update(ParsedItem)
-                    .where(ParsedItem.raw_price_id == raw.id)
-                    .values(condition="superseded:deleted")
-                )
-                item_ids = (
-                    await session.scalars(
-                        select(ParsedItem.id).where(ParsedItem.raw_price_id == raw.id)
-                    )
-                ).all()
-                if item_ids:
-                    await session.execute(
-                        update(ChannelSkuPrice)
-                        .where(ChannelSkuPrice.parsed_item_id.in_(item_ids))
-                        .values(invalidated_at=datetime.now(UTC))
-                    )
-            inbox = await session.scalar(
-                select(SupplierBotInbox)
-                .where(SupplierBotInbox.raw_price_id == raw.id)
-                .order_by(SupplierBotInbox.id.desc())
-                .limit(1)
-            )
-            if inbox is not None:
-                inbox.error_code = (
-                    "bot_deleted_after_publish" if published else "bot_deleted"
-                )
-    await session.flush()
+    """Их бот удаляет прошлый список, когда открыта другая категория.
 
-
-async def _published_to_client(session: AsyncSession, raw_price_id: int) -> bool:
-    row_id = await session.scalar(
-        select(RequestPriceSelection.id)
-        .join(
-            ChannelSkuPrice,
-            ChannelSkuPrice.canonical_sku_key == RequestPriceSelection.canonical_sku_key,
-        )
-        .join(ParsedItem, ParsedItem.id == ChannelSkuPrice.parsed_item_id)
-        .where(
-            ParsedItem.raw_price_id == raw_price_id,
-            RequestPriceSelection.status == "published",
-            RequestPriceSelection.selection_reason == PRICE_REASON,
-        )
-        .limit(1)
-    )
-    return row_id is not None
+    Макбуки не пропадают из черновика, когда следом приходит список айфонов.
+    """
+    del session, payload, telegram
 
 
 async def business_status_codes(session: AsyncSession, supplier: Supplier) -> list[str]:

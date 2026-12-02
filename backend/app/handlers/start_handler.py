@@ -130,12 +130,18 @@ async def handle_start(
 
     employee = await get_employee_by_telegram_id(session, tid, require_active=True)
     if employee is not None:
-        from app.telegram.home_buttons import EMP_MY_REQUESTS, EMP_NEW_REQUEST
+        from app.telegram.home_buttons import (
+            EMP_COLLECTED_PRICES,
+            EMP_MY_REQUESTS,
+            EMP_NEW_REQUEST,
+        )
 
         await telegram.send_message(
             cid,
             render_template("employee_start_ok"),
-            reply_markup=reply_keyboard([[EMP_NEW_REQUEST], [EMP_MY_REQUESTS]]),
+            reply_markup=reply_keyboard(
+                [[EMP_NEW_REQUEST], [EMP_MY_REQUESTS], [EMP_COLLECTED_PRICES]]
+            ),
         )
         return "ok"
 

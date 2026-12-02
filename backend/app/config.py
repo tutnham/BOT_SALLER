@@ -117,7 +117,7 @@ class Settings(BaseSettings):
     # Цены ботов поставщиков. По умолчанию выключено: приём, публикация, business и клики.
     supplier_bot_ingest_enabled: bool = False
     supplier_bot_auto_publish_enabled: bool = False
-    supplier_bot_business_channel_enabled: bool = False
+    supplier_bot_business_channel_enabled: bool = True
     supplier_bot_clicks_enabled: bool = False
     supplier_bot_collect_timeout_seconds: int = 60
     supplier_bot_collect_quiet_seconds: int = 30

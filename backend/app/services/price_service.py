@@ -1405,6 +1405,47 @@ async def resolve_price_draft_destinations(session: AsyncSession) -> list[int]:
     return ids
 
 
+def format_collected_price_lines(
+    review: list[dict[str, Any]] | None,
+    items: list[dict[str, Any]] | None,
+) -> str:
+    """Товар — цена поставщика — цена после наценки."""
+    rows = review or items or []
+    lines: list[str] = []
+    for row in rows:
+        title = row.get("title") or row.get("sku_key") or "—"
+        purchase = row.get("purchase")
+        our = row.get("our_price")
+        left = format_rub_amount(purchase) if purchase is not None else "—"
+        right = format_rub_amount(our) if our is not None else "—"
+        lines.append(f"{title} — {left} — {right}")
+    return "\n".join(lines)
+
+
+async def send_collected_prices(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+) -> None:
+    """Последний черновик, который ещё можно утвердить или отклонить."""
+    draft = await session.scalar(
+        select(PriceListDraft)
+        .where(PriceListDraft.status == "pending")
+        .order_by(PriceListDraft.id.desc())
+        .limit(1)
+    )
+    if draft is None:
+        await telegram.send_message(chat_id, "Собранных цен пока нет.")
+        return
+    body = format_collected_price_lines(draft.review_sources, draft.items)
+    text = f"Собранные цены #{draft.id}\n\n{body or '—'}"
+    await telegram.send_message(
+        chat_id,
+        text[:4000],
+        reply_markup=_price_draft_keyboard(draft.id),
+    )
+
+
 def format_draft_lines(items: list[dict[str, Any]]) -> str:
     if not items:
         return "—"

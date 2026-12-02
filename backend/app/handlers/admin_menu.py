@@ -1270,6 +1270,12 @@ async def _dispatch_callback(
         )
         return
 
+    if action == "collected_prices":
+        from app.services.price_service import send_collected_prices
+
+        await send_collected_prices(session, telegram, chat_id)
+        return
+
     if action == "supplier_bot" or action.startswith("bot_"):
         from app.handlers.admin_bot_sources import handle_bot_action
 
@@ -1437,6 +1443,7 @@ async def _send_price_hub(
         [menu_button("Публикация прайса", "publish_channels")],
         [menu_button("Парсер", "parser")],
         [menu_button("Боты поставщиков", "parser", 2)],
+        [menu_button("Собранные цены", "collected_prices")],
         [menu_button("Наценки", "markup_list")],
         [menu_button("▶ Запустить прайс", "parser_run")],
         [menu_button("В меню", "main_menu")],

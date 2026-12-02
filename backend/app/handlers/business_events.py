@@ -130,7 +130,7 @@ async def handle_edited_business_message(
     from app.services.supplier_review_service import ensure_review_item_for_message
     from app.templates.messages_ru import render_template
 
-    if await maybe_ingest_business_edit(session, payload):
+    if await maybe_ingest_business_edit(session, payload, telegram=telegram):
         return "ok"
 
     connection_id = payload.get("business_connection_id")
@@ -260,7 +260,7 @@ async def handle_deleted_business_messages(
 
     from app.services.supplier_bot_business import maybe_note_business_delete
 
-    await maybe_note_business_delete(session, payload)
+    await maybe_note_business_delete(session, payload, telegram=telegram)
 
     from app.db.models import Deal, MessageIn, Quote
     from app.services.alert_service import notify_operators
@@ -392,9 +392,12 @@ async def handle_business_message(
         )
         return "ignored"
 
+    from app.config import get_settings
     from app.services.supplier_bot_business import maybe_ingest_business_message
 
-    await maybe_ingest_business_message(session, message)
+    await maybe_ingest_business_message(session, message, telegram=telegram)
+    if not get_settings().supplier_rfq_enabled:
+        return "ignored"
     if message.get("sender_business_bot"):
         logger.info(
             "business_message ignored: sender_business_bot connection_id={}",

@@ -25,6 +25,7 @@ from app.services.request_card_service import render_admin_request_detail
 from app.services.request_service import create_request, load_request_for_employee
 from app.telegram.client import TelegramClientProtocol
 from app.telegram.home_buttons import (
+    EMP_COLLECTED_PRICES,
     EMP_MY_REQUESTS,
     EMP_NEW_REQUEST,
     EMP_PENDING_REPLIES,
@@ -133,6 +134,12 @@ async def handle_employee_home_text(
             chat_id=chat_id,
             telegram=telegram,
         )
+        return True
+
+    if text == EMP_COLLECTED_PRICES:
+        from app.services.price_service import send_collected_prices
+
+        await send_collected_prices(session, telegram, chat_id)
         return True
 
     if text == EMP_PENDING_REPLIES:

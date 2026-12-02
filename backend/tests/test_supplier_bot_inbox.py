@@ -520,6 +520,22 @@ def test_auto_publish_flag_blocks_bot_prices() -> None:
     assert supplier_bot_may_publish(None) is True
 
 
+def test_collected_price_line_shows_purchase_and_markup() -> None:
+    from app.services.price_service import format_collected_price_lines
+
+    text = format_collected_price_lines(
+        [
+            {
+                "title": "iPhone 18 Pro 256 бургунди",
+                "purchase": "180000",
+                "our_price": "190000",
+            }
+        ],
+        None,
+    )
+    assert text == "iPhone 18 Pro 256 бургунди — 180 000 ₽ — 190 000 ₽"
+
+
 def test_enable_needs_supplier_and_feed_passport() -> None:
     from app.handlers.admin_bot_sources import peer_wait_reason
 
@@ -619,6 +635,133 @@ async def test_business_bot_message_does_not_create_quote(
     )
     assert other == "ignored"
     assert await db_session.scalar(select(func.count(SupplierBotInbox.id))) == 1
+
+
+@pytest.mark.asyncio
+async def test_business_message_collects_new_bot_text_into_draft(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db.models import BusinessConnection
+    from tests.conftest import MockTelegramClient
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_rfq_enabled", False)
+    drafts: list[int] = []
+
+    async def _parsed(*_args, **_kwargs) -> int:
+        return 1
+
+    async def _draft(*_args, **_kwargs) -> dict:
+        drafts.append(1)
+        return {"draft_id": 4}
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _parsed)
+    monkeypatch.setattr("app.services.price_service.rebuild_today_draft", _draft)
+    supplier = await add_supplier(db_session, name="Лента", telegram_id=555002)
+    supplier.bot_source_key = "live_bot"
+    supplier.bot_peer_id = 777
+    supplier.bot_enabled = True
+    db_session.add(
+        BusinessConnection(
+            tg_user_id=910010,
+            business_connection_id="bc-live",
+            can_reply=True,
+            can_read_messages=True,
+            is_enabled=True,
+        )
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    status = await handle_business_message(
+        db_session,
+        {
+            "business_connection_id": "bc-live",
+            "chat": {"id": 777, "type": "private"},
+            "message_id": 21,
+            "date": int(datetime.now(UTC).timestamp()),
+            "text": "iPhone 15 128 80000",
+            "from": {"id": 777, "is_bot": True},
+        },
+        telegram=telegram,
+    )
+    assert status == "ignored"
+    assert supplier.bot_business_connection_id == "bc-live"
+    assert drafts == [1]
+    own = await handle_business_message(
+        db_session,
+        {
+            "business_connection_id": "bc-live",
+            "chat": {"id": 777, "type": "private"},
+            "message_id": 22,
+            "date": int(datetime.now(UTC).timestamp()),
+            "text": "это написал владелец",
+            "from": {"id": 910010},
+        },
+        telegram=telegram,
+    )
+    assert own == "ignored"
+    assert drafts == [1]
+    assert await db_session.scalar(select(func.count(SupplierBotInbox.id))) == 1
+
+
+@pytest.mark.asyncio
+async def test_start_sends_command_and_deleted_price_leaves_the_draft(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+
+    from app.db.models import BusinessConnection, ParsedItem, RawPrice
+    from app.services.supplier_bot_business import maybe_note_business_delete
+    from tests.conftest import MockTelegramClient
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
+    supplier = await add_supplier(db_session, name="Категории", telegram_id=555003)
+    supplier.bot_source_key = "menu_bot"
+    supplier.bot_peer_id = 4242
+    supplier.bot_enabled = True
+    supplier.bot_business_connection_id = "bc-menu"
+    db_session.add(
+        BusinessConnection(
+            tg_user_id=910011,
+            business_connection_id="bc-menu",
+            can_reply=True,
+            can_read_messages=True,
+            is_enabled=True,
+        )
+    )
+    raw = RawPrice(
+        supplier_id=supplier.id,
+        text="iPhone 15 80000",
+        content_hash="menu-bot-price-1",
+        source="supplier_bot_business",
+        source_kind="supplier_bot_business",
+        source_post_id=50,
+    )
+    db_session.add(raw)
+    await db_session.flush()
+    db_session.add(
+        ParsedItem(
+            raw_price_id=raw.id,
+            sku_key="iphone-15",
+            price=Decimal("80000.00"),
+            currency="RUB",
+        )
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    await maybe_note_business_delete(
+        db_session,
+        {
+            "business_connection_id": "bc-menu",
+            "chat": {"id": 4242},
+            "message_ids": [50],
+        },
+        telegram=telegram,
+    )
+    item = await db_session.scalar(select(ParsedItem).where(ParsedItem.raw_price_id == raw.id))
+    assert item is not None
+    assert item.condition is None
 
 
 @pytest.mark.asyncio

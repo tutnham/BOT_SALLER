@@ -352,25 +352,24 @@ async def _route_update(
         return await _route_my_chat_member(session, update["my_chat_member"])
     if update.get("business_connection") is not None:
         return await handle_business_connection(session, update["business_connection"])
-    if get_settings().supplier_rfq_enabled:
-        if update.get("business_message") is not None:
-            return await handle_business_message(
-                session,
-                update["business_message"],
-                telegram=get_telegram_client(),
-            )
-        if update.get("edited_business_message") is not None:
-            return await handle_edited_business_message(
-                session,
-                update["edited_business_message"],
-                telegram=get_telegram_client(),
-            )
-        if update.get("deleted_business_messages") is not None:
-            return await handle_deleted_business_messages(
-                session,
-                update["deleted_business_messages"],
-                telegram=get_telegram_client(),
-            )
+    if update.get("business_message") is not None:
+        return await handle_business_message(
+            session,
+            update["business_message"],
+            telegram=get_telegram_client(),
+        )
+    if update.get("edited_business_message") is not None:
+        return await handle_edited_business_message(
+            session,
+            update["edited_business_message"],
+            telegram=get_telegram_client(),
+        )
+    if update.get("deleted_business_messages") is not None:
+        return await handle_deleted_business_messages(
+            session,
+            update["deleted_business_messages"],
+            telegram=get_telegram_client(),
+        )
 
     message = _get_message(update)
     if message is not None:

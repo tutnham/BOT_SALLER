@@ -183,8 +183,8 @@ async def ingest_bot_price(
         if raw is not None:
             raw_id = raw.id
             if eligible:
-                await parse_raw_prices_for_ids(session, [raw.id])
-                parsed = True
+                parsed_count = await parse_raw_prices_for_ids(session, [raw.id])
+                parsed = int(parsed_count or 0) > 0
     moments = [_as_utc(part.telegram_message_at) for part in envelope.parts]
     inbox = SupplierBotInbox(
         source_key=source_key,

@@ -168,6 +168,7 @@ async def bot_tab_rows(session: AsyncSession) -> list[list[dict[str, Any]]]:
         [
             [menu_button("▶ Собрать ленты", "parser_run", 2)],
             [menu_button("➕ Добавить бота", "bot_add")],
+            [menu_button("Собранные цены", "collected_prices")],
         ]
     )
     return rows
