@@ -16,6 +16,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # alembic_version.version_num создан как varchar(32). Имя этой ревизии длиннее.
+    op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(255)")
     op.drop_constraint(
         "supplier_bot_sources_backend_supplier_id_key",
         "supplier_bot_sources",
