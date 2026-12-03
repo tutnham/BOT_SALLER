@@ -36,6 +36,7 @@ FIRST_PRICE_KEY = "request:{request_id}:first-client-price"
 REASON_FIRST_QUOTE = "first_valid_today"
 REASON_KNOWN_TODAY = "known_today"
 REASON_PRICE_LIST = "approved_price_list"
+REASON_PARSER = "parser_price"
 PRICE_LIST_KEY = "request:{request_id}:price-list"
 
 
@@ -221,6 +222,100 @@ async def publish_price_list_price_safe(session: AsyncSession, request: Request)
         logger.exception("price_list_instant_answer_failed request_id={}", request_id)
         await session.refresh(request)
         return False
+
+
+def _parser_staff_note(found: object) -> str:
+    from app.services.price_service import format_rub_amount
+
+    cheaper = getattr(found, "cheaper", ())
+    if not cheaper:
+        return ""
+    lines = [
+        render_template(
+            "parser_price_cheaper",
+            price_text=format_rub_amount(item.purchase_price),
+            supplier=item.supplier_name or "поставщик",
+        )
+        for item in found.cheaper
+    ]
+    return "\n".join(lines)
+
+
+async def publish_parser_price(
+    session: AsyncSession,
+    *,
+    request: Request,
+    now: datetime | None = None,
+) -> tuple[str, str]:
+    """Отправить клиенту самую дорогую сегодняшнюю цену парсера с наценкой.
+
+    Второй элемент — текст для чата с ботом о более дешёвых закупах. В чат
+    заказчика он не попадает.
+    """
+    if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+        return "closed", ""
+    if not request.canonical_sku_key:
+        return "missing", ""
+    if request.price_state == RequestPriceState.published:
+        return "already", ""
+
+    from app.services.price_service import find_today_parser_price
+
+    found = await find_today_parser_price(
+        session, canonical_sku_key=request.canonical_sku_key
+    )
+    if found is None:
+        return "missing", ""
+    match = found.chosen
+    note = _parser_staff_note(found)
+
+    moment = now or datetime.now(UTC)
+    key = PRICE_LIST_KEY.format(request_id=request.id)
+    await lock_price_selection(session, request.id)
+    inserted_id = await _insert_published_selection(
+        session,
+        request=request,
+        result_quote_id=None,
+        result_supplier_id=match.supplier_id,
+        purchase=match.purchase_price,
+        qty=request.requested_qty,
+        client_price=match.client_price,
+        candidate_count=1 + len(found.cheaper),
+        rejected={},
+        key=key,
+        reason=REASON_PARSER,
+        moment=moment,
+        selection_reason=REASON_PARSER,
+    )
+    if inserted_id is None:
+        return "already", ""
+
+    outbox_id = await enqueue_client_message(
+        session,
+        dedupe_key=key,
+        chat_id=int(request.group_chat_id),
+        text=render_template(
+            "supplier_quote_parsed", request_id=request.id, price=match.client_price
+        ),
+        request_id=request.id,
+    )
+    selection = await session.get(RequestPriceSelection, inserted_id)
+    if selection is not None:
+        selection.telegram_outbox_id = outbox_id
+    request.price_state = RequestPriceState.published
+    await session.flush()
+    return "sent", note
+
+
+async def publish_parser_price_safe(session: AsyncSession, request: Request) -> tuple[str, str]:
+    request_id = request.id
+    try:
+        async with session.begin_nested():
+            return await publish_parser_price(session, request=request)
+    except Exception:
+        logger.exception("parser_price_failed request_id={}", request_id)
+        await session.refresh(request)
+        return "missing", ""
 
 
 async def replay_unresolved_price_list_requests(

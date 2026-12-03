@@ -287,6 +287,27 @@ async def handle_employee_callback(
         )
         return "ok"
 
+    if data.action == "req_parser":
+        from app.services.first_price_publication_service import publish_parser_price_safe
+
+        request = await session.get(Request, data.arg)
+        if request is None:
+            await telegram.send_message(
+                chat_id, render_template("request_not_found", request_id=data.arg)
+            )
+            return "ok"
+        outcome, cheaper_note = await publish_parser_price_safe(session, request)
+        template = {
+            "sent": "parser_price_sent",
+            "already": "parser_price_already",
+            "closed": "request_not_open",
+        }.get(outcome, "parser_price_missing")
+        notice = render_template(template, request_id=request.id)
+        if cheaper_note:
+            notice = f"{notice}\n{cheaper_note}"
+        await telegram.send_message(chat_id, notice)
+        return "ok"
+
     if data.action == "req_lookup":
         from app.services.first_price_publication_service import (
             publish_price_list_price_safe,
@@ -453,6 +474,7 @@ async def _send_request_actions(
         ]
     else:
         rows = [
+            [_emp_button("Проверить парсер", "req_parser", request.id)],
             [
                 _emp_button("Найти цену в прайсе", "req_lookup", request.id),
                 _emp_button("Сделка", "req_deal", request.id),

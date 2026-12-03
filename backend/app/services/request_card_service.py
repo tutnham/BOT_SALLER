@@ -143,6 +143,10 @@ def request_card_keyboard(request: Request) -> dict:
     if request.status not in (RequestStatus.closed, RequestStatus.cancelled):
         if get_settings().supplier_rfq_enabled:
             rows.append(
+                [button("Проверить парсер",
+                        cd=CallbackData(namespace="reqstatus", action="parser", arg=request.id))]
+            )
+            rows.append(
                 [
                     button("Отправить новую цену",
                            cd=CallbackData(namespace="reprice", action="ask", arg=request.id)),
@@ -166,6 +170,10 @@ def request_card_keyboard(request: Request) -> dict:
                     ]
                 )
         else:
+            rows.append(
+                [button("Проверить парсер",
+                        cd=CallbackData(namespace="reqstatus", action="parser", arg=request.id))]
+            )
             if request.price_state != RequestPriceState.published.value:
                 rows.append(
                     [button("Найти цену в прайсе",

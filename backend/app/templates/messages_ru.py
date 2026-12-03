@@ -36,6 +36,16 @@ TEMPLATES: dict[str, str] = {
     "price_lookup_done": (
         "Заявка #{request_id}: цена из утверждённого прайса отправлена клиенту."
     ),
+    "parser_price_sent": (
+        "Заявка #{request_id}: цена из парсера с наценкой отправлена клиенту."
+    ),
+    "parser_price_missing": (
+        "Заявка #{request_id}: в сегодняшних ценах парсера этой позиции нет."
+    ),
+    "parser_price_already": (
+        "Заявка #{request_id}: цена клиенту уже отправлена."
+    ),
+    "parser_price_cheaper": "Есть дешевле: {price_text} — {supplier}",
     "price_lookup_again": "Заявка #{request_id}: цена всё ещё не найдена. {reason_text}",
     "deal_no_price_source": (
         "Заявка #{request_id}: источник цены из прайса не найден — "

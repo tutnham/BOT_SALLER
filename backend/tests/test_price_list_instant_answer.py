@@ -12,9 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import (
     ChannelSkuPrice,
+    MarkupRule,
     MessageKind,
     MessageOut,
+    ParsedItem,
     PriceListDraft,
+    RawPrice,
     Request,
     RequestPriceSelection,
     RequestPriceState,
@@ -31,7 +34,11 @@ from app.services.channel_sku_price_service import (
     publish_cheaper_channel_price,
     rebuild_channel_sku_prices,
 )
-from app.services.first_price_publication_service import publish_price_list_price
+from app.services.first_price_publication_service import (
+    publish_parser_price,
+    publish_price_list_price,
+)
+from app.services.markup_service import invalidate_markup_rules_cache
 from app.services.price_service import (
     aggregate_today,
     canonical_sku_key,
@@ -656,3 +663,67 @@ async def test_lookup_reports_stale_draft(db_session: AsyncSession) -> None:
     assert lookup.reason.code == "price_list_stale"
     assert lookup.draft_age_hours is not None
     assert lookup.draft_age_hours > 26
+
+
+@pytest.mark.asyncio
+async def test_parser_button_sends_marked_up_price_to_client_chat(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    seed_suppliers: list[Supplier],
+) -> None:
+    cheap, dear = seed_suppliers[0], seed_suppliers[1]
+    db_session.add(
+        MarkupRule(
+            category="iphone",
+            rule_key="test_parser_button_iphone",
+            model_pattern=r"iphone 15",
+            markup_fixed=Decimal("500"),
+            priority=1,
+            active=True,
+        )
+    )
+    for supplier, price, digest in (
+        (cheap, "100000.00", "test-parser-button-cheap"),
+        (dear, "110000.00", "test-parser-button-dear"),
+    ):
+        raw = RawPrice(
+            supplier_id=supplier.id,
+            text=f"iPhone 15 256 Black {price}",
+            content_hash=digest,
+            source="channel_post",
+            received_at=datetime.now(UTC),
+        )
+        db_session.add(raw)
+        await db_session.flush()
+        db_session.add(
+            ParsedItem(
+                raw_price_id=raw.id,
+                sku_key=DRAFT_SKU,
+                model="iPhone 15",
+                storage="256GB",
+                color="Black",
+                price=Decimal(price),
+                currency="RUB",
+            )
+        )
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    invalidate_markup_rules_cache()
+
+    status, note = await publish_parser_price(db_session, request=request)
+    assert status == "sent"
+    assert "100 000 ₽" in note
+    assert cheap.name in note
+    assert dear.name not in note
+    assert request.price_state == RequestPriceState.published
+    outbox = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
+    assert len(outbox) == 1
+    assert outbox[0].chat_id == seed_group_chat_id
+    assert outbox[0].text == "По вашему запросу\nЦена: 110500 ₽"
+    again, again_note = await publish_parser_price(db_session, request=request)
+    assert again == "already"
+    assert again_note == ""

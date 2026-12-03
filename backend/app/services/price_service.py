@@ -1101,6 +1101,120 @@ async def find_approved_price_list_price(
     return lookup.match
 
 
+@dataclass(frozen=True)
+class ParserPriceMatch:
+    sku_key: str
+    client_price: Decimal
+    purchase_price: Decimal
+    supplier_id: int | None = None
+    supplier_name: str = ""
+
+
+@dataclass(frozen=True)
+class TodayParserPrice:
+    """Дорогая цена уходит клиенту, более дешёвые остаются для чата с ботом."""
+
+    chosen: ParserPriceMatch
+    cheaper: tuple[ParserPriceMatch, ...]
+
+
+_TODAY_PARSER_OFFERS_SQL = """
+    SELECT
+        pi.sku_key,
+        pi.model,
+        pi.storage,
+        pi.color,
+        pi.region,
+        pi.sim,
+        pi.price,
+        rp.supplier_id,
+        s.name AS supplier_name,
+        s.price_channel_username
+    FROM parsed_items pi
+    JOIN raw_prices rp ON rp.id = pi.raw_price_id
+    JOIN suppliers s ON s.id = rp.supplier_id
+    WHERE pi.currency = 'RUB'
+      AND COALESCE(pi.condition, '') NOT LIKE 'low_confidence:%'
+      AND COALESCE(pi.condition, '') NOT LIKE 'superseded:%'
+      AND rp.received_at >= :day_start
+      AND (
+          rp.telegram_message_at IS NULL
+          OR (
+              rp.telegram_message_at >= :day_start
+              AND rp.telegram_message_at < :day_end
+              AND COALESCE(rp.freshness_status, '') <> 'stale'
+          )
+      )
+"""
+
+
+async def find_today_parser_price(
+    session: AsyncSession,
+    *,
+    canonical_sku_key: str,
+) -> TodayParserPrice | None:
+    """Сегодняшние цены парсера на точный SKU: клиенту самая дорогая, с наценкой."""
+    if not canonical_sku_key:
+        return None
+    settings = get_settings()
+    day_start = _today_start_utc(settings.tz)
+    day_end = day_start + timedelta(days=1)
+    rows = (
+        await session.execute(
+            text(_TODAY_PARSER_OFFERS_SQL),
+            {"day_start": day_start, "day_end": day_end},
+        )
+    ).mappings().all()
+    rules = await load_rules(session)
+    matches: list[ParserPriceMatch] = []
+    for row in rows:
+        canonical = bridge_parsed_to_canonical(
+            model=row.get("model"),
+            storage=row.get("storage"),
+            color=row.get("color"),
+            region=row.get("region"),
+            sim=row.get("sim"),
+        )
+        if canonical != canonical_sku_key:
+            continue
+        try:
+            purchase = Decimal(str(row["price"]))
+        except (KeyError, InvalidOperation):
+            continue
+        markup = get_markup(
+            {"model": row.get("model"), "storage": row.get("storage")},
+            rules,
+            default=settings.default_markup,
+        )
+        supplier_raw = row.get("supplier_id")
+        label = _row_channel_label(
+            dict(row), name_key="supplier_name", username_key="price_channel_username"
+        )
+        matches.append(
+            ParserPriceMatch(
+                sku_key=str(row.get("sku_key") or ""),
+                purchase_price=purchase,
+                client_price=(purchase + markup.markup).quantize(Decimal("0.01")),
+                supplier_id=int(supplier_raw) if supplier_raw is not None else None,
+                supplier_name=label or "",
+            )
+        )
+    if not matches:
+        return None
+    chosen = max(matches, key=lambda match: (match.purchase_price, match.supplier_id or 0))
+    cheaper = tuple(
+        sorted(
+            (
+                match
+                for match in matches
+                if match is not chosen and match.purchase_price < chosen.purchase_price
+            ),
+            key=lambda match: (match.purchase_price, match.supplier_name),
+        )
+    )
+    return TodayParserPrice(chosen=chosen, cheaper=cheaper)
+
+
 def _amount(value: Any) -> str | None:
     if value is None:
         return None

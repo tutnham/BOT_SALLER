@@ -121,6 +121,28 @@ async def handle_request_status_callback(
         )
         return "ok"
 
+    if cd.action == "parser":
+        if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+            await telegram.answer_callback_query(callback_id, text="Заявка закрыта")
+            return "ok"
+        from app.services.first_price_publication_service import publish_parser_price_safe
+
+        outcome, cheaper_note = await publish_parser_price_safe(session, request)
+        template = {
+            "sent": "parser_price_sent",
+            "already": "parser_price_already",
+        }.get(outcome, "parser_price_missing")
+        notice = render_template(template, request_id=request.id)
+        if cheaper_note:
+            notice = f"{notice}\n{cheaper_note}"
+        await telegram.answer_callback_query(callback_id, text=notice[:200])
+        await telegram.send_message(
+            chat_id,
+            notice + "\n" + await render_request_card(session, request),
+            reply_markup=request_card_keyboard(request),
+        )
+        return "ok"
+
     if cd.action == "lookup":
         # Повторный поиск цены в утверждённом прайсе по кнопке на сводке промахов.
         if request.status in (RequestStatus.closed, RequestStatus.cancelled):
