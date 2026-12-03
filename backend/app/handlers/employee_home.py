@@ -137,7 +137,7 @@ async def handle_employee_home_text(
     if text == EMP_COLLECTED_PRICES:
         from app.services.price_service import send_collected_prices
 
-        await send_collected_prices(session, telegram, chat_id)
+        await send_collected_prices(session, telegram, chat_id, namespace="emp")
         return True
 
     if text == EMP_PENDING_REPLIES:
@@ -203,10 +203,19 @@ async def handle_employee_callback(
         )
         return "ok"
 
-    if data.action == "menu_prices":
+    if data.action in {"menu_prices", "price_cat"}:
         from app.services.price_service import send_collected_prices
 
-        await send_collected_prices(session, telegram, chat_id)
+        raw_message_id = message.get("message_id")
+        await send_collected_prices(
+            session,
+            telegram,
+            chat_id,
+            namespace="emp",
+            message_id=int(raw_message_id) if raw_message_id else None,
+            category_arg=data.arg if data.action == "price_cat" else None,
+            page=data.page if data.action == "price_cat" else 0,
+        )
         return "ok"
 
     if data.action == "pick_group":

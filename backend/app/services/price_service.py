@@ -50,6 +50,7 @@ from app.services.markup_service import (
     get_markup,
     invalidate_markup_rules_cache,
     load_rules,
+    markup_category_label,
     markup_rule_label,
     retire_shadowed_custom_rules,
 )
@@ -1525,30 +1526,31 @@ def format_collected_price_lines(
     return "\n".join(lines)
 
 
+COLLECTED_PRICES_EMPTY = (
+    "Утверждённого прайса нет. После «Собрать ленты» нажмите «Утвердить» на черновике."
+)
+_COLLECTED_PAGE_CHARS = 3500
+
+
 async def send_collected_prices(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
     chat_id: int,
+    *,
+    namespace: str = "admin",
+    message_id: int | None = None,
+    category_arg: int | None = None,
+    page: int = 0,
 ) -> None:
-    """Последний pending-черновик: только изменившиеся позиции."""
-    draft = await session.scalar(
-        select(PriceListDraft)
-        .where(PriceListDraft.status == "pending")
-        .order_by(PriceListDraft.id.desc())
-        .limit(1)
-    )
-    if draft is None:
-        await telegram.send_message(chat_id, "Собранных цен пока нет.")
-        return
-    text = render_template(
-        "price_draft",
-        draft_id=draft.id,
-        items_block=await draft_change_block(session, draft),
-    )
-    await telegram.send_message(
+    """Последний утверждённый прайс: кнопки категорий, затем строки категории."""
+    await _present_collected_prices(
+        session,
+        telegram,
         chat_id,
-        text[:4000],
-        reply_markup=_price_draft_keyboard(draft.id),
+        namespace=namespace,
+        message_id=message_id,
+        category_arg=category_arg,
+        page=page,
     )
 
 
@@ -1608,6 +1610,222 @@ def _publish_group_code(title: str) -> str:
     """Категория строки прайса — тот же normalizer, что у правил наценок."""
     family = (extract_product_attrs(title).family or "").lower()
     return family if family in _PUBLISH_GROUP_CODES else "other"
+
+
+def _category_code(arg: int) -> str | None:
+    for stored, _label, code in MARKUP_CATEGORIES:
+        if stored == arg:
+            return code
+    return None
+
+
+def client_price_lines_by_category(items: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Клиентская цена по категории. Закуп и поставщик в строку не входят."""
+    grouped: dict[str, list[str]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("sku_key") or "").strip()
+        price = item.get("our_price")
+        if not title or price is None:
+            continue
+        grouped.setdefault(_publish_group_code(title), []).append(
+            f"{title} — {format_rub_amount(price)}"
+        )
+    return grouped
+
+
+def paginate_collected_lines(
+    lines: list[str],
+    page: int,
+    *,
+    limit: int = _COLLECTED_PAGE_CHARS,
+) -> tuple[str, int, int]:
+    """Текст страницы, её номер и число страниц."""
+    pages: list[list[str]] = []
+    bucket: list[str] = []
+    size = 0
+    for line in lines:
+        extra = len(line) + (1 if bucket else 0)
+        if bucket and size + extra > limit:
+            pages.append(bucket)
+            bucket = [line]
+            size = len(line)
+        else:
+            bucket.append(line)
+            size += extra
+    if bucket:
+        pages.append(bucket)
+    if not pages:
+        return "", 0, 1
+    index = min(max(page, 0), len(pages) - 1)
+    return "\n".join(pages[index]), index, len(pages)
+
+
+def _collected_callback(
+    namespace: str, action: str, arg: int = 0, page: int = 0
+) -> CallbackData:
+    return CallbackData(namespace=namespace, action=action, arg=arg, page=page)
+
+
+def collected_price_keyboard(
+    namespace: str,
+    grouped: dict[str, list[str]],
+    *,
+    category_arg: int | None = None,
+    page: int = 0,
+    page_count: int = 1,
+) -> dict[str, Any] | None:
+    rows: list[list[dict[str, Any]]] = []
+    if category_arg is None:
+        for stored, label, code in MARKUP_CATEGORIES:
+            if not grouped.get(code):
+                continue
+            rows.append(
+                [
+                    button(
+                        label,
+                        cd=_collected_callback(namespace, "price_cat", stored, 0),
+                    )
+                ]
+            )
+        return inline_keyboard(rows) if rows else None
+    nav: list[dict[str, Any]] = []
+    if page > 0:
+        nav.append(
+            button(
+                "Назад",
+                cd=_collected_callback(namespace, "price_cat", category_arg, page - 1),
+            )
+        )
+    if page + 1 < page_count:
+        nav.append(
+            button(
+                "Ещё",
+                cd=_collected_callback(namespace, "price_cat", category_arg, page + 1),
+            )
+        )
+    if nav:
+        rows.append(nav)
+    rows.append(
+        [
+            button(
+                "К категориям",
+                cd=_collected_callback(namespace, "collected_prices"),
+            )
+        ]
+    )
+    return inline_keyboard(rows)
+
+
+async def _deliver_collected_view(
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    text: str,
+    markup: dict[str, Any] | None,
+    message_id: int | None,
+) -> None:
+    if message_id is not None:
+        try:
+            await telegram.edit_message_text(
+                chat_id, message_id, text, reply_markup=markup
+            )
+            return
+        except TelegramSendError as exc:
+            if "message is not modified" in (exc.description or "").lower():
+                return
+        except Exception:
+            pass
+    await telegram.send_message(chat_id, text, reply_markup=markup)
+
+
+async def _latest_approved_for_browse(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> tuple[PriceListDraft, bool] | None:
+    draft = await session.scalar(
+        select(PriceListDraft)
+        .where(PriceListDraft.status.in_(_APPROVED_DRAFT_STATUSES))
+        .order_by(PriceListDraft.approved_at.desc().nulls_last(), PriceListDraft.id.desc())
+        .limit(1)
+    )
+    if draft is None:
+        return None
+    approved_at = draft.approved_at
+    stale = False
+    if approved_at is not None:
+        moment = now or datetime.now(UTC)
+        approved_moment = (
+            approved_at if approved_at.tzinfo else approved_at.replace(tzinfo=UTC)
+        )
+        age_hours = (moment - approved_moment).total_seconds() / 3600
+        stale = age_hours > get_settings().price_list_max_age_hours
+    return draft, stale
+
+
+async def _present_collected_prices(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    *,
+    namespace: str,
+    message_id: int | None,
+    category_arg: int | None,
+    page: int,
+) -> None:
+    loaded = await _latest_approved_for_browse(session)
+    if loaded is None:
+        await _deliver_collected_view(
+            telegram, chat_id, COLLECTED_PRICES_EMPTY, None, message_id
+        )
+        return
+    draft, stale = loaded
+    stamp = draft.approved_at or draft.generated_at or datetime.now(UTC)
+    date_label = _publish_date_label(stamp, get_settings().tz)
+    if stale:
+        await _deliver_collected_view(
+            telegram,
+            chat_id,
+            f"Прайс от {date_label} устарел. Клиенту этот прайс уже нельзя отдавать.",
+            None,
+            message_id,
+        )
+        return
+    items = draft.items if isinstance(draft.items, list) else []
+    grouped = client_price_lines_by_category(items)
+    if not grouped:
+        await _deliver_collected_view(
+            telegram, chat_id, COLLECTED_PRICES_EMPTY, None, message_id
+        )
+        return
+    code = _category_code(category_arg) if category_arg else None
+    if code is None:
+        await _deliver_collected_view(
+            telegram,
+            chat_id,
+            f"Прайс от {date_label}. Выберите категорию.",
+            collected_price_keyboard(namespace, grouped),
+            message_id,
+        )
+        return
+    lines = grouped.get(code) or []
+    body, index, page_count = paginate_collected_lines(lines, page)
+    label = markup_category_label(category_arg or 0)
+    text = f"{label}\n\n{body}" if body else f"{label}\n\nВ этой категории цен нет."
+    await _deliver_collected_view(
+        telegram,
+        chat_id,
+        text[:4000],
+        collected_price_keyboard(
+            namespace,
+            grouped,
+            category_arg=category_arg,
+            page=index,
+            page_count=page_count,
+        ),
+        message_id,
+    )
 
 
 def format_published_price_html(items: list[dict[str, Any]]) -> str:

@@ -1,0 +1,180 @@
+"""Кнопка «Собранные цены»: утверждённый прайс по категориям."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import Employee, Owner, PriceListDraft
+from app.handlers.admin_menu import handle_admin_callback
+from app.handlers.employee_home import handle_employee_callback
+from app.services.price_service import (
+    COLLECTED_PRICES_EMPTY,
+    paginate_collected_lines,
+    send_collected_prices,
+)
+from app.telegram.client import set_telegram_client
+from app.telegram.keyboards import CallbackData
+from tests.conftest import MockTelegramClient
+
+_ITEMS = [
+    {"title": "iPhone 15 256GB Black", "our_price": "110000", "purchase": "100000"},
+    {"title": "AirPods Pro", "our_price": "5000", "purchase": "4000"},
+]
+
+
+def _labels(markup: dict | None) -> list[str]:
+    if not markup:
+        return []
+    return [button["text"] for row in markup["inline_keyboard"] for button in row]
+
+
+def _namespaces(markup: dict | None) -> set[str]:
+    if not markup:
+        return set()
+    return {
+        button["callback_data"].split(":", 1)[0]
+        for row in markup["inline_keyboard"]
+        for button in row
+    }
+
+
+def test_paginate_collected_lines_splits_on_limit() -> None:
+    first, index, count = paginate_collected_lines(["a" * 40, "b" * 40], 0, limit=50)
+    second, _, _ = paginate_collected_lines(["a" * 40, "b" * 40], 1, limit=50)
+    assert count == 2
+    assert index == 0
+    assert "a" in first and "b" not in first
+    assert "b" in second and "a" not in second
+
+
+@pytest.mark.asyncio
+async def test_collected_prices_empty(db_session: AsyncSession) -> None:
+    telegram = MockTelegramClient()
+    await send_collected_prices(db_session, telegram, 1)
+    assert telegram.sent[0][1] == COLLECTED_PRICES_EMPTY
+
+
+@pytest.mark.asyncio
+async def test_collected_prices_ignore_pending_draft(db_session: AsyncSession) -> None:
+    db_session.add(PriceListDraft(items=_ITEMS, status="pending"))
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    await send_collected_prices(db_session, telegram, 1)
+    assert telegram.sent[0][1] == COLLECTED_PRICES_EMPTY
+    assert "iPhone" not in telegram.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_collected_prices_categories_hide_empty(db_session: AsyncSession) -> None:
+    db_session.add(
+        PriceListDraft(items=_ITEMS, status="approved", approved_at=datetime.now(UTC))
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    before = await db_session.scalar(select(func.count()).select_from(PriceListDraft))
+    await send_collected_prices(db_session, telegram, 1, namespace="admin")
+    after = await db_session.scalar(select(func.count()).select_from(PriceListDraft))
+    assert before == after
+    labels = _labels(telegram.sent[0][2])
+    assert labels == ["iPhone", "AirPods"]
+    assert _namespaces(telegram.sent[0][2]) == {"admin"}
+    assert "100000" not in telegram.sent[0][1]
+
+
+@pytest.mark.asyncio
+async def test_category_screen_hides_other_family_and_purchase(
+    db_session: AsyncSession,
+) -> None:
+    db_session.add(
+        PriceListDraft(items=_ITEMS, status="approved", approved_at=datetime.now(UTC))
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    await send_collected_prices(
+        db_session,
+        telegram,
+        7,
+        namespace="emp",
+        message_id=15,
+        category_arg=4,
+    )
+    assert telegram.sent == []
+    _chat, message_id, text, markup = telegram.edited[0]
+    assert message_id == 15
+    assert "AirPods Pro — 5 000 ₽" in text
+    assert "iPhone" not in text
+    assert "4 000" not in text
+    assert "100 000" not in text
+    assert _labels(markup) == ["К категориям"]
+    assert _namespaces(markup) == {"emp"}
+
+
+@pytest.mark.asyncio
+async def test_stale_approved_price_has_no_items(db_session: AsyncSession) -> None:
+    db_session.add(
+        PriceListDraft(
+            items=_ITEMS,
+            status="approved",
+            approved_at=datetime.now(UTC) - timedelta(hours=27),
+        )
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    await send_collected_prices(db_session, telegram, 1)
+    text = telegram.sent[0][1]
+    assert "нельзя отдавать" in text
+    assert "iPhone" not in text
+    assert "5 000" not in text
+    assert telegram.sent[0][2] is None
+
+
+@pytest.mark.asyncio
+async def test_owner_and_employee_callbacks_use_own_namespace(
+    db_session: AsyncSession,
+    seed_owner: Owner,
+    seed_employee: Employee,
+) -> None:
+    db_session.add(
+        PriceListDraft(items=_ITEMS, status="approved", approved_at=datetime.now(UTC))
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    set_telegram_client(telegram)
+    try:
+        await handle_admin_callback(
+            db_session,
+            {
+                "id": "cb-owner",
+                "from": {"id": seed_owner.telegram_id},
+                "message": {
+                    "message_id": 21,
+                    "chat": {"id": seed_owner.telegram_id},
+                },
+                "data": CallbackData(namespace="admin", action="collected_prices").encode(),
+            },
+        )
+    finally:
+        set_telegram_client(None)
+    assert _namespaces(telegram.edited[0][3]) == {"admin"}
+
+    employee_telegram = MockTelegramClient()
+    await handle_employee_callback(
+        db_session,
+        {
+            "id": "cb-emp",
+            "from": {"id": seed_employee.telegram_id},
+            "message": {
+                "message_id": 22,
+                "chat": {"id": seed_employee.telegram_id},
+            },
+            "data": CallbackData(namespace="emp", action="price_cat", arg=1).encode(),
+        },
+        telegram=employee_telegram,
+    )
+    assert "iPhone 15" in employee_telegram.edited[0][2]
+    assert "AirPods" not in employee_telegram.edited[0][2]
+    assert _namespaces(employee_telegram.edited[0][3]) == {"emp"}

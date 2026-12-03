@@ -1270,10 +1270,18 @@ async def _dispatch_callback(
         )
         return
 
-    if action == "collected_prices":
+    if action in {"collected_prices", "price_cat"}:
         from app.services.price_service import send_collected_prices
 
-        await send_collected_prices(session, telegram, chat_id)
+        await send_collected_prices(
+            session,
+            telegram,
+            chat_id,
+            namespace="admin",
+            message_id=int(message_id) if message_id else None,
+            category_arg=cd.arg if action == "price_cat" else None,
+            page=cd.page if action == "price_cat" else 0,
+        )
         return
 
     if action == "approve_latest":
