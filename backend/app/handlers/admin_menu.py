@@ -229,6 +229,14 @@ async def _dispatch_callback(
         await _send_reports_hub(session, telegram, chat_id, message_id=message_id)
         return
 
+    if action == "people_hub":
+        await _send_people_hub(telegram, chat_id, message_id=message_id)
+        return
+
+    if action == "settings_hub":
+        await _send_settings_hub(telegram, chat_id, message_id=message_id)
+        return
+
     if action == "dlq":
         await _send_dlq_list(session, telegram, chat_id, message_id=message_id)
         return
@@ -1439,17 +1447,12 @@ async def _send_main_menu(
     count = await _pending_count(session)
     rows = [
         [menu_button("Заявки", "requests", page=0)],
-        [menu_button("Клиентские беседы", "client_groups")],
         [menu_button(f"Новые чаты ({count})", "pending_chats")],
         [menu_button("Прайс", "price_hub")],
         [menu_button("Отчёты", "reports_hub")],
-        [menu_button("Поставщики", "suppliers", page=0)],
-        [menu_button("Сотрудники", "employees", page=0)],
-        [menu_button("Наценки", "markup_list")],
-        [menu_button("Ошибки системы", "dlq")],
+        [menu_button("Люди", "people_hub")],
+        [menu_button("Настройки", "settings_hub")],
     ]
-    if get_settings().supplier_rfq_enabled:
-        rows.append([menu_button("Business", "business_status")])
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -1485,14 +1488,13 @@ async def _send_price_hub(
     notice: str | None = None,
 ) -> None:
     rows = [
+        [menu_button("Утвердить актуальный", "approve_latest")],
+        [menu_button("▶ Запустить прайс", "parser_run")],
+        [menu_button("Собранные цены", "collected_prices")],
         [menu_button("Каналы прайсов", "price_channels")],
         [menu_button("Публикация прайса", "publish_channels")],
         [menu_button("Парсер", "parser")],
         [menu_button("Боты поставщиков", "parser", 2)],
-        [menu_button("Собранные цены", "collected_prices")],
-        [menu_button("Утвердить актуальный", "approve_latest")],
-        [menu_button("Наценки", "markup_list")],
-        [menu_button("▶ Запустить прайс", "parser_run")],
         [menu_button("В меню", "main_menu")],
     ]
     text = render_template("admin_price_hub")
@@ -1524,6 +1526,49 @@ async def _send_reports_hub(
         telegram,
         chat_id=chat_id,
         text=render_template("admin_reports_hub"),
+        message_id=message_id,
+        markup=inline_keyboard(rows),
+    )
+
+
+async def _send_people_hub(
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    *,
+    message_id: int | None = None,
+) -> None:
+    rows = [
+        [menu_button("Клиентские беседы", "client_groups")],
+        [menu_button("Поставщики", "suppliers", page=0)],
+        [menu_button("Сотрудники", "employees", page=0)],
+        [menu_button("В меню", "main_menu")],
+    ]
+    await _send_or_edit(
+        telegram,
+        chat_id=chat_id,
+        text=render_template("admin_people_hub"),
+        message_id=message_id,
+        markup=inline_keyboard(rows),
+    )
+
+
+async def _send_settings_hub(
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+    *,
+    message_id: int | None = None,
+) -> None:
+    rows = [
+        [menu_button("Наценки", "markup_list")],
+        [menu_button("Ошибки системы", "dlq")],
+    ]
+    if get_settings().supplier_rfq_enabled:
+        rows.append([menu_button("Business", "business_status")])
+    rows.append([menu_button("В меню", "main_menu")])
+    await _send_or_edit(
+        telegram,
+        chat_id=chat_id,
+        text=render_template("admin_settings_hub"),
         message_id=message_id,
         markup=inline_keyboard(rows),
     )

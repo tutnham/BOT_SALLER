@@ -112,11 +112,46 @@ async def test_main_menu_has_employees_button(
     )
     assert resp.json()["status"] == "ok"
 
-    markup = mock_telegram.sent[-1][2] if mock_telegram.sent else mock_telegram.edited[-1][3]
-    callbacks = _callback_data_from_markup(markup)
-    assert any("employees" in data for data in callbacks)
-    assert any("business_status" in data for data in callbacks)
-    assert any("requests" in data for data in callbacks)
+    callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
+    assert any(data.startswith("admin:requests:") for data in callbacks)
+    assert any(data.startswith("admin:people_hub:") for data in callbacks)
+    assert any(data.startswith("admin:settings_hub:") for data in callbacks)
+    assert not any("employees" in data for data in callbacks)
+    assert not any("business_status" in data for data in callbacks)
+
+    mock_telegram.sent.clear()
+    mock_telegram.edited.clear()
+    resp_people = await webhook_client.post(
+        "/telegram/webhook",
+        json=_callback_payload(
+            OWNER_TG_ID,
+            "cb_people_hub",
+            CallbackData(namespace="admin", action="people_hub"),
+        ),
+        headers=webhook_headers,
+    )
+    assert resp_people.json()["status"] == "ok"
+    people_callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
+    assert any(data.startswith("admin:employees:") for data in people_callbacks)
+    assert any("client_groups" in data for data in people_callbacks)
+    assert any(data.startswith("admin:suppliers:") for data in people_callbacks)
+
+    mock_telegram.sent.clear()
+    mock_telegram.edited.clear()
+    resp_settings = await webhook_client.post(
+        "/telegram/webhook",
+        json=_callback_payload(
+            OWNER_TG_ID,
+            "cb_settings_hub",
+            CallbackData(namespace="admin", action="settings_hub"),
+        ),
+        headers=webhook_headers,
+    )
+    assert resp_settings.json()["status"] == "ok"
+    settings_callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
+    assert any("markup_list" in data for data in settings_callbacks)
+    assert any(data.startswith("admin:dlq:") for data in settings_callbacks)
+    assert any("business_status" in data for data in settings_callbacks)
 
 
 @pytest.mark.asyncio
@@ -1818,7 +1853,10 @@ async def test_main_menu_has_parser_button(
     hub_callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
     assert any(data.startswith("admin:parser:0:") for data in hub_callbacks)
     assert any(data.startswith("admin:parser:2:") for data in hub_callbacks)
-    assert "Боты поставщиков" in _button_labels(_last_markup(mock_telegram))
+    labels = _button_labels(_last_markup(mock_telegram))
+    assert "Боты поставщиков" in labels
+    assert "Наценки" not in labels
+    assert labels[0] == "Утвердить актуальный"
 
 
 @pytest.mark.asyncio
