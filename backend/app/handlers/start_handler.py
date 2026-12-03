@@ -9,13 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Supplier, SupplierBindToken
 from app.services import admin_service
 from app.telegram.client import TelegramClientProtocol
-from app.telegram.home_buttons import (
-    OWNER_MARKUP,
-    OWNER_MENU,
-    OWNER_PURCHASE_REPORT,
-    OWNER_REPORT_DAY,
-    OWNER_REPORT_WEEK,
-)
+from app.telegram.home_buttons import EMP_MENU, OWNER_MENU
 from app.telegram.keyboards import reply_keyboard
 from app.templates.messages_ru import render_template
 from app.utils.telegram import extract_message_text
@@ -107,14 +101,7 @@ async def handle_start(
         await telegram.send_message(
             cid,
             render_template("owner_start_ok"),
-            reply_markup=reply_keyboard(
-                [
-                    [OWNER_MENU],
-                    [OWNER_REPORT_DAY, OWNER_REPORT_WEEK],
-                    [OWNER_PURCHASE_REPORT],
-                    [OWNER_MARKUP],
-                ]
-            ),
+            reply_markup=reply_keyboard([[OWNER_MENU]]),
         )
         from app.handlers.admin_menu import _send_main_menu
 
@@ -130,18 +117,10 @@ async def handle_start(
 
     employee = await get_employee_by_telegram_id(session, tid, require_active=True)
     if employee is not None:
-        from app.telegram.home_buttons import (
-            EMP_COLLECTED_PRICES,
-            EMP_MY_REQUESTS,
-            EMP_NEW_REQUEST,
-        )
-
         await telegram.send_message(
             cid,
             render_template("employee_start_ok"),
-            reply_markup=reply_keyboard(
-                [[EMP_NEW_REQUEST], [EMP_MY_REQUESTS], [EMP_COLLECTED_PRICES]]
-            ),
+            reply_markup=reply_keyboard([[EMP_MENU]]),
         )
         return "ok"
 

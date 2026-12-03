@@ -26,6 +26,7 @@ from app.services.request_service import (
 from app.telegram.client import TelegramClientProtocol
 from app.telegram.home_buttons import (
     EMP_COLLECTED_PRICES,
+    EMP_MENU,
     EMP_MY_REQUESTS,
     EMP_NEW_REQUEST,
     EMP_PENDING_REPLIES,
@@ -110,6 +111,10 @@ async def handle_employee_home_text(
         await admin_service.clear_dialog(session, telegram_id)
         return True
 
+    if text == EMP_MENU:
+        await _send_employee_menu(telegram, chat_id)
+        return True
+
     if text == EMP_NEW_REQUEST:
         await _begin_new_request(
             session,
@@ -178,6 +183,31 @@ async def handle_employee_callback(
         )
         return "ignored"
     await telegram.answer_callback_query(callback_id)
+
+    if data.action == "menu_new":
+        await _begin_new_request(
+            session,
+            telegram_id=telegram_id,
+            chat_id=chat_id,
+            is_private_chat=str((message.get("chat") or {}).get("type") or "") == "private",
+            telegram=telegram,
+        )
+        return "ok"
+
+    if data.action == "menu_requests":
+        await _send_my_requests(
+            session,
+            employee_id=employee.id,
+            chat_id=chat_id,
+            telegram=telegram,
+        )
+        return "ok"
+
+    if data.action == "menu_prices":
+        from app.services.price_service import send_collected_prices
+
+        await send_collected_prices(session, telegram, chat_id)
+        return "ok"
 
     if data.action == "pick_group":
         group = await session.get(ClientGroup, data.arg)
@@ -290,6 +320,18 @@ async def handle_employee_callback(
         return "ok"
 
     return "ignored"
+
+
+async def _send_employee_menu(
+    telegram: TelegramClientProtocol,
+    chat_id: int,
+) -> None:
+    rows = [
+        [_emp_button(EMP_NEW_REQUEST, "menu_new")],
+        [_emp_button(EMP_MY_REQUESTS, "menu_requests")],
+        [_emp_button(EMP_COLLECTED_PRICES, "menu_prices")],
+    ]
+    await telegram.send_message(chat_id, "Меню", reply_markup=inline_keyboard(rows))
 
 
 async def _begin_new_request(

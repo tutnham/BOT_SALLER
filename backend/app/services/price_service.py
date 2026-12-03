@@ -1405,6 +1405,109 @@ async def resolve_price_draft_destinations(session: AsyncSession) -> list[int]:
     return ids
 
 
+class PriceDelta(NamedTuple):
+    """Текст изменений, число неизменившихся позиций и есть ли прошлый прайс."""
+
+    lines: str
+    unchanged: int
+    has_baseline: bool
+
+
+def _rows_by_sku(rows: list[dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    indexed: dict[str, dict[str, Any]] = {}
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("sku_key"):
+            indexed[str(row["sku_key"])] = row
+    return indexed
+
+
+def _price_decimal(row: dict[str, Any]) -> Decimal | None:
+    raw = row.get("our_price")
+    if raw is None:
+        return None
+    try:
+        return Decimal(str(raw)).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None
+
+
+def _shown_price(row: dict[str, Any]) -> str:
+    raw = row.get("our_price")
+    if raw is None:
+        return "—"
+    return format_rub_amount(raw)
+
+
+def format_price_delta(
+    items: list[dict[str, Any]] | None,
+    previous_items: list[dict[str, Any]] | None,
+    review: list[dict[str, Any]] | None = None,
+) -> PriceDelta:
+    """Сравнение с последним утверждённым прайсом. Без базы — весь текущий список."""
+    current = _rows_by_sku(items)
+    if previous_items is None:
+        lines = [
+            f"{row.get('title') or sku} — {_shown_price(row)}"
+            for sku, row in current.items()
+        ]
+        body = "Первый прайс.\n" + ("\n".join(lines) if lines else "—")
+        return PriceDelta(body, 0, False)
+
+    previous = _rows_by_sku(previous_items)
+    review_by_sku = _rows_by_sku(review)
+    changed: list[str] = []
+    unchanged = 0
+    for sku, row in current.items():
+        title = str(row.get("title") or sku)
+        old = previous.get(sku)
+        if old is None:
+            changed.append(f"{title} — новая — {_shown_price(row)}")
+            continue
+        if _price_decimal(row) == _price_decimal(old):
+            unchanged += 1
+            continue
+        line = f"{title} — было {_shown_price(old)} — стало {_shown_price(row)}"
+        source = review_by_sku.get(sku) or {}
+        channel = source.get("channel")
+        purchase = source.get("purchase")
+        if channel and purchase is not None:
+            line = f"{line} ({channel}: закуп {format_rub_amount(purchase)})"
+        changed.append(line)
+    for sku, old in previous.items():
+        if sku in current:
+            continue
+        title = str(old.get("title") or sku)
+        changed.append(f"{title} — снята — было {_shown_price(old)}")
+    body = "\n".join(changed) if changed else "Изменений нет."
+    return PriceDelta(f"{body}\nБез изменений: {unchanged}", unchanged, True)
+
+
+_APPROVED_DRAFT_STATUSES = ("approved", "approved_partial", "approved_queued")
+_PUBLISHED_OUTCOMES = frozenset(_APPROVED_DRAFT_STATUSES)
+
+
+async def latest_approved_draft_items(
+    session: AsyncSession,
+) -> list[dict[str, Any]] | None:
+    """Позиции последнего утверждённого прайса. ``None`` — такого прайса нет."""
+    draft = await session.scalar(
+        select(PriceListDraft)
+        .where(PriceListDraft.status.in_(_APPROVED_DRAFT_STATUSES))
+        .order_by(PriceListDraft.approved_at.desc().nulls_last(), PriceListDraft.id.desc())
+        .limit(1)
+    )
+    if draft is None:
+        return None
+    return draft.items if isinstance(draft.items, list) else []
+
+
+async def draft_change_block(session: AsyncSession, draft: PriceListDraft) -> str:
+    items = draft.items if isinstance(draft.items, list) else []
+    review = draft.review_sources if isinstance(draft.review_sources, list) else None
+    previous = await latest_approved_draft_items(session)
+    return format_price_delta(items, previous, review).lines
+
+
 def format_collected_price_lines(
     review: list[dict[str, Any]] | None,
     items: list[dict[str, Any]] | None,
@@ -1427,7 +1530,7 @@ async def send_collected_prices(
     telegram: TelegramClientProtocol,
     chat_id: int,
 ) -> None:
-    """Последний черновик, который ещё можно утвердить или отклонить."""
+    """Последний pending-черновик: только изменившиеся позиции."""
     draft = await session.scalar(
         select(PriceListDraft)
         .where(PriceListDraft.status == "pending")
@@ -1437,8 +1540,11 @@ async def send_collected_prices(
     if draft is None:
         await telegram.send_message(chat_id, "Собранных цен пока нет.")
         return
-    body = format_collected_price_lines(draft.review_sources, draft.items)
-    text = f"Собранные цены #{draft.id}\n\n{body or '—'}"
+    text = render_template(
+        "price_draft",
+        draft_id=draft.id,
+        items_block=await draft_change_block(session, draft),
+    )
     await telegram.send_message(
         chat_id,
         text[:4000],
@@ -1669,6 +1775,9 @@ async def _draft_or_alert(
         result["draft_id"] = draft.id
         result["reused"] = False
         result["notify_draft"] = True
+    draft_id = result.get("draft_id")
+    if draft_id is not None:
+        await supersede_other_pending_drafts(session, keep_id=int(draft_id))
     return result
 
 
@@ -1841,15 +1950,25 @@ async def build_full_history_price(
     )
 
 
+async def supersede_other_pending_drafts(
+    session: AsyncSession, *, keep_id: int
+) -> int:
+    """Закрыть прочие pending без публикации. Текущий черновик не трогаем."""
+    result = await session.execute(
+        update(PriceListDraft)
+        .where(PriceListDraft.status == "pending", PriceListDraft.id != keep_id)
+        .values(status="superseded")
+    )
+    return int(result.rowcount or 0)
+
+
 async def notify_morning_price_draft(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
     *,
     draft_id: int,
-    items_block: str,
-    review_block: str | None = None,
 ) -> None:
-    """Send approval chat message after the draft row is committed."""
+    """Одно сообщение на утверждение: дельта к последнему утверждённому прайсу."""
     approval_chats = await resolve_price_draft_destinations(session)
     if not approval_chats:
         logger.warning(
@@ -1858,15 +1977,12 @@ async def notify_morning_price_draft(
             draft_id,
         )
         return
+    draft = await session.get(PriceListDraft, draft_id)
+    items_block = await draft_change_block(session, draft) if draft is not None else "—"
     message = render_template(
         "price_draft",
         draft_id=draft_id,
         items_block=items_block,
-    )
-    review_message = (
-        render_template("price_draft_review", draft_id=draft_id, items_block=review_block)
-        if review_block
-        else None
     )
     markup = _price_draft_keyboard(draft_id)
     for chat_id in approval_chats:
@@ -1875,18 +1991,6 @@ async def notify_morning_price_draft(
         except TelegramSendError as exc:
             logger.warning(
                 "Failed to notify approval chat_id={} for draft_id={}: {}",
-                chat_id,
-                draft_id,
-                exc,
-            )
-            continue
-        if review_message is None:
-            continue
-        try:
-            await telegram.send_message(int(chat_id), review_message)
-        except TelegramSendError as exc:
-            logger.warning(
-                "Failed to send price provenance chat_id={} for draft_id={}: {}",
                 chat_id,
                 draft_id,
                 exc,
@@ -2003,6 +2107,39 @@ async def approve_price_draft(
         },
     )
     return outcome
+
+
+class LatestApproval(NamedTuple):
+    outcome: str
+    draft_id: int | None
+
+
+async def approve_latest_pending_draft(
+    session: AsyncSession,
+    *,
+    employee_id: int | None,
+    telegram: TelegramClientProtocol,
+    approver_telegram_id: int | None = None,
+) -> LatestApproval:
+    """Утвердить самый новый pending и только потом закрыть остальные без поста."""
+    latest_id = await session.scalar(
+        select(PriceListDraft.id)
+        .where(PriceListDraft.status == "pending")
+        .order_by(PriceListDraft.id.desc())
+        .limit(1)
+    )
+    if latest_id is None:
+        return LatestApproval("not_found", None)
+    outcome = await approve_price_draft(
+        session,
+        draft_id=int(latest_id),
+        employee_id=employee_id,
+        telegram=telegram,
+        approver_telegram_id=approver_telegram_id,
+    )
+    if outcome in _PUBLISHED_OUTCOMES:
+        await supersede_other_pending_drafts(session, keep_id=int(latest_id))
+    return LatestApproval(outcome, int(latest_id))
 
 
 async def reject_price_draft(

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import MarkupRule, Owner, PriceListDraft
+from app.db.models import MarkupRule, Owner
 from app.services.billing_service import (
     build_llm_billing_reminder_text,
     period_key_for_datetime,
@@ -22,8 +22,6 @@ from app.services.price_refresh_service import run_price_sync
 from app.services.price_service import (
     build_full_history_price,
     build_morning_price,
-    format_draft_lines,
-    format_review_sources_lines,
     notify_morning_price_draft,
     notify_unknown_markup_rules,
     resolve_price_draft_destinations,
@@ -65,15 +63,10 @@ async def run_morning_price(
     draft_id = result.get("draft_id")
     await session.commit()
     if notify_draft and draft_id is not None:
-        draft = await session.get(PriceListDraft, int(draft_id))
-        items = draft.items if draft is not None and isinstance(draft.items, list) else []
-        review = draft.review_sources if draft is not None else None
         await notify_morning_price_draft(
             session,
             telegram,
             draft_id=int(draft_id),
-            items_block=format_draft_lines(items),
-            review_block=format_review_sources_lines(review) if review else None,
         )
     if prompt_ids:
         rules: list[MarkupRule] = []

@@ -308,15 +308,9 @@ async def test_manual_full_history_job_draft_with_markup(
         text for _chat_id, text, _markup in mock_telegram.sent if "/approve_price" in text
     ]
     assert len(approval_msgs) == 1
-    # Карточка на одобрение по-прежнему без закупов: происхождение — вторым сообщением.
+    assert "Первый прайс." in approval_msgs[0]
     assert "закуп" not in approval_msgs[0]
-    review_msgs = [
-        text
-        for _chat_id, text, _markup in mock_telegram.sent
-        if "Происхождение цен" in text
-    ]
-    assert len(review_msgs) == 1
-    assert "@channel_prices: закуп 70 000 ₽" in review_msgs[0]
+    assert not any("Происхождение цен" in text for _chat_id, text, _markup in mock_telegram.sent)
     set_llm_client(None)
 
 

@@ -1276,6 +1276,26 @@ async def _dispatch_callback(
         await send_collected_prices(session, telegram, chat_id)
         return
 
+    if action == "approve_latest":
+        from app.services.price_service import approve_latest_pending_draft
+        from app.utils.whitelist import resolve_price_approver
+
+        approver = await resolve_price_approver(session, owner_id)
+        if approver is None:
+            notice = render_template("access_denied")
+        else:
+            result = await approve_latest_pending_draft(
+                session,
+                employee_id=approver.employee_id,
+                approver_telegram_id=approver.telegram_id,
+                telegram=telegram,
+            )
+            notice = _latest_approval_notice(result.outcome, result.draft_id)
+        await _send_price_hub(
+            session, telegram, chat_id, message_id=message_id, notice=notice
+        )
+        return
+
     if action == "supplier_bot" or action.startswith("bot_"):
         from app.handlers.admin_bot_sources import handle_bot_action
 
@@ -1431,12 +1451,30 @@ async def _send_main_menu(
     )
 
 
+def _latest_approval_notice(outcome: str, draft_id: int | None) -> str:
+    if outcome == "not_found" or draft_id is None:
+        return "Нет прайса, который ждёт утверждения."
+    if outcome == "delivery_unavailable":
+        return (
+            "Прайс не утверждён: доставка в Telegram сейчас недоступна. "
+            "Проверьте worker и повторите."
+        )
+    if outcome == "already_processed":
+        return render_template("price_draft_already_processed", draft_id=draft_id)
+    if outcome == "approved_partial":
+        return "Прайс утверждён, но публикация прошла частично. Проверьте логи отправки."
+    if outcome == "approved_queued":
+        return render_template("price_approved_queued", draft_id=draft_id)
+    return render_template("price_approved", draft_id=draft_id)
+
+
 async def _send_price_hub(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
     chat_id: int,
     *,
     message_id: int | None = None,
+    notice: str | None = None,
 ) -> None:
     rows = [
         [menu_button("Каналы прайсов", "price_channels")],
@@ -1444,14 +1482,18 @@ async def _send_price_hub(
         [menu_button("Парсер", "parser")],
         [menu_button("Боты поставщиков", "parser", 2)],
         [menu_button("Собранные цены", "collected_prices")],
+        [menu_button("Утвердить актуальный", "approve_latest")],
         [menu_button("Наценки", "markup_list")],
         [menu_button("▶ Запустить прайс", "parser_run")],
         [menu_button("В меню", "main_menu")],
     ]
+    text = render_template("admin_price_hub")
+    if notice:
+        text = f"{notice}\n\n{text}"
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
-        text=render_template("admin_price_hub"),
+        text=text,
         message_id=message_id,
         markup=inline_keyboard(rows),
     )
