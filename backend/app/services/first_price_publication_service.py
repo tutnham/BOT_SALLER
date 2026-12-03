@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from loguru import logger
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from app.db.models import (
     TelegramOutboxStatus,
 )
 from app.services.best_quote_service import select_best_quote_for_request
+from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template
 from app.utils.business_time import get_business_day_bounds
 
@@ -220,6 +221,45 @@ async def publish_price_list_price_safe(session: AsyncSession, request: Request)
         logger.exception("price_list_instant_answer_failed request_id={}", request_id)
         await session.refresh(request)
         return False
+
+
+async def replay_unresolved_price_list_requests(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+) -> int:
+    """После утверждения прайса опубликовать цену открытым заявкам, которым её не было.
+
+    Повторный промах не алертится: причина уже ушла в момент создания заявки.
+    Уже опубликованная заявка сюда не попадает, ключ outbox всё равно один.
+    """
+    from app.services.alert_service import notify_request_staff
+
+    rows = (
+        await session.scalars(
+            select(Request).where(
+                Request.status.notin_((RequestStatus.closed, RequestStatus.cancelled)),
+                Request.canonical_sku_key.is_not(None),
+                Request.canonical_sku_key != "",
+                or_(
+                    Request.price_state.is_(None),
+                    Request.price_state != RequestPriceState.published.value,
+                ),
+            )
+        )
+    ).all()
+    published = 0
+    for request in rows:
+        if not await publish_price_list_price_safe(session, request):
+            continue
+        published += 1
+        await notify_request_staff(
+            session,
+            employee_id=request.employee_id,
+            client_group_id=int(request.group_chat_id),
+            text=render_template("price_lookup_done", request_id=request.id),
+            telegram=telegram,
+        )
+    return published
 
 
 async def enqueue_client_message(

@@ -2324,6 +2324,12 @@ async def approve_price_draft(
             "via_outbox": settings.price_publish_via_outbox,
         },
     )
+    if outcome in _PUBLISHED_OUTCOMES:
+        from app.services.first_price_publication_service import (
+            replay_unresolved_price_list_requests,
+        )
+
+        await replay_unresolved_price_list_requests(session, telegram)
     return outcome
 
 
