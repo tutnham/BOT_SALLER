@@ -16,6 +16,9 @@ TEMPLATES: dict[str, str] = {
         "Ответьте на это сообщение (reply)."
     ),
     "ask_empty": "Нужен текст запроса или reply на сообщение клиента",
+    "ask_accepted": "Запрос принят",
+    "ask_client_no_price": "Цены в прайсе нет",
+    "ask_client_partial_no_price": "Не по всем позициям есть цена в прайсе",
     "ask_sent": "Запрос #{request_id} отправлен",
     "ask_price_list_answered": (
         "Запрос #{request_id}: цена из утверждённого прайса отправлена клиенту. "
@@ -30,7 +33,7 @@ TEMPLATES: dict[str, str] = {
         "Запросы {request_ids}: цены из утверждённого прайса отправлены клиенту."
     ),
     "ask_lookup_miss": (
-        "Цена в прайсе не найдена — клиенту ничего не отправлено:\n{lines_block}"
+        "Цена в прайсе не найдена:\n{lines_block}"
     ),
     "ask_lookup_miss_line": "#{request_id}: {source_text}\nПричина: {reason_text}",
     "price_lookup_done": (

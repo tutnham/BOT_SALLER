@@ -37,7 +37,7 @@ from app.services.price_service import lookup_approved_price_list
 from app.services.product_classifier import resolve_product_category, split_positions
 from app.services.routing_service import resolve_rfq_targets
 from app.services.supplier_delivery import deliver, is_queued, is_sent
-from app.telegram.client import TelegramClientProtocol
+from app.telegram.client import TelegramClientProtocol, TelegramSendError
 from app.telegram.keyboards import CallbackData, button, inline_keyboard
 from app.templates.messages_ru import render_template
 
@@ -52,6 +52,16 @@ OPEN_REQUEST_STATUSES: Final[tuple[RequestStatus, ...]] = (
     RequestStatus.bargaining,
     RequestStatus.needs_recheck,
 )
+
+
+async def _send_client_line(
+    telegram: TelegramClientProtocol, chat_id: int, text: str
+) -> None:
+    """Текст только в чат, где набрали команду. Сбой не отменяет заявку."""
+    try:
+        await telegram.send_message(int(chat_id), text)
+    except TelegramSendError as exc:
+        logger.warning("client ask notice failed chat_id={}: {}", chat_id, exc)
 
 
 def lookup_miss_keyboard(miss_requests: list[Request]) -> dict:
@@ -348,6 +358,12 @@ async def create_request(
 
     await commit_or_flush(session)
 
+    client_chat = int(reply_chat_id if reply_chat_id is not None else group_chat_id)
+    if rfq_off and created:
+        await _send_client_line(
+            telegram, client_chat, render_template("ask_accepted")
+        )
+
     for request in created:
         category = str((request.normalized_json or {}).get("category") or "unknown")
         if rfq_off:
@@ -417,7 +433,12 @@ async def create_request(
             )
 
     if rfq_off:
-        # Итоговый ответ сотруднику: цены из прайса или сводка промахов с кнопками.
+        # Клиенту — короткая фраза. Причина и кнопки только сотруднику и операторам.
+        published = [
+            item
+            for item in created
+            if item.price_state == RequestPriceState.published
+        ]
         if misses:
             await record_lookup_misses(session, telegram, misses)
             lines_block = "\n".join(
@@ -436,11 +457,17 @@ async def create_request(
                 text=render_template("ask_lookup_miss", lines_block=lines_block),
                 telegram=telegram,
                 reply_markup=lookup_miss_keyboard([item for item, _ in misses]),
-                reply_chat_id=reply_chat_id,
             )
-        elif created and all(
-            item.price_state == RequestPriceState.published for item in created
-        ):
+            await _send_client_line(
+                telegram,
+                client_chat,
+                render_template(
+                    "ask_client_no_price"
+                    if not published
+                    else "ask_client_partial_no_price"
+                ),
+            )
+        elif created and published and len(published) == len(created):
             if len(created) == 1:
                 ack = render_template("ask_price_list_answered", request_id=created[0].id)
             else:
@@ -452,7 +479,10 @@ async def create_request(
                 client_group_id=group_chat_id,
                 text=ack,
                 telegram=telegram,
-                reply_chat_id=reply_chat_id,
+            )
+        elif created:
+            await _send_client_line(
+                telegram, client_chat, render_template("ask_client_no_price")
             )
 
     await session.flush()

@@ -510,8 +510,15 @@ async def test_ask_in_client_chat_replies_in_that_chat(
     finally:
         set_llm_client(None)
     group = [item for item in mock_telegram.sent if item[0] == seed_group_chat_id]
-    assert len(group) == 1
-    assert "утверждённого прайса" in group[0][1]
+    assert [text for _chat, text, _markup in group] == ["Запрос принят"]
+    assert all("утверждённого прайса" not in text for _chat, text, _markup in group)
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.chat_id == seed_group_chat_id)
+        )
+    ).all()
+    assert len(rows) == 1
+    assert rows[0].text == "По вашему запросу\nЦена: 100500 ₽"
 
 
 @pytest.mark.asyncio

@@ -112,7 +112,15 @@ async def test_confirm_miss_records_lookup_counter(
         set_llm_client(None)
 
     assert result == "ok"
-    assert any("Цена в прайсе не найдена" in text for _chat, text, _m in telegram.sent)
+    client_lines = [
+        text for chat, text, _m in telegram.sent if chat == seed_client_group.chat_id
+    ]
+    assert "Цены в прайсе нет" in client_lines
+    assert all("Причина:" not in text for text in client_lines)
+    assert any(
+        "Цена в прайсе не найдена" in text and chat != seed_client_group.chat_id
+        for chat, text, _m in telegram.sent
+    )
     counts = await price_lookup_miss_counts(db_session)
     assert counts["no_approved_price_list"] == 1
     assert any("[ALERT]" in text for _chat, text, _m in telegram.sent)
