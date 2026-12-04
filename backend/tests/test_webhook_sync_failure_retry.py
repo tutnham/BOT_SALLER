@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -53,6 +53,31 @@ async def _defer_other_inbox_rows(db_session: AsyncSession, keep_update_id: int)
             row.next_attempt_at = future
             row.leased_until = future
     await db_session.flush()
+
+
+@pytest.mark.asyncio
+async def test_failed_transcript_does_not_abort_group_command(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def poison(session: AsyncSession, **kwargs: object) -> None:
+        try:
+            await session.execute(text("SELECT 1 / 0"))
+        except Exception:
+            return
+
+    monkeypatch.setattr(webhook_router, "record_client_group_message", poison)
+    status = await webhook_router._route_message(
+        db_session,
+        {
+            "message_id": 429,
+            "text": "/start@Rabotyaga_Linktech_bot",
+            "chat": {"id": -1004446062421, "type": "supergroup"},
+            "from": {"id": 369482357},
+        },
+    )
+    assert status == "ignored"
+    assert await db_session.scalar(text("SELECT 42")) == 42
 
 
 @pytest.mark.asyncio

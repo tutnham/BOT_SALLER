@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -134,6 +135,21 @@ def _mentions_bot(message: dict[str, Any]) -> bool:
     return False
 
 
+async def _record_group_transcript(session: AsyncSession, **kwargs: Any) -> None:
+    """Keep a missing transcript table from aborting the command transaction."""
+    nested = await session.begin_nested()
+    try:
+        await record_client_group_message(session, **kwargs)
+        # The insert catches its own error and leaves Postgres aborted.
+        await session.execute(text("SELECT 1"))
+        await nested.commit()
+    except Exception:
+        await nested.rollback()
+        logger.warning(
+            "client transcript inbound failed chat_id={}", kwargs.get("chat_id")
+        )
+
+
 def _is_nl_gated_group_message(message: dict[str, Any]) -> bool:
     """Privacy-Mode-safe gate for NL synonyms: reply-to-bot or @mention."""
     text = _message_text(message)
@@ -153,7 +169,7 @@ async def _route_message(
     # waiting-state input and anonymous/media posts. The service checks scope
     # inside a savepoint, so an optional transcript failure cannot poison dispatch.
     if chat_type in _GROUP_TYPES and chat.get("id") is not None:
-        await record_client_group_message(
+        await _record_group_transcript(
             session, chat_id=int(chat["id"]), message=message, text=text,
         )
     from_user = message.get("from") or {}
@@ -469,7 +485,7 @@ async def _route_update(
     if edited is not None:
         chat = edited.get("chat") or {}
         if (chat.get("type") or chat.get("chat_type")) in _GROUP_TYPES and chat.get("id") is not None:
-            await record_client_group_message(
+            await _record_group_transcript(
                 session, chat_id=int(chat["id"]), message=edited,
                 text=_message_text(edited), edited=True,
             )
