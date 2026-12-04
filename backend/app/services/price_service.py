@@ -2164,6 +2164,19 @@ async def rebuild_today_draft(
     )
 
 
+def format_regex_fallback_alert(posts: int, rows: int) -> str:
+    """Короткий алерт: посты с числами, строки резерва и что с ними стало."""
+    if rows:
+        tail = f"Строк резерва: {rows} — проверьте черновик до утверждения."
+    else:
+        tail = "Строк резерва: 0 — в черновик не попали."
+    return (
+        "[ALERT] LLM не отдал цены\n"
+        f"Постов с числами как цены: {posts}\n"
+        f"{tail}"
+    )
+
+
 async def report_parse_fallback(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
@@ -2179,8 +2192,10 @@ async def report_parse_fallback(
         [
             Reason(
                 "llm_skipped_price_like_posts",
-                f"постов: {parse_stats.llm_empty_with_tokens}, "
-                f"строк без LLM: {parse_stats.regex_fallback_rows}",
+                text=format_regex_fallback_alert(
+                    parse_stats.llm_empty_with_tokens,
+                    parse_stats.regex_fallback_rows,
+                ),
             )
         ],
         template="alert_regex_fallback",

@@ -21,6 +21,7 @@ from app.services.price_service import (
     build_draft_items,
     build_morning_price,
     build_review_sources,
+    format_regex_fallback_alert,
     format_review_sources_lines,
     insert_raw_price,
     parse_pending_raw_prices,
@@ -152,6 +153,15 @@ async def test_fallback_row_aggregates_with_regex_flag(
     assert "⚠ без LLM" in lines
 
 
+def test_regex_fallback_alert_zero_rows_says_draft_missed() -> None:
+    text = format_regex_fallback_alert(2, 0)
+    assert text == (
+        "[ALERT] LLM не отдал цены\n"
+        "Постов с числами как цены: 2\n"
+        "Строк резерва: 0 — в черновик не попали."
+    )
+
+
 @pytest.mark.asyncio
 async def test_report_parse_fallback_alerts_and_counts(
     db_session: AsyncSession,
@@ -162,8 +172,8 @@ async def test_report_parse_fallback_alerts_and_counts(
     await report_parse_fallback(db_session, mock_telegram, stats)
 
     texts = [text for _chat_id, text, _markup in mock_telegram.sent]
-    assert any("похожие на цены" in text for text in texts)
-    assert any("постов: 3" in text for text in texts)
+    assert any(text == format_regex_fallback_alert(3, 2) for text in texts)
+    assert any("проверьте черновик" in text for text in texts)
 
     counts = await price_sanity_counts(db_session)
     assert counts["llm_skipped_price_like_posts"] == 3
@@ -223,4 +233,5 @@ async def test_morning_price_builds_draft_from_fallback(
     assert draft is not None
     assert draft.review_sources[0]["source"] == "regex"
     texts = [text for _chat_id, text, _markup in mock_telegram.sent]
-    assert any("похожие на цены" in text for text in texts)
+    assert any("Постов с числами как цены: 1" in text for text in texts)
+    assert any("проверьте черновик" in text for text in texts)

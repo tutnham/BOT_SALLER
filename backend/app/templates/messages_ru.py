@@ -388,11 +388,7 @@ TEMPLATES: dict[str, str] = {
         "Причины:\n{reason_block}\n"
         "Диагностика: «Меню» → «Прайс» → «Парсер»."
     ),
-    "alert_regex_fallback": (
-        "[ALERT] В постах каналов есть похожие на цены числа, но LLM не отдал цены.\n"
-        "{reason_block}\n"
-        "Строки взяты резервным парсером без LLM — проверьте черновик перед утверждением."
-    ),
+    "alert_regex_fallback": "{reason_block}",
     "alert_lookup_miss": (
         "[ALERT] Цена из утверждённого прайса не найдена.\n"
         "{reason_block}\n"

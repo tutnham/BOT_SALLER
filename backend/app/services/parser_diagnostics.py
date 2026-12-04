@@ -102,12 +102,17 @@ class Reason:
 
     code: str
     detail: str = ""
+    text: str = ""
 
     def line(self) -> str:
+        if self.text:
+            return self.text
         base = REASONS.get(self.code, self.code)
         return f"• {base} ({self.detail})" if self.detail else f"• {base}"
 
     def plain(self) -> str:
+        if self.text:
+            return self.text
         base = REASONS.get(self.code, self.code)
         return f"{base} ({self.detail})" if self.detail else base
 
