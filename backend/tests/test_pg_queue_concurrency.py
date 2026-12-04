@@ -191,6 +191,42 @@ async def test_blocked_user_inbox_is_not_replayed(
 
 
 @pytest.mark.asyncio
+async def test_transcript_import_inbox_is_not_replayed(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.telegram import webhook_dispatcher
+
+    calls = 0
+
+    async def _must_not_run(_session, _payload):
+        nonlocal calls
+        calls += 1
+
+    monkeypatch.setattr(webhook_dispatcher, "process_telegram_update", _must_not_run)
+    db_session.add(
+        WebhookInbox(
+            tg_update_id=930013,
+            payload={"update_id": 930013, "message": {"text": "/start"}},
+            status=WebhookInboxStatus.pending.value,
+            last_error=(
+                "ImportError: cannot import name 'record_direct_delivery' "
+                "from 'app.services.client_transcript_service'"
+            ),
+        )
+    )
+    await db_session.flush()
+
+    assert await process_inbox_batch(db_session, worker_id="import-replay") == 0
+    assert calls == 0
+    row = await db_session.scalar(
+        select(WebhookInbox).where(WebhookInbox.tg_update_id == 930013)
+    )
+    assert row is not None
+    assert row.status == WebhookInboxStatus.dead.value
+
+
+@pytest.mark.asyncio
 async def test_handler_partial_commit_does_not_mark_update_done(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,

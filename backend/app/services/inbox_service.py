@@ -98,6 +98,13 @@ def _backoff_seconds(attempts: int) -> int:
     return int(min(300, 2 ** min(attempts, 8)))
 
 
+def _must_not_replay(last_error: str | None) -> bool:
+    """Чат недоступен или отправка уже прошла, а упал только журнал."""
+    if _is_permanent_delivery_error(last_error):
+        return True
+    return "record_direct_delivery" in (last_error or "")
+
+
 async def process_inbox_batch(
     session: AsyncSession,
     *,
@@ -138,7 +145,7 @@ async def _process_inbox_row(session: AsyncSession, inbox_id: int) -> int:
     pause = get_settings().worker_test_pause_seconds
     if pause > 0:
         await asyncio.sleep(pause)
-    if _is_permanent_delivery_error(row.last_error):
+    if _must_not_replay(row.last_error):
         # Уже знаем, что чат недоступен. Повтор снова выполнит старую команду.
         row.status = WebhookInboxStatus.dead.value
         row.lease_owner = None
@@ -187,7 +194,7 @@ async def _record_inbox_failure(
     row.last_error = f"{type(exc).__name__}: {exc}"[:2000]
     row.lease_owner = None
     row.leased_until = None
-    if _is_permanent_delivery_error(row.last_error) or row.attempts >= settings.worker_max_attempts:
+    if _must_not_replay(row.last_error) or row.attempts >= settings.worker_max_attempts:
         row.status = WebhookInboxStatus.dead.value
         logger.error(
             "webhook_inbox dead id={} update_id={} err={}",

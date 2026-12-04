@@ -31,6 +31,23 @@ def outbox_delivery_context() -> Iterator[None]:
         _outbox_delivery.reset(token)
 
 
+async def _record_direct_delivery_best_effort(
+    *,
+    chat_id: int,
+    tg_message_id: int,
+    text: str,
+) -> None:
+    """Telegram already accepted the message. A transcript failure must not resend it."""
+    try:
+        from app.services.client_transcript_service import record_direct_delivery
+
+        await record_direct_delivery(
+            chat_id=chat_id, tg_message_id=tg_message_id, text=text,
+        )
+    except Exception:
+        logger.warning("direct delivery transcript skipped chat_id={}", chat_id)
+
+
 class TelegramSendError(Exception):
     """Raised when Telegram Bot API returns non-ok response."""
 
@@ -209,11 +226,7 @@ class TelegramClient:
         message_id = result.get("message_id")
         if message_id is not None and int(message_id) > 0:
             if not _outbox_delivery.get() and business_connection_id is None:
-                from app.services.client_transcript_service import (
-                    record_direct_delivery,
-                )
-
-                await record_direct_delivery(
+                await _record_direct_delivery_best_effort(
                     chat_id=chat_id, tg_message_id=int(message_id), text=text,
                 )
             return int(message_id)
@@ -278,9 +291,9 @@ class TelegramClient:
             return_result=False,
         )
         if not _outbox_delivery.get():
-            from app.services.client_transcript_service import record_direct_delivery
-
-            await record_direct_delivery(chat_id=chat_id, tg_message_id=message_id, text=text)
+            await _record_direct_delivery_best_effort(
+                chat_id=chat_id, tg_message_id=message_id, text=text,
+            )
 
     async def get_chat(self, chat_id: int) -> dict[str, Any] | None:
         """Return chat info or None if not accessible / not found."""

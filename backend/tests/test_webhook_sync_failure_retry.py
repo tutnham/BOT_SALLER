@@ -113,6 +113,33 @@ async def test_sync_blocked_user_is_not_requeued(
 
 
 @pytest.mark.asyncio
+async def test_sync_transcript_import_is_not_requeued(
+    db_session: AsyncSession,
+    webhook_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _missing(_session, _payload):
+        raise ImportError(
+            "cannot import name 'record_direct_delivery' "
+            "from 'app.services.client_transcript_service'"
+        )
+
+    monkeypatch.setattr(webhook_router, "_route_update", _missing)
+    update_id = next_tg_update_id()
+    body = await _post_update(webhook_client, update_id)
+    assert body["status"] == "error"
+
+    row = await db_session.scalar(
+        select(WebhookInbox).where(WebhookInbox.tg_update_id == update_id)
+    )
+    assert row is None
+    logged = await db_session.scalar(
+        select(UpdateLog).where(UpdateLog.tg_update_id == update_id)
+    )
+    assert logged is not None
+
+
+@pytest.mark.asyncio
 async def test_sync_failure_retry_succeeds_via_inbox(
     db_session: AsyncSession,
     webhook_client: AsyncClient,

@@ -33,6 +33,27 @@ async def test_telegram_client_retries_after_429() -> None:
 
 
 @pytest.mark.asyncio
+async def test_send_message_survives_missing_transcript_hook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.services.client_transcript_service as transcript
+
+    monkeypatch.delattr(transcript, "record_direct_delivery", raising=False)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code=200,
+            json={"ok": True, "result": {"message_id": 77}},
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = TelegramClient(bot_token="token", http_client=http_client)
+        message_id = await client.send_message(-100, "hello")
+    assert message_id == 77
+
+
+@pytest.mark.asyncio
 async def test_telegram_client_raises_on_invalid_json_error_response() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

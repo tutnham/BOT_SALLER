@@ -538,7 +538,7 @@ async def telegram_webhook(
         # Чат недоступен навсегда: повтор снова выполнит ту же команду.
         from app.services.outbox_service import _is_permanent_delivery_error
 
-        if _is_permanent_delivery_error(str(exc)):
+        if _is_permanent_delivery_error(str(exc)) or "record_direct_delivery" in str(exc):
             return {"status": "error"}
         # A2: не теряем обновление в sync-режиме — снимаем отметку и кладём
         # payload в webhook_inbox для повтора воркером/inline-циклом (далее DLQ).
