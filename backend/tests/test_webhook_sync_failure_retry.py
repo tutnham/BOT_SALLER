@@ -85,6 +85,34 @@ async def test_sync_failure_enqueues_inbox_and_clears_update_log(
 
 
 @pytest.mark.asyncio
+async def test_sync_blocked_user_is_not_requeued(
+    db_session: AsyncSession,
+    webhook_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.telegram.client import TelegramSendError
+
+    async def _blocked(_session, _payload):
+        raise TelegramSendError(
+            "Forbidden: bot was blocked by the user", status_code=403
+        )
+
+    monkeypatch.setattr(webhook_router, "_route_update", _blocked)
+    update_id = next_tg_update_id()
+    body = await _post_update(webhook_client, update_id)
+    assert body["status"] == "error"
+
+    row = await db_session.scalar(
+        select(WebhookInbox).where(WebhookInbox.tg_update_id == update_id)
+    )
+    assert row is None
+    logged = await db_session.scalar(
+        select(UpdateLog).where(UpdateLog.tg_update_id == update_id)
+    )
+    assert logged is not None
+
+
+@pytest.mark.asyncio
 async def test_sync_failure_retry_succeeds_via_inbox(
     db_session: AsyncSession,
     webhook_client: AsyncClient,

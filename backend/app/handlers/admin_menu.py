@@ -222,13 +222,16 @@ async def handle_admin_callback(
         await _dispatch_callback(session, cd, owner_id, chat_id, message_id, telegram)
     except Exception as exc:
         logger.warning("Admin callback failed owner_id={} cd={}: {}", owner_id, cd, exc)
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_error", detail="операция не выполнена"),
-            message_id=message_id,
-            markup=inline_keyboard([[menu_button("В меню", "main_menu")]]),
-        )
+        try:
+            await _send_or_edit(
+                telegram,
+                chat_id=chat_id,
+                text=render_template("admin_error", detail="операция не выполнена"),
+                message_id=message_id,
+                markup=inline_keyboard([[menu_button("В меню", "main_menu")]]),
+            )
+        except TelegramSendError:
+            logger.warning("admin error notice dropped owner_id={}", owner_id)
         return "error"
     return "ok"
 

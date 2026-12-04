@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import get_settings
 from app.db.models import WebhookInbox, WebhookInboxStatus
 from app.db.unit_of_work import caller_owns_transaction
+from app.services.outbox_service import _is_permanent_delivery_error
 from app.services.queue_claim import claim_rows
 from app.utils.idempotency import is_duplicate_update, mark_update_processed
 
@@ -137,6 +138,13 @@ async def _process_inbox_row(session: AsyncSession, inbox_id: int) -> int:
     pause = get_settings().worker_test_pause_seconds
     if pause > 0:
         await asyncio.sleep(pause)
+    if _is_permanent_delivery_error(row.last_error):
+        # Уже знаем, что чат недоступен. Повтор снова выполнит старую команду.
+        row.status = WebhookInboxStatus.dead.value
+        row.lease_owner = None
+        row.leased_until = None
+        await session.commit()
+        return 0
     token = caller_owns_transaction.set(True)
     try:
         if await is_duplicate_update(session, int(row.tg_update_id)):
@@ -179,7 +187,7 @@ async def _record_inbox_failure(
     row.last_error = f"{type(exc).__name__}: {exc}"[:2000]
     row.lease_owner = None
     row.leased_until = None
-    if row.attempts >= settings.worker_max_attempts:
+    if _is_permanent_delivery_error(row.last_error) or row.attempts >= settings.worker_max_attempts:
         row.status = WebhookInboxStatus.dead.value
         logger.error(
             "webhook_inbox dead id={} update_id={} err={}",

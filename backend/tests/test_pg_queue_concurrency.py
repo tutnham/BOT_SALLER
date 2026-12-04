@@ -139,6 +139,58 @@ async def test_inbox_failure_before_commit_keeps_update(
 
 
 @pytest.mark.asyncio
+async def test_blocked_user_inbox_is_not_replayed(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.telegram import webhook_dispatcher
+
+    calls = 0
+
+    async def _blocked(_session, _payload):
+        nonlocal calls
+        calls += 1
+        raise TelegramSendError(
+            "Forbidden: bot was blocked by the user", status_code=403
+        )
+
+    monkeypatch.setattr(webhook_dispatcher, "process_telegram_update", _blocked)
+    db_session.add(
+        WebhookInbox(
+            tg_update_id=930011,
+            payload={"update_id": 930011, "callback_query": {"id": "old"}},
+            status=WebhookInboxStatus.pending.value,
+            last_error="TelegramSendError: Forbidden: bot was blocked by the user",
+        )
+    )
+    await db_session.flush()
+
+    assert await process_inbox_batch(db_session, worker_id="blocked-replay") == 0
+    assert calls == 0
+    row = await db_session.scalar(
+        select(WebhookInbox).where(WebhookInbox.tg_update_id == 930011)
+    )
+    assert row is not None
+    assert row.status == WebhookInboxStatus.dead.value
+
+    db_session.add(
+        WebhookInbox(
+            tg_update_id=930012,
+            payload={"update_id": 930012},
+            status=WebhookInboxStatus.pending.value,
+        )
+    )
+    await db_session.flush()
+    assert await process_inbox_batch(db_session, worker_id="blocked-first") == 0
+    assert calls == 1
+    fresh = await db_session.scalar(
+        select(WebhookInbox).where(WebhookInbox.tg_update_id == 930012)
+    )
+    assert fresh is not None
+    assert fresh.status == WebhookInboxStatus.dead.value
+
+
+@pytest.mark.asyncio
 async def test_handler_partial_commit_does_not_mark_update_done(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
