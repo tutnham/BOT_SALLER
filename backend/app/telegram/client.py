@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from typing import Any, Protocol
 
 import httpx
@@ -15,6 +18,17 @@ from app.telegram.throttle import throttle_send
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
 MAX_ATTEMPTS = 4
+_outbox_delivery: ContextVar[bool] = ContextVar("telegram_outbox_delivery", default=False)
+
+
+@contextmanager
+def outbox_delivery_context() -> Iterator[None]:
+    """Outbox persists the transcript with its delivery state, not in the API hook."""
+    token = _outbox_delivery.set(True)
+    try:
+        yield
+    finally:
+        _outbox_delivery.reset(token)
 
 
 class TelegramSendError(Exception):
@@ -66,6 +80,15 @@ class TelegramClientProtocol(Protocol):
         """Return chat info or None if not accessible."""
         ...
 
+    async def set_my_commands(
+        self,
+        commands: list[dict[str, str]],
+        *,
+        scope: dict[str, Any] | None = None,
+    ) -> None:
+        """Register the slash-command menu for a chat or the default scope."""
+        ...
+
 
 class TelegramClient:
     """Async wrapper around Bot API methods used by Zakupki-Bot."""
@@ -110,7 +133,9 @@ class TelegramClient:
                 try:
                     response = await self._http.post(url, json=payload)
                 except httpx.HTTPError as exc:
-                    if attempt >= MAX_ATTEMPTS:
+                    # sendMessage has no Telegram-side idempotency token. A lost
+                    # response may already have delivered it: never retry blindly.
+                    if method == "sendMessage" or attempt >= MAX_ATTEMPTS:
                         raise TelegramSendError(
                             f"transport_error:{type(exc).__name__}",
                             status_code=None,
@@ -138,7 +163,9 @@ class TelegramClient:
                     return api_data
 
                 retry_after = _extract_retry_after_seconds(api_data)
-                can_retry = response.status_code in {429, 500, 502, 503, 504}
+                can_retry = response.status_code == 429 or (
+                    method != "sendMessage" and response.status_code in {500, 502, 503, 504}
+                )
                 if can_retry and attempt < MAX_ATTEMPTS:
                     base_wait = retry_after if retry_after is not None else 0.3 * (2 ** (attempt - 1))
                     await asyncio.sleep(min(8.0, base_wait + random.uniform(0.0, 0.15)))
@@ -180,7 +207,15 @@ class TelegramClient:
         if not isinstance(result, dict):
             raise TelegramSendError("telegram_empty_send_result")
         message_id = result.get("message_id")
-        if message_id is not None:
+        if message_id is not None and int(message_id) > 0:
+            if not _outbox_delivery.get() and business_connection_id is None:
+                from app.services.client_transcript_service import (
+                    record_direct_delivery,
+                )
+
+                await record_direct_delivery(
+                    chat_id=chat_id, tg_message_id=int(message_id), text=text,
+                )
             return int(message_id)
         ephemeral_id = result.get("ephemeral_message_id")
         if ephemeral_id is not None:
@@ -242,6 +277,10 @@ class TelegramClient:
             throttle_chat_id=None,
             return_result=False,
         )
+        if not _outbox_delivery.get():
+            from app.services.client_transcript_service import record_direct_delivery
+
+            await record_direct_delivery(chat_id=chat_id, tg_message_id=message_id, text=text)
 
     async def get_chat(self, chat_id: int) -> dict[str, Any] | None:
         """Return chat info or None if not accessible / not found."""
@@ -277,6 +316,26 @@ class TelegramClient:
             return_result=False,
         )
 
+    async def set_my_commands(
+        self,
+        commands: list[dict[str, str]],
+        *,
+        scope: dict[str, Any] | None = None,
+    ) -> None:
+        """setMyCommands. Network errors are logged and not raised."""
+        payload: dict[str, Any] = {"commands": commands}
+        if scope is not None:
+            payload["scope"] = scope
+        try:
+            await self._request(
+                "setMyCommands",
+                payload,
+                throttle_chat_id=None,
+                return_result=False,
+            )
+        except TelegramSendError as exc:
+            logger.warning("setMyCommands failed detail={}", exc.description)
+
 
 def _is_stale_callback_error(exc: TelegramSendError) -> bool:
     description = (exc.description or "").lower()
@@ -309,14 +368,30 @@ def _extract_retry_after_seconds(payload: dict[str, Any]) -> float | None:
 
 
 _client: TelegramClient | TelegramClientProtocol | None = None
+_client_override: ContextVar[TelegramClientProtocol | None] = ContextVar(
+    "telegram_client_override",
+    default=None,
+)
 
 
 def get_telegram_client() -> TelegramClientProtocol:
     """Return shared Telegram client (lazy singleton)."""
+    current = _client_override.get()
+    if current is not None:
+        return current
     global _client
     if _client is None:
         _client = TelegramClient()
     return _client
+
+
+def push_telegram_client(client: TelegramClientProtocol) -> Token[TelegramClientProtocol | None]:
+    """Per-task override. Does not touch the process-wide singleton."""
+    return _client_override.set(client)
+
+
+def reset_telegram_client(token: Token[TelegramClientProtocol | None]) -> None:
+    _client_override.reset(token)
 
 
 def set_telegram_client(

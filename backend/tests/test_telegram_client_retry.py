@@ -49,6 +49,23 @@ async def test_telegram_client_raises_on_invalid_json_error_response() -> None:
 
 
 @pytest.mark.asyncio
+async def test_set_my_commands_swallows_api_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code=400,
+            json={"ok": False, "description": "Bad Request: chat not found"},
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        client = TelegramClient(bot_token="token", http_client=http_client)
+        await client.set_my_commands(
+            [{"command": "menu", "description": "Меню"}],
+            scope={"type": "chat", "chat_id": 1},
+        )
+
+
+@pytest.mark.asyncio
 async def test_answer_callback_query_ignores_stale_query() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

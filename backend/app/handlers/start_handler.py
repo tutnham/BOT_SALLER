@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Supplier, SupplierBindToken
 from app.services import admin_service
 from app.telegram.client import TelegramClientProtocol
-from app.telegram.home_buttons import EMP_MENU, OWNER_MENU
-from app.telegram.keyboards import reply_keyboard
+from app.config import get_settings
+from app.telegram.home_buttons import bot_commands, home_keyboard
 from app.templates.messages_ru import render_template
 from app.utils.telegram import extract_message_text
 from app.utils.whitelist import (
@@ -98,10 +98,11 @@ async def handle_start(
     if owner is not None:
         owner.dm_ok = True
         await session.flush()
+        await _publish_home(telegram, cid, "owner")
         await telegram.send_message(
             cid,
             render_template("owner_start_ok"),
-            reply_markup=reply_keyboard([[OWNER_MENU]]),
+            reply_markup=home_keyboard("owner", get_settings().supplier_rfq_enabled),
         )
         from app.handlers.admin_menu import _send_main_menu
 
@@ -117,14 +118,22 @@ async def handle_start(
 
     employee = await get_employee_by_telegram_id(session, tid, require_active=True)
     if employee is not None:
+        await _publish_home(telegram, cid, "employee")
         await telegram.send_message(
             cid,
             render_template("employee_start_ok"),
-            reply_markup=reply_keyboard([[EMP_MENU]]),
+            reply_markup=home_keyboard("employee", get_settings().supplier_rfq_enabled),
         )
         return "ok"
 
     return "ignored"
+
+
+async def _publish_home(telegram: TelegramClientProtocol, chat_id: int, role: str) -> None:
+    await telegram.set_my_commands(
+        bot_commands(role),
+        scope={"type": "chat", "chat_id": chat_id},
+    )
 
 
 async def _notify_owner_bind_result(

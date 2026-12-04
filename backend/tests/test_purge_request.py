@@ -252,13 +252,15 @@ async def test_employee_purge_request_ignored(
     webhook_client: AsyncClient,
     webhook_headers: dict[str, str],
     seed_employee: Employee,
+    mock_telegram,
 ) -> None:
     resp = await webhook_client.post(
         "/telegram/webhook",
         json=_owner_message(505, "/purge_request 1", owner_id=seed_employee.telegram_id),
         headers=webhook_headers,
     )
-    assert resp.json()["status"] == "ignored"
+    assert resp.json()["status"] == "ok"
+    assert any("Такой команды нет" in text for _, text, _ in mock_telegram.sent)
 
 
 @pytest.mark.asyncio

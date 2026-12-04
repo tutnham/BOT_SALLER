@@ -56,7 +56,14 @@ async def test_owner_start_sets_dm_ok(
         for row in markup["keyboard"]
         for button in row
     ]
-    assert labels == ["Меню"]
+    assert labels == [
+        "Меню",
+        "Заявки",
+        "Отчёт за день",
+        "Закупки",
+        "Наценки",
+        "Помощь",
+    ]
     assert markup.get("one_time_keyboard") is False
     assert markup.get("is_persistent") is True
 

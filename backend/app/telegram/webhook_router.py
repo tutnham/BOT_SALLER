@@ -31,9 +31,20 @@ from app.services.alert_service import send_admin_alert
 from app.services.client_transcript_service import record_client_group_message
 from app.services.price_service import is_price_command_chat
 from app.services.routing_service import chat_role
-from app.telegram.client import get_telegram_client
+from app.telegram.client import (
+    TelegramClientProtocol,
+    get_telegram_client,
+    push_telegram_client,
+    reset_telegram_client,
+)
 from app.telegram.deps import verify_telegram_secret_token
-from app.telegram.home_buttons import EMPLOYEE_BUTTONS, OWNER_BUTTONS, OWNER_MENU
+from app.telegram.home_buttons import (
+    EMPLOYEE_BUTTONS,
+    HELP_BUTTON,
+    OWNER_BUTTONS,
+    OWNER_MENU,
+    OWNER_REQUESTS,
+)
 from app.telegram.keyboards import CallbackData
 from app.templates.messages_ru import render_template
 from app.utils.idempotency import is_duplicate_update, mark_update_processed
@@ -46,6 +57,22 @@ from app.utils.whitelist import (
 )
 
 _PRICE_COMMAND_PREFIXES = ("/approve_price", "/reject_price")
+_OWNER_TYPED_SLASH = ("/markup", "/supplier_cat", "/bind")
+
+
+class _CallbackTracker:
+    """Counts answerCallbackQuery so a missed handler still stops the spinner."""
+
+    def __init__(self, inner: TelegramClientProtocol) -> None:
+        self._inner = inner
+        self.answered = False
+
+    async def answer_callback_query(self, *args: Any, **kwargs: Any) -> None:
+        self.answered = True
+        await self._inner.answer_callback_query(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 router = APIRouter(prefix="/telegram", tags=["telegram"])
 _GROUP_TYPES = frozenset({"group", "supergroup"})
@@ -57,6 +84,7 @@ class TelegramWebhookUpdate(BaseModel):
     model_config = ConfigDict(extra="allow")
     update_id: int | None = None
     message: dict[str, Any] | None = None
+    edited_message: dict[str, Any] | None = None
     callback_query: dict[str, Any] | None = None
     my_chat_member: dict[str, Any] | None = None
     business_connection: dict[str, Any] | None = None
@@ -66,7 +94,7 @@ class TelegramWebhookUpdate(BaseModel):
 
 
 def _get_message(update: dict[str, Any]) -> dict[str, Any] | None:
-    """Return ``message`` only; ``edited_message`` is ignored in Phase 1."""
+    """Edits are transcribed separately, never redispatched as commands."""
     return update.get("message")
 
 
@@ -121,6 +149,13 @@ async def _route_message(
     chat = message.get("chat") or {}
     chat_type = chat.get("chat_type") or chat.get("type")
     text = _message_text(message)
+    # Capture before every dispatch gate, including commands, mentions, replies,
+    # waiting-state input and anonymous/media posts. The service checks scope
+    # inside a savepoint, so an optional transcript failure cannot poison dispatch.
+    if chat_type in _GROUP_TYPES and chat.get("id") is not None:
+        await record_client_group_message(
+            session, chat_id=int(chat["id"]), message=message, text=text,
+        )
     from_user = message.get("from") or {}
     from_id = from_user.get("id")
     if from_id is None:
@@ -156,10 +191,6 @@ async def _route_message(
                 or waiting
             ):
                 return await handle_employee_message(session, message, telegram=telegram)
-            if get_settings().miniapp_enabled:
-                await record_client_group_message(
-                    session, chat_id=int(chat_id), message=message, text=text
-                )
             return "ignored"
         if role == "supplier_chat":
             if not get_settings().supplier_rfq_enabled:
@@ -191,6 +222,7 @@ async def _route_message(
 
         if await is_owner(session, int(from_id)):
             if text in OWNER_BUTTONS and not text.startswith("/"):
+                await admin_service.clear_dialog(session, int(from_id))
                 if text == OWNER_MENU:
                     return await handle_admin_message(session, message, telegram=telegram)
                 from app.handlers.owner_commands import (
@@ -232,8 +264,35 @@ async def _route_message(
                         session, chat_id=int(chat["id"]), telegram=telegram
                     )
                     return "ok"
+                if text == OWNER_REQUESTS:
+                    from app.handlers.admin_menu import _send_request_list
+
+                    await _send_request_list(
+                        session, telegram, int(chat["id"]), 0
+                    )
+                    return "ok"
+                if text == HELP_BUTTON:
+                    help_key = (
+                        "help_rfq_off"
+                        if not get_settings().supplier_rfq_enabled
+                        else "help"
+                    )
+                    await telegram.send_message(
+                        int(chat["id"]), render_template(help_key)
+                    )
+                    return "ok"
+            if text.startswith("/menu") or text.startswith("/admin") or text.startswith("/help"):
+                await admin_service.clear_dialog(session, int(from_id))
             if text.startswith("/menu") or text.startswith("/admin"):
                 return await handle_admin_message(session, message, telegram=telegram)
+            if text.startswith("/help"):
+                help_key = (
+                    "help_rfq_off"
+                    if not get_settings().supplier_rfq_enabled
+                    else "help"
+                )
+                await telegram.send_message(int(chat["id"]), render_template(help_key))
+                return "ok"
             if text.startswith("/set_llm_price"):
                 return await handle_set_llm_price(session, message, telegram=telegram)
             if text.startswith("/purge_request") or text.startswith("/purge_old"):
@@ -241,7 +300,11 @@ async def _route_message(
             if text.startswith("/report") or text.startswith("/stats"):
                 return await handle_owner_message(session, message, telegram=telegram)
             if text.startswith("/"):
-                # any unrecognized slash command from owner also falls back to admin
+                if not text.startswith(_OWNER_TYPED_SLASH):
+                    await admin_service.clear_dialog(session, int(from_id))
+                    await telegram.send_message(
+                        int(chat["id"]), render_template("unknown_command")
+                    )
                 return await handle_admin_message(session, message, telegram=telegram)
             if await admin_service.get_dialog(session, int(from_id)) is not None:
                 return await handle_admin_message(session, message, telegram=telegram)
@@ -256,6 +319,26 @@ async def _route_callback(
     session: AsyncSession,
     callback_query: dict[str, Any],
 ) -> str:
+    raw = get_telegram_client()
+    tracker = _CallbackTracker(raw)
+    token = push_telegram_client(tracker)
+    try:
+        return await _dispatch_callback(session, callback_query)
+    finally:
+        reset_telegram_client(token)
+        if not tracker.answered:
+            callback_id = str(callback_query.get("id") or "")
+            if callback_id:
+                try:
+                    await raw.answer_callback_query(callback_id)
+                except Exception:
+                    logger.warning("callback answer failed id={}", callback_id)
+
+
+async def _dispatch_callback(
+    session: AsyncSession,
+    callback_query: dict[str, Any],
+) -> str:
     telegram = get_telegram_client()
     from_user = callback_query.get("from") or {}
     from_id = from_user.get("id")
@@ -263,10 +346,13 @@ async def _route_callback(
         return "ignored"
 
     cd = CallbackData.decode(callback_query.get("data"))
-    if cd is None:
-        return "ignored"
-
     callback_id = callback_query.get("id", "")
+    if cd is None:
+        if callback_id:
+            await telegram.answer_callback_query(
+                callback_id, text=render_template("button_stale")
+            )
+        return "ignored"
 
     if cd.namespace == "admin":
         if not await is_owner(session, int(from_id)):
@@ -307,6 +393,9 @@ async def _route_callback(
         from app.config import get_settings
 
         if not get_settings().supplier_rfq_enabled:
+            await telegram.answer_callback_query(
+                callback_id, text=render_template("rfq_disabled")[:200]
+            )
             return "ignored"
         from app.services.supplier_bind_session_service import (
             handle_supplier_bind_callback,
@@ -375,6 +464,16 @@ async def _route_update(
             update["deleted_business_messages"],
             telegram=get_telegram_client(),
         )
+
+    edited = update.get("edited_message")
+    if edited is not None:
+        chat = edited.get("chat") or {}
+        if (chat.get("type") or chat.get("chat_type")) in _GROUP_TYPES and chat.get("id") is not None:
+            await record_client_group_message(
+                session, chat_id=int(chat["id"]), message=edited,
+                text=_message_text(edited), edited=True,
+            )
+        return "ignored"
 
     message = _get_message(update)
     if message is not None:

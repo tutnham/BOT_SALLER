@@ -1018,6 +1018,12 @@ async def handle_employee_message(
             telegram=telegram,
         )
 
+    if text.startswith("/menu"):
+        from app.handlers.employee_home import _send_employee_menu
+
+        await _send_employee_menu(telegram, int(chat_id))
+        return "ok"
+
     if text.startswith("/cancel"):
         return await _handle_cancel(
             session,
@@ -1027,6 +1033,13 @@ async def handle_employee_message(
             is_private_chat=is_private_chat,
             telegram=telegram,
         )
+
+    if text.startswith("/") and not is_ask_command(message):
+        from app.handlers.employee_home import _send_employee_menu
+
+        await telegram.send_message(int(chat_id), render_template("unknown_command"))
+        await _send_employee_menu(telegram, int(chat_id))
+        return "ok"
 
     if not is_ask_command(message):
         return await _handle_nl_command(

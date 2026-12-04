@@ -153,6 +153,8 @@ class MockTelegramClient:
         self.business_connection_ids: list[str | None] = []
         self.answer_callbacks: list[tuple[str, str | None, bool]] = []
         self.edited: list[tuple[int, int, str, dict[str, Any] | None]] = []
+        self.commands: list[tuple[list[dict[str, str]], dict[str, Any] | None]] = []
+        self.fail_edit = False
         self.chats: dict[int, dict[str, Any]] = {}
         self.ephemeral_message_parameters: list[dict[str, Any] | None] = []
         self._next_id = 9000
@@ -192,7 +194,17 @@ class MockTelegramClient:
         parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
     ) -> None:
+        if self.fail_edit:
+            raise RuntimeError("edit failed")
         self.edited.append((chat_id, message_id, text, reply_markup))
+
+    async def set_my_commands(
+        self,
+        commands: list[dict[str, str]],
+        *,
+        scope: dict[str, Any] | None = None,
+    ) -> None:
+        self.commands.append((commands, scope))
 
     def set_chat(self, chat_id: int, info: dict[str, Any]) -> None:
         self.chats[chat_id] = info

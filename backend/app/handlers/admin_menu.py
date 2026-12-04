@@ -40,10 +40,11 @@ from app.telegram.client import (
     TelegramSendError,
     get_telegram_client,
 )
-from app.telegram.home_buttons import EMP_PENDING_REPLIES, OWNER_MENU
+from app.telegram.home_buttons import EMP_PENDING_REPLIES, OWNER_BUTTONS, OWNER_MENU
 from app.telegram.keyboards import (
     CallbackData,
     button,
+    cancel_row,
     inline_keyboard,
     menu_button,
     paginated_keyboard,
@@ -133,6 +134,31 @@ async def handle_admin_message(
         return "ignored"
 
     dialog = await admin_service.get_dialog(session, owner_id)
+    if dialog is not None and text in OWNER_BUTTONS:
+        await admin_service.clear_dialog(session, owner_id)
+        dialog = None
+    if dialog is not None and dialog.state in {"emp_await_ask", "emp_await_price"}:
+        from app.handlers.employee_home import handle_employee_home_text
+        from app.utils.whitelist import get_employee_by_telegram_id
+
+        employee = await get_employee_by_telegram_id(session, owner_id, require_active=True)
+        employee_id = employee.id if employee is not None else int(
+            (dialog.payload or {}).get("employee_id") or 0
+        )
+        if employee_id == 0:
+            await admin_service.clear_dialog(session, owner_id)
+            await telegram.send_message(chat_id, render_template("access_denied"))
+            return "ok"
+        await handle_employee_home_text(
+            session,
+            message,
+            chat_id=chat_id,
+            employee_id=employee_id,
+            telegram_id=owner_id,
+            is_private_chat=True,
+            telegram=telegram,
+        )
+        return "ok"
     if dialog is not None:
         return await _handle_dialog_text(
             session, dialog, owner_id, chat_id, message, telegram
@@ -216,6 +242,26 @@ async def _dispatch_callback(
     telegram: TelegramClientProtocol,
 ) -> None:
     action = cd.action
+    if action in {
+        "main_menu",
+        "price_hub",
+        "reports_hub",
+        "people_hub",
+        "settings_hub",
+        "employees",
+        "suppliers",
+        "supplier_detail",
+        "employee_detail",
+        "price_channels",
+        "publish_channels",
+        "parser",
+        "requests",
+        "dialog_cancel",
+    }:
+        await admin_service.clear_dialog(session, owner_id)
+    if action == "dialog_cancel":
+        await _send_main_menu(session, telegram, chat_id, message_id=message_id)
+        return
 
     if action == "main_menu":
         await _send_main_menu(session, telegram, chat_id, message_id=message_id)
@@ -387,6 +433,7 @@ async def _dispatch_callback(
         await telegram.send_message(
             chat_id,
             render_template("markup_add_enter_phrase"),
+            reply_markup=inline_keyboard([cancel_row("admin")]),
         )
         return
 
@@ -443,6 +490,7 @@ async def _dispatch_callback(
         await telegram.send_message(
             chat_id,
             render_template("markup_enter_amount", rule_label=label),
+            reply_markup=inline_keyboard([cancel_row("admin")]),
         )
         return
 
@@ -2785,6 +2833,7 @@ async def _handle_dialog_text(
         await telegram.send_message(
             chat_id,
             render_template("markup_add_enter_amount", rule_label=phrase[:80]),
+            reply_markup=inline_keyboard([cancel_row("admin")]),
         )
         return "ok"
 

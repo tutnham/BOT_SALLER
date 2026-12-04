@@ -119,14 +119,23 @@ async def handle_inbox_callback(
 ) -> str:
     from_user = callback_query.get("from") or {}
     telegram_id = int(from_user.get("id") or 0)
+    callback_id = callback_query.get("id", "")
     data = CallbackData.decode(callback_query.get("data"))
     if data is None or data.namespace != "inbox":
+        if callback_id:
+            await telegram.answer_callback_query(
+                callback_id, text=render_template("button_stale")
+            )
         return "ignored"
 
     owner = await get_owner_by_telegram_id(session, telegram_id)
     employee = await get_employee_by_telegram_id(session, telegram_id)
     if owner is None and employee is None:
+        await telegram.answer_callback_query(
+            callback_id, text=render_template("access_denied")
+        )
         return "ignored"
+    await telegram.answer_callback_query(callback_id)
 
     message = callback_query.get("message") or {}
     chat_id = int((message.get("chat") or {}).get("id") or 0)

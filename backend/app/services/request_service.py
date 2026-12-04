@@ -110,12 +110,14 @@ async def list_open_requests_for_employee(
     *,
     employee_id: int,
     limit: int = 8,
+    offset: int = 0,
 ) -> list[Request]:
     """Открытые заявки сотрудника — список для «Мои заявки» и для мини-аппа."""
     result = await session.execute(
         select(Request)
         .where(Request.employee_id == employee_id, Request.status.in_(OPEN_REQUEST_STATUSES))
         .order_by(Request.id.desc())
+        .offset(offset)
         .limit(limit)
     )
     return list(result.scalars().all())

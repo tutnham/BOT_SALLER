@@ -121,6 +121,11 @@ def menu_button(text: str, action: str, arg: int = 0, page: int = 0) -> dict[str
     return button(text, cd=CallbackData(namespace="admin", action=action, arg=arg, page=page))
 
 
+def cancel_row(namespace: str) -> list[dict[str, Any]]:
+    """Одна кнопка «Отмена»: callback ``namespace:dialog_cancel:0:0``."""
+    return [button("Отмена", cd=CallbackData(namespace=namespace, action="dialog_cancel"))]
+
+
 def reply_keyboard(rows: list[list[str]]) -> dict[str, Any]:
     """Persistent reply keyboard — always visible for predictable navigation."""
     return {
