@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import gzip
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from app.main import app
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "app" / "miniapp" / "web"
 ASSETS = ("index.html", "app.js", "styles.css")
-BUDGET_BYTES = 80 * 1024
+BUDGET_BYTES = 96 * 1024
+WIRE_BUDGET_BYTES = 40 * 1024
 
 
 @pytest_asyncio.fixture
@@ -65,5 +67,15 @@ async def test_paths_outside_the_allowlist_are_not_served(static_client: AsyncCl
 
 
 def test_first_load_stays_under_budget() -> None:
-    total = sum((WEB_DIR / name).stat().st_size for name in ASSETS)
-    assert total < BUDGET_BYTES, f"{total} bytes of {ASSETS}"
+    raw = sum((WEB_DIR / name).stat().st_size for name in ASSETS)
+    # Сырой размер — потолок редактируемости одного файла экрана; в сеть уходит gzip.
+    assert raw < BUDGET_BYTES, f"{raw} bytes of {ASSETS}"
+    wire = sum(len(gzip.compress((WEB_DIR / name).read_bytes())) for name in ASSETS)
+    assert wire < WIRE_BUDGET_BYTES, f"{wire} gzipped bytes of {ASSETS}"
+
+
+async def test_assets_are_served_compressed(static_client: AsyncClient) -> None:
+    resp = await static_client.get("/miniapp/app.js", headers={"Accept-Encoding": "gzip"})
+    assert resp.status_code == 200
+    assert resp.headers.get("content-encoding") == "gzip"
+    assert "async function screenHome" in resp.text

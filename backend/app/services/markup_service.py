@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -54,6 +55,29 @@ class MarkupResult:
     is_fallback: bool
 
 
+@dataclass(frozen=True)
+class MarkupRuleView:
+    """Снимок правила для кэша.
+
+    Кэш живёт дольше сессии, поэтому держать в ней ORM-объекты нельзя: после
+    закрытия сессии чтение атрибута даёт DetachedInstanceError, а запись — молчаливый
+    no-op вместо изменения в БД.
+    """
+
+    id: int | None
+    category: str | None
+    rule_key: str | None
+    brand: str | None
+    model_pattern: str | None
+    priority: int | None
+    markup_fixed: Decimal | None
+    active: bool
+    updated_at: datetime | None
+
+
+MarkupRuleLike = MarkupRule | MarkupRuleView
+
+
 def seed_markup_rule_rows() -> list[MarkupRule]:
     """Active pattern-based rules for tests and demo seed."""
     return [
@@ -70,7 +94,7 @@ def seed_markup_rule_rows() -> list[MarkupRule]:
     ]
 
 
-_rules_cache: tuple[list[MarkupRule], datetime] | None = None
+_rules_cache: tuple[list[MarkupRuleView], datetime] | None = None
 _RULES_CACHE_TTL_SECONDS = 60
 
 
@@ -79,7 +103,7 @@ def invalidate_markup_rules_cache() -> None:
     _rules_cache = None
 
 
-async def load_rules(session: AsyncSession) -> list[MarkupRule]:
+async def load_rules(session: AsyncSession) -> list[MarkupRuleView]:
     """Load active v2 rules sorted by priority descending."""
     global _rules_cache
     now = datetime.now(UTC)
@@ -96,9 +120,22 @@ async def load_rules(session: AsyncSession) -> list[MarkupRule]:
         )
         .order_by(MarkupRule.priority.desc().nullslast(), MarkupRule.id.asc())
     )
-    rules = list(result.scalars().all())
-    _rules_cache = (rules, now)
-    return rules
+    views = [
+        MarkupRuleView(
+            id=row.id,
+            category=row.category,
+            rule_key=row.rule_key,
+            brand=row.brand,
+            model_pattern=row.model_pattern,
+            priority=row.priority,
+            markup_fixed=row.markup_fixed,
+            active=row.active,
+            updated_at=row.updated_at,
+        )
+        for row in result.scalars().all()
+    ]
+    _rules_cache = (views, now)
+    return views
 
 
 @lru_cache(maxsize=128)
@@ -121,7 +158,7 @@ def _product_search_text(product_name_or_attrs: str | dict | None) -> str:
 
 def get_markup(
     product_name_or_attrs: str | dict | None,
-    rules: list[MarkupRule],
+    rules: Sequence[MarkupRuleLike],
     *,
     default: Decimal | None = None,
 ) -> MarkupResult:
@@ -165,7 +202,7 @@ def get_markup(
 def apply_markup(
     price: Decimal,
     product_name_or_attrs: str | dict | None,
-    rules: list[MarkupRule],
+    rules: Sequence[MarkupRuleLike],
     *,
     default: Decimal | None = None,
 ) -> tuple[Decimal, Decimal, int | None, str | None]:
@@ -225,7 +262,7 @@ async def update_rule_markup_by_id(
     return rule
 
 
-async def list_active_rules(session: AsyncSession) -> list[MarkupRule]:
+async def list_active_rules(session: AsyncSession) -> list[MarkupRuleView]:
     return await load_rules(session)
 
 
@@ -358,7 +395,7 @@ _VARIANT_RANK = {
 }
 
 
-def markup_rule_label(rule: MarkupRule) -> str:
+def markup_rule_label(rule: MarkupRuleLike) -> str:
     """Human name without the internal custom_ prefix."""
     key = rule.rule_key or ""
     if key in _RULE_LABELS:
@@ -374,7 +411,7 @@ def markup_rule_label(rule: MarkupRule) -> str:
     return source or "правило"
 
 
-def markup_category_code(rule: MarkupRule) -> str:
+def markup_category_code(rule: MarkupRuleLike) -> str:
     key = rule.rule_key or ""
     if key == "iphone_13_16" or key.startswith("iphone_"):
         return "iphone"
@@ -413,7 +450,7 @@ def markup_category_label(arg: int) -> str:
     return "Прочее"
 
 
-def model_sort_key(rule: MarkupRule) -> tuple:
+def model_sort_key(rule: MarkupRuleLike) -> tuple:
     label = markup_rule_label(rule)
     if rule.rule_key == "iphone_13_16":
         return (2, 0, 0, label.casefold())
@@ -429,10 +466,10 @@ def model_sort_key(rule: MarkupRule) -> tuple:
     return (1, 0, 0, label.casefold())
 
 
-def representative_rules(rules: list[MarkupRule]) -> list[MarkupRule]:
+def representative_rules(rules: Sequence[MarkupRuleLike]) -> list[MarkupRuleLike]:
     """One button per model. A family rule hides storage-specific custom rows."""
     by_id = {int(rule.id): rule for rule in rules if rule.id is not None}
-    chosen: dict[int, MarkupRule] = {}
+    chosen: dict[int, MarkupRuleLike] = {}
     for rule in rules:
         if not rule.active:
             continue
@@ -450,17 +487,31 @@ def representative_rules(rules: list[MarkupRule]) -> list[MarkupRule]:
 async def retire_shadowed_custom_rules(session: AsyncSession) -> int:
     """Deactivate empty custom rules already covered by a family markup."""
     invalidate_markup_rules_cache()
+    candidates = list(
+        (
+            await session.execute(
+                select(MarkupRule)
+                .where(
+                    MarkupRule.active.is_(True),
+                    MarkupRule.rule_key.like("custom_%"),
+                    MarkupRule.markup_fixed.is_(None),
+                )
+                .order_by(MarkupRule.priority.desc().nullslast(), MarkupRule.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not candidates:
+        return 0
     rules = await load_rules(session)
     retired = 0
-    for rule in rules:
-        key = rule.rule_key or ""
-        if not key.startswith("custom_") or rule.markup_fixed is not None:
+    for row in candidates:
+        result = get_markup(markup_rule_label(row), rules)
+        if result.is_fallback or result.rule_id is None or result.rule_id == row.id:
             continue
-        result = get_markup(markup_rule_label(rule), rules)
-        if result.is_fallback or result.rule_id is None or result.rule_id == rule.id:
-            continue
-        rule.active = False
-        rule.updated_at = datetime.now(UTC)
+        row.active = False
+        row.updated_at = datetime.now(UTC)
         retired += 1
     if retired:
         invalidate_markup_rules_cache()

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -19,11 +20,18 @@ from app.db.models import (
     TelegramOutboxStatus,
 )
 from app.services.alert_service import notify_operators
+from app.services.client_transcript_service import (
+    MINIAPP_REPLY_KIND,
+    get_client_group,
+    record_delivered_message,
+    record_reply_delivery_audit,
+)
 from app.services.queue_claim import claim_rows
 from app.telegram.client import (
     TelegramClientProtocol,
     TelegramSendError,
     get_telegram_client,
+    outbox_delivery_context,
 )
 
 
@@ -144,6 +152,15 @@ async def enqueue_telegram_message(
     return outbound, True
 
 
+async def _protect_client_delivery(session: AsyncSession, row: TelegramOutbox) -> bool:
+    # Persist this guarantee for queued Mini App replies even if the UI is disabled.
+    if row.kind in (MINIAPP_REPLY_KIND, "client_price", "price_publish"):
+        return True
+    if not get_settings().miniapp_enabled or row.supplier_id or row.business_connection_id:
+        return False
+    return await get_client_group(session, int(row.chat_id)) is not None
+
+
 async def process_outbox_batch(
     session: AsyncSession,
     *,
@@ -157,11 +174,13 @@ async def process_outbox_batch(
     tg = telegram or get_telegram_client()
 
     async def _expire_outbox_row(row: TelegramOutbox) -> bool:
-        if row.kind in (MessageKind.ask.value, MessageKind.bargain.value):
+        if (row.kind in (MessageKind.ask.value, MessageKind.bargain.value)
+                or await _protect_client_delivery(session, row)):
             row.status = TelegramOutboxStatus.uncertain.value
             row.last_error = "lease_expired"
             row.lease_owner = None
             row.leased_until = None
+            await record_reply_delivery_audit(session, row)
             await notify_operators(
                 session,
                 f"⚠️ Истёк lease доставки {row.kind} "
@@ -222,9 +241,25 @@ async def _deliver_outbox_row(
 ) -> int:
     global _consecutive_send_errors
     settings = get_settings()
-    row = await session.get(TelegramOutbox, outbox_id)
-    if row is None:
+    # Hold the row lock while sending: a slow send cannot be reclaimed mid-flight.
+    row = await session.scalar(
+        select(TelegramOutbox).where(TelegramOutbox.id == outbox_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if row is None or row.status != TelegramOutboxStatus.processing.value:
+        await session.commit()
         return 0
+    protected = await _protect_client_delivery(session, row)
+    if row.kind == MINIAPP_REPLY_KIND:
+        group = await get_client_group(session, int(row.chat_id))
+        if not settings.miniapp_enabled or group is None or not group.active:
+            row.status = TelegramOutboxStatus.dead.value
+            row.last_error = "client_reply_disabled_or_archived"
+            row.lease_owner = None
+            row.leased_until = None
+            await record_reply_delivery_audit(session, row)
+            await session.commit()
+            return 0
     if (
         not settings.supplier_rfq_enabled
         and row.kind
@@ -249,13 +284,16 @@ async def _deliver_outbox_row(
         else None
     )
     try:
-        message_id = await telegram.send_message(
-            int(row.chat_id),
-            row.text,
-            parse_mode=row.parse_mode,
-            reply_markup=row.reply_markup,
-            business_connection_id=row.business_connection_id,
-        )
+        with outbox_delivery_context():
+            message_id = await telegram.send_message(
+                int(row.chat_id),
+                row.text,
+                parse_mode=row.parse_mode,
+                reply_markup=row.reply_markup,
+                business_connection_id=row.business_connection_id,
+            )
+        if protected and message_id <= 0:
+            raise TelegramSendError("telegram_empty_send_result")
         if on_after_send is not None:
             await on_after_send()
         _consecutive_send_errors = 0
@@ -268,6 +306,12 @@ async def _deliver_outbox_row(
             outbound.tg_message_id = message_id
             outbound.send_status = MessageSendStatus.sent.value
             outbound.error_text = None
+        if row.supplier_id is None and row.business_connection_id is None:
+            await record_delivered_message(
+                session, chat_id=int(row.chat_id), tg_message_id=message_id,
+                text=row.text, dedupe_key=row.dedupe_key, sent_at=row.sent_at,
+            )
+        await record_reply_delivery_audit(session, row)
         await session.commit()
         return 1
     except TelegramSendError as exc:
@@ -278,7 +322,12 @@ async def _deliver_outbox_row(
             exc.description,
             telegram=telegram,
             settings_max_attempts=settings.worker_max_attempts,
+            uncertain=protected and (
+                exc.status_code not in {400, 403, 429}
+                or "invalid_json_response" in exc.description
+            ),
         )
+        await record_reply_delivery_audit(session, row)
         await session.commit()
         return 0
     except Exception:
@@ -295,6 +344,7 @@ async def _record_outbox_send_error(
     *,
     telegram: TelegramClientProtocol,
     settings_max_attempts: int,
+    uncertain: bool = False,
 ) -> None:
     global _consecutive_send_errors
     _consecutive_send_errors += 1
@@ -305,7 +355,7 @@ async def _record_outbox_send_error(
             f"Последняя: {error_text[:300]}",
             telegram=telegram,
         )
-    if _is_uncertain_delivery(row.kind, error_text):
+    if uncertain or _is_uncertain_delivery(row.kind, error_text):
         row.status = TelegramOutboxStatus.uncertain.value
         row.last_error = error_text
         row.lease_owner = None

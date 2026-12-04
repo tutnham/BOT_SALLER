@@ -8,11 +8,15 @@ const bridge = typeof window !== "undefined" && window.Telegram ? window.Telegra
 
 const state = {
   me: null,
-  scope: "own",
+  scope: "",
   form: {},
   busy: false,
   dirty: false,
   note: null,
+  noteType: "success",
+  pages: {},
+  unread: 0,
+  navActive: "",
 };
 
 const view = document.getElementById("view");
@@ -40,7 +44,7 @@ function h(tag, props, kids) {
     if (value === null || value === undefined || value === false) return;
     if (key === "class") node.className = value;
     else if (key === "text") node.textContent = String(value);
-    else if (key.slice(0, 2) === "on") node.addEventListener(key.slice(2), value);
+    else if (key.slice(0, 2) === "on") node.addEventListener(key.slice(2).toLowerCase(), value);
     else node.setAttribute(key, value === true ? "" : String(value));
   });
   (kids || []).forEach((kid) => {
@@ -51,8 +55,23 @@ function h(tag, props, kids) {
 }
 
 function show(node) {
+  if (renderPath && (renderPath !== currentPath() || renderPending)) return;
   view.replaceChildren(node);
-  state.dirty = false;
+  updateNotice();
+}
+
+function updateNotice() {
+  const node = document.getElementById("notice");
+  if (!node) return;
+  node.className = "banner " + (state.noteType === "error" ? "error" : "success");
+  node.replaceChildren(...(state.note ? botNodes(state.note).map((part) =>
+    typeof part === "string" ? document.createTextNode(part) : part) : []));
+}
+
+function notify(message, type) {
+  state.note = message;
+  state.noteType = type || "success";
+  updateNotice();
 }
 
 function stateNode(text) {
@@ -76,16 +95,69 @@ function timeOf(iso) {
 }
 
 function moneyOf(value) {
-  return value === null || value === undefined ? "" : String(value);
+  /* Деньги из API — десятичная строка; здесь только вывод, без арифметики. */
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  const parts = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(text);
+  if (!parts) return text;
+  const whole = parts[2].replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  const fraction = !parts[3] || parts[3] === "00" ? "" : "," + parts[3];
+  return parts[1] + whole + fraction + " ₽";
+}
+
+function botNodes(text) {
+  /* Текст бота — HTML с подмножеством тегов. innerHTML не используем: в строке бывают
+     имена поставщиков и клиентов, поэтому узлы собираем сами, теги — белый список. */
+  const source = String(text === null || text === undefined ? "" : text);
+  const parts = source.split(/(<\/?[biuc]\b[^>]*>|<br\s*\/?>)/gi);
+  const nodes = [];
+  let bold = false;
+  let italic = false;
+  let mono = false;
+  parts.forEach((part) => {
+    if (!part) return;
+    if (/^<br/i.test(part)) {
+      nodes.push(document.createTextNode("\n"));
+      return;
+    }
+    const open = /^<([biuc])\b/i.exec(part);
+    const close = /^<\/([biuc])\b/i.exec(part);
+    if (open || close) {
+      const tag = (open || close)[1].toLowerCase();
+      const value = Boolean(open);
+      if (tag === "b") bold = value;
+      else if (tag === "i") italic = value;
+      else if (tag === "c") mono = value;
+      return;
+    }
+    const className = [];
+    if (bold) className.push("b");
+    if (italic) className.push("i");
+    if (mono) className.push("m");
+    nodes.push(className.length ? h("span", { class: className.join(" ") }, [part]) : part);
+  });
+  return nodes;
+}
+
+function confOf(value) {
+  /* REAL в БД — float32: без округления экран показывает 0.9300000071525574. */
+  if (value === null || value === undefined || value === "") return "";
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(2) : String(value);
 }
 
 function screenNode(title, body, actions) {
   const kids = Array.isArray(body) ? body : [body];
   return h("section", {}, [
-    h("h1", { class: "title", text: title }),
+    h("header", { class: "screen-header" }, [
+      h("div", {}, [
+        h("p", { class: "eyebrow", text: U(state.me.role === "owner" ? "role_owner" : "role_employee") }),
+        h("h1", { class: "title", tabindex: "-1", text: title }),
+      ]),
+      button(L("refresh"), "ghost", () => { if (!state.busy) render(); }),
+    ]),
     actions && actions.length ? h("div", { class: "actions" }, actions) : null,
     h("div", { class: "body" }, kids),
-    state.note ? h("p", { class: "banner", text: state.note }) : null,
   ]);
 }
 
@@ -125,6 +197,11 @@ function picker(options, value, onChange) {
       ])
     )
   );
+  if (!options.some((option) => String(option.value) === String(value)) && options.length) {
+    node.value = String(options[0].value);
+    if (onChange) onChange(node.value);
+  }
+  node.disabled = !options.length;
   node.addEventListener("change", () => {
     markDirty();
     if (onChange) onChange(node.value);
@@ -132,33 +209,73 @@ function picker(options, value, onChange) {
   return node;
 }
 
-function button(label, style, onClick) {
-  return h("button", { class: style, onClick: onClick }, [label]);
+function button(label, style, onClick, disabled) {
+  return h("button", { type: "button", class: style, onClick: onClick, disabled: disabled }, [label]);
 }
 
-function row(main, meta, onClick) {
-  return h(onClick ? "button" : "div", { class: "row", onClick: onClick }, [
-    h("span", { class: "main", text: main }),
-    meta ? h("span", { class: "meta", text: meta }) : null,
+function formCard(kids, label, action, disabled) {
+  const submit = h("button", { type: "submit", class: "primary", text: label, disabled: disabled });
+  return h("form", { class: "card form-card", onSubmit: (event) => {
+    event.preventDefault();
+    if (!submit.disabled) run(action);
+  } }, [...kids, submit]);
+}
+
+function pageFor(key) {
+  if (!state.pages[key]) state.pages[key] = { offset: 0, limit: 25 };
+  return state.pages[key];
+}
+
+function pager(page, hasMore) {
+  return h("div", { class: "pagination", "aria-label": U("pagination") }, [
+    button(U("previous"), "chip", () => { page.offset = Math.max(0, page.offset - page.limit); render(); }, page.offset === 0),
+    h("span", { class: "meta", text: U("page") + " " + (Math.floor(page.offset / page.limit) + 1) }),
+    button(U("next"), "chip", () => { page.offset += page.limit; render(); }, !hasMore),
   ]);
 }
 
-/* Ответ парсера — сырой словарь: поля берём как есть, ничего не угадываем. */
-function passthroughRow(item) {
-  const main =
-    item.name ||
-    item.title ||
-    item.username ||
-    item.channel ||
-    item.source_key ||
-    String(item.id === undefined ? "" : item.id);
-  const meta = Object.keys(item)
-    .filter((key) => key !== "id" && key !== "name" && key !== "title")
-    .filter((key) => typeof item[key] !== "object")
-    .slice(0, 3)
-    .map((key) => item[key])
-    .join(" · ");
-  return row(main, meta);
+function stableKey(draft, payload) {
+  const signature = JSON.stringify(payload);
+  if (draft.signature !== signature || !draft.dedupeKey) {
+    draft.signature = signature;
+    draft.dedupeKey = "ui:" + (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now() + ":" + Math.random().toString(36).slice(2));
+  }
+  return draft.dedupeKey;
+}
+
+function positiveId(value) {
+  if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) throw new Error(U("invalid_id"));
+  return Number(value);
+}
+
+function decimalValue(value) {
+  const normalized = String(value).trim().replace(",", ".");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized) || !/[1-9]/.test(normalized)) throw new Error(U("invalid_price"));
+  return normalized;
+}
+
+function humanStatus(value) {
+  const key = "status_" + value;
+  return U(key) === key ? String(value || U("unknown")) : U(key);
+}
+
+function activeItems(data) {
+  return (data.items || []).filter((item) => item.active !== false);
+}
+
+function rfqEnabled() {
+  return Boolean(state.me && ((state.me.flags && state.me.flags.supplier_rfq_enabled) || (state.me.nav || []).some((item) => item.key === "pending")));
+}
+
+/* ariaName короткий: подсказка остаётся видимой, но не раздувает имя кнопки для AT. */
+function row(main, meta, onClick, ariaName, badge) {
+  const props = { type: onClick ? "button" : null, class: "row", onClick: onClick };
+  if (ariaName) props["aria-label"] = ariaName;
+  return h(onClick ? "button" : "div", props, [
+    h("span", { class: "main", text: main }),
+    meta ? h("span", { class: "meta", "aria-hidden": ariaName ? "true" : null, text: meta }) : null,
+    badge ? h("span", { class: "unread", text: badge }) : null,
+  ]);
 }
 
 /* Черновик формы живёт пока открыт тот же путь: ошибка сервера не стирает набранное. */
@@ -173,9 +290,9 @@ function dropDraft(key) {
 
 function markDirty() {
   state.dirty = true;
-  if (bridge && bridge.setDataChanged) {
+  if (bridge && bridge.enableClosingConfirmation) {
     try {
-      bridge.setDataChanged(true);
+      bridge.enableClosingConfirmation();
     } catch (err) {
       /* older clients ignore it */
     }
@@ -184,9 +301,9 @@ function markDirty() {
 
 function markClean() {
   state.dirty = false;
-  if (bridge && bridge.setDataChanged) {
+  if (bridge && bridge.disableClosingConfirmation) {
     try {
-      bridge.setDataChanged(false);
+      bridge.disableClosingConfirmation();
     } catch (err) {
       /* ignored */
     }
@@ -205,6 +322,16 @@ function detailOf(payload) {
   if (!payload) return "";
   if (typeof payload === "string") return payload;
   if (typeof payload.detail === "string") return payload.detail;
+  if (Array.isArray(payload.detail)) {
+    return payload.detail.map((issue) => {
+      const key = (issue.loc || []).filter((part) => part !== "body" && part !== "query").join(".");
+      const labelKey = { group_chat_id: "client_group", employee_id: "employee", supplier_id: "supplier", final_price: "purchase_price", purchased_qty: "qty", client_unit_price: "client_price", source_text: "source_text", request_id: "request_number", chat_ids: "assigned_groups" }[key] || key;
+      const reason = issue.type === "missing" ? U("required_field") : U("invalid_field");
+      return (labelKey ? U(labelKey) + ": " : "") + reason;
+    }).join("\n");
+  }
+  if (payload.detail && typeof payload.detail === "object") return detailOf(payload.detail);
+  if (typeof payload.message === "string") return payload.message;
   if (payload.bot_text) return payload.bot_text;
   return "";
 }
@@ -216,7 +343,14 @@ async function call(path, body, method) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
-  const response = await fetch("/miniapp" + path, options);
+  let response;
+  try {
+    response = await fetch("/miniapp" + path, options);
+  } catch (err) {
+    const failure = new Error(U(options.method === "GET" ? "network_error" : "network_action_error"));
+    failure.network = true;
+    throw failure;
+  }
   let payload = null;
   try {
     payload = await response.json();
@@ -226,32 +360,93 @@ async function call(path, body, method) {
   if (response.status === 401 || response.status === 403) {
     throw new DeniedError(detailOf(payload) || U("access_denied"));
   }
-  if (!response.ok) throw new Error(detailOf(payload) || U("error"));
+  if (!response.ok) {
+    const failure = new Error(detailOf(payload) || U("error"));
+    failure.status = response.status;
+    throw failure;
+  }
   return payload;
 }
 
 const get = (path) => call(path, undefined, "GET");
 const post = (path, body) => call(path, body === undefined ? {} : body, "POST");
 const drop = (path) => call(path, undefined, "DELETE");
+const patch = (path, body) => call(path, body === undefined ? {} : body, "PATCH");
 
 async function run(action) {
   if (state.busy) return;
   state.busy = true;
-  state.note = null;
-  Array.prototype.forEach.call(view.querySelectorAll("button"), (node) => {
-    node.disabled = true;
-  });
+  notify(null);
+  const previousFocus = document.activeElement;
+  const controls = Array.from(view.querySelectorAll("button, input, textarea, select"));
+  const disabled = controls.map((node) => node.disabled);
+  controls.forEach((node) => { node.disabled = true; });
+  view.setAttribute("aria-busy", "true");
   try {
     await action();
   } catch (err) {
-    state.note = err instanceof DeniedError ? err.message : (err && err.message) || U("error");
+    notify((err && err.message) || U("error"), "error");
   } finally {
     state.busy = false;
-    Array.prototype.forEach.call(view.querySelectorAll("button"), (node) => {
-      node.disabled = false;
-    });
+    controls.forEach((node, index) => { if (node.isConnected) node.disabled = disabled[index]; });
+    if (previousFocus && previousFocus.isConnected && !previousFocus.disabled) previousFocus.focus();
+    view.removeAttribute("aria-busy");
+    updateNotice();
   }
 }
+
+/* ---------------------------------------------------------------- dialogs
+   window.prompt/confirm в Telegram Mini App не показываются: кнопка выглядела
+   мёртвой. Поэтому подтверждение идёт через popup моста, а без моста (обычный
+   браузер) — полосой поверх экрана. Русских строк здесь нет, приходят с сервера. */
+
+let dialogSequence = 0;
+
+function inlineDialog(title, withInput, initial, resolve) {
+  const previous = document.activeElement;
+  const titleId = "dialog-title-" + (++dialogSequence);
+  const control = withInput ? h("input", { class: "input", type: "text", value: initial || "" }) : null;
+  const cancel = button(U("dismiss"), "ghost", () => finish(null));
+  cancel.autofocus = !withInput;
+  const dialog = h("dialog", { class: "dialog", "aria-labelledby": titleId }, [
+    h("form", { onSubmit: (event) => { event.preventDefault(); finish(withInput ? control.value : true); } }, [
+      h("h2", { id: titleId, class: "dialogtext", text: title }),
+      control ? field(title, control) : null,
+      h("div", { class: "actions" }, [cancel, h("button", { type: "submit", class: "primary", text: U("ok") })]),
+    ]),
+  ]);
+  let finished = false;
+  function finish(result) {
+    if (finished) return;
+    finished = true;
+    dialog.close();
+    dialog.remove();
+    if (previous && previous.isConnected) previous.focus();
+    resolve(result);
+  }
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(null); });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  (control || cancel).focus();
+}
+
+function popup(title, withInput, initial, resolve) {
+  if (!withInput && bridge && bridge.showPopup && bridge.initData) {
+    try {
+      bridge.showPopup({
+        message: title,
+        buttons: [{ id: "dismiss", type: "cancel" }, { id: "ok", type: "default", text: U("ok") }],
+      }, (buttonId) => resolve(buttonId === "ok" ? true : null));
+      return;
+    } catch (err) {
+      /* Старые клиенты используют нативный HTML dialog. */
+    }
+  }
+  inlineDialog(title, withInput, initial, resolve);
+}
+
+const askText = (title, initial) => new Promise((resolve) => popup(title, true, initial || "", resolve));
+const askConfirm = (title) => new Promise((resolve) => popup(title, false, "", resolve));
 
 /* ---------------------------------------------------------------- bridge */
 
@@ -295,10 +490,7 @@ function applyBridge() {
   if (bridge.onEvent) {
     bridge.onEvent("themeChanged", applyTheme);
     bridge.onEvent("backButtonClicked", () => {
-      if (state.dirty && !window.confirm(U("unsaved"))) return;
-      markClean();
-      if (history.length > 1) history.back();
-      else render();
+      if (!state.busy) go(parentPath(currentPath()));
     });
   }
 }
@@ -306,7 +498,8 @@ function applyBridge() {
 function syncBackButton(path) {
   if (!bridge || !bridge.BackButton) return;
   try {
-    bridge.BackButton.setVisible(path !== "/" + defaultScreen());
+    if (path !== "/" + defaultScreen()) bridge.BackButton.show();
+    else bridge.BackButton.hide();
   } catch (err) {
     /* ignored */
   }
@@ -315,21 +508,41 @@ function syncBackButton(path) {
 /* ---------------------------------------------------------------- router */
 
 function defaultScreen() {
-  const nav = state.me && state.me.nav ? state.me.nav : [];
-  return nav.length ? nav[0].key : "requests";
+  return state.me && state.me.role === "owner" ? "home" : "requests";
 }
 
-let skipHashChange = false;
+let acceptedPath = "";
+let navigating = false;
+let renderPath = "";
+let renderPending = false;
+let rendering = null;
 
-function go(path, note) {
-  state.note = note === undefined ? null : note;
-  const target = "#" + path;
-  if (location.hash === target) {
-    render();
-    return;
+function parentPath(path) {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length > 1 ? "/" + parts.slice(0, -1).join("/") : "/" + defaultScreen();
+}
+
+async function go(path, note, fromHash) {
+  if (navigating) return;
+  navigating = true;
+  try {
+    if (path !== acceptedPath && state.dirty) {
+      if (!(await askConfirm(U("unsaved")))) {
+        if (fromHash) history.replaceState(null, "", "#" + acceptedPath);
+        return;
+      }
+      state.form = {};
+      markClean();
+    }
+    if (location.hash !== "#" + path) history.pushState(null, "", "#" + path);
+    acceptedPath = path;
+    // Список и сама беседа приносят свежие счётчики в своём ответе — не дублируем запрос.
+    if (path.indexOf("/conversations") !== 0) refreshUnread();
+    notify(note === undefined ? null : note);
+    await render();
+  } finally {
+    navigating = false;
   }
-  skipHashChange = true;
-  location.hash = target;
 }
 
 function currentPath() {
@@ -344,35 +557,79 @@ function markActive(name) {
   });
 }
 
+function primaryNav() {
+  return state.me.role === "owner" ? ["home", "price", "requests", "conversations", "more"] : ["requests", "new", "conversations", "price", "more"];
+}
+
 function buildNav() {
   navNode.hidden = false;
-  navNode.replaceChildren();
-  state.me.nav.forEach((item) => {
-    navNode.appendChild(
-      h("button", { class: "navbtn", "data-key": item.key, onClick: () => go("/" + item.key) }, [
-        item.label,
-      ])
-    );
-  });
-  navNode.appendChild(h("button", { class: "navbtn", onClick: () => render() }, [L("refresh")]));
+  navNode.setAttribute("aria-label", U("navigation"));
+  navNode.replaceChildren(...primaryNav().map((key) => h("button", {
+    type: "button", class: "navbtn", "data-key": key,
+    onClick: () => { if (!state.busy) go("/" + key); },
+  }, key === "conversations" && state.unread > 0
+    ? [U("nav_" + key), h("span", { class: "navbadge", text: badgeText(state.unread) })]
+    : [U("nav_" + key)])));
+}
+
+function badgeText(count) {
+  return count > 99 ? "99+" : String(count);
+}
+
+/* Бейдж «новые сообщения» — личная метка прочтения, поэтому счётчик свой у каждого. */
+function paintNavBadge() {
+  buildNav();
+  if (state.navActive) markActive(state.navActive);
+}
+
+async function refreshUnread() {
+  try {
+    const data = await get("/conversations/unread");
+    state.unread = Number(data.total) || 0;
+  } catch (err) {
+    return;
+  }
+  paintNavBadge();
+}
+
+/* Мини-апп живёт во вкладке Telegram: счётчик обновляем на возврате, без таймера. */
+function wireUnreadRefresh() {
+  if (typeof document.addEventListener !== "function") return;
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshUnread(); });
 }
 
 async function render() {
   if (!state.me) return;
-  const parts = currentPath().split("/").filter(Boolean);
-  const name = SCREENS[parts[0]] ? parts[0] : defaultScreen();
-  markActive(name);
-  syncBackButton("/" + parts.join("/"));
-  show(stateNode(U("loading")));
-  try {
-    await SCREENS[name](parts.slice(1));
-  } catch (err) {
-    if (err instanceof DeniedError) {
-      renderDenied(err.message);
-      return;
+  renderPending = true;
+  if (rendering) return rendering;
+  rendering = (async () => {
+    while (renderPending) {
+      renderPending = false;
+      renderPath = currentPath();
+      const parts = renderPath.split("/").filter(Boolean);
+      const name = SCREENS[parts[0]] ? parts[0] : defaultScreen();
+      state.navActive = primaryNav().includes(name) ? name : "more";
+      markActive(state.navActive);
+      syncBackButton(renderPath);
+      view.setAttribute("aria-busy", "true");
+      if (!view.firstChild) show(stateNode(U("loading")));
+      try {
+        await SCREENS[name](parts.slice(1));
+      } catch (err) {
+        if (renderPath === currentPath() && !renderPending) {
+          notify((err && err.message) || U("error"), "error");
+          // Не заменяем уже открытую форму при ошибке обновления.
+          if (view.getAttribute("data-path") !== renderPath) show(screenNode(U("error"), stateNode(U("retry_hint")), [
+            button(L("back"), "chip", () => go(parentPath(renderPath))),
+          ]));
+        }
+      }
+      if (renderPath === currentPath() && !renderPending) view.setAttribute("data-path", renderPath);
+      if (!state.busy) view.removeAttribute("aria-busy");
     }
-    show(screenNode(U("error"), stateNode((err && err.message) || U("error")), []));
-  }
+    renderPath = "";
+  })();
+  try { await rendering; } finally { rendering = null; }
 }
 
 function renderDenied(message) {
@@ -383,6 +640,8 @@ function renderDenied(message) {
 /* -------------------------------------------------------------- screens */
 
 const SCREENS = {
+  home: screenHome,
+  more: screenMore,
   requests: screenRequests,
   new: screenNew,
   conversations: screenConversations,
@@ -399,34 +658,143 @@ const SCREENS = {
 
 /* requests ------------------------------------------------------------ */
 
+async function screenMore() {
+  const primary = primaryNav();
+  const items = (state.me.nav || []).filter((item) => !primary.includes(item.key));
+  show(screenNode(U("nav_more"), listOrEmpty([
+    row(U("batches"), U("batch_help"), () => go("/requests/batches"), U("batches")),
+    ...items.map((item) => row(item.label, "", () => go("/" + item.key))),
+  ], U("empty")), []));
+}
+
+function sectionError(title, result) {
+  return h("div", { class: "card" }, [sectionTitle(title), h("p", { class: "error-text", text: result.reason.message || U("error") })]);
+}
+
+async function screenHome() {
+  if (state.me.role !== "owner") return screenRequests([]);
+  const results = await Promise.allSettled([
+    get("/price/drafts?limit=25&offset=0"), get("/requests?scope=all&status=open&limit=100&offset=0"),
+    get("/price/parser-status"), get("/dead-letters"),
+  ]);
+  const blocks = [];
+  const titles = [U("drafts"), U("needs_price"), U("parser"), L("dlq")];
+  results.forEach((result, index) => {
+    if (result.status === "rejected") { blocks.push(sectionError(titles[index], result)); return; }
+    const data = result.value;
+    if (index === 0) {
+      const pending = (data.items || []).filter((item) => !["approved", "rejected", "published", "cancelled"].includes(item.status));
+      blocks.push(h("div", { class: "card" }, [sectionTitle(titles[index]),
+        h("p", { class: "meta", text: U("summary_window") }),
+        listOrEmpty(pending.map((item) => row("#" + item.id, timeOf(item.created_at), () => go("/price/drafts/" + item.id))), U("empty")),
+        button(U("all_drafts"), "chip", () => go("/price/drafts")),
+      ]));
+    } else if (index === 1) {
+      const needing = (data.items || []).filter((item) => item.client_price === null || item.client_price === undefined);
+      blocks.push(h("div", { class: "card" }, [sectionTitle(titles[index]),
+        listOrEmpty(needing.slice(0, 8).map((item) => row(item.source_text, "#" + item.id, () => go("/requests/" + item.id))), U("empty")),
+        button(U("nav_requests"), "chip", () => go("/requests")),
+      ]));
+    } else if (index === 2) blocks.push(parserStatusCard(data));
+    else blocks.push(h("div", { class: "card" }, [sectionTitle(titles[index]),
+      row(U("queue_inbox"), String((data.inbox || []).length)), row(U("queue_outbox"), String((data.outbox || []).length)),
+      button(U("open"), "chip", () => go("/dlq")),
+    ]));
+  });
+  show(screenNode(U("nav_home"), h("div", { class: "summary-grid" }, blocks), [button(L("new_request"), "primary", () => go("/new"))]));
+}
+
 async function screenRequests(parts) {
+  if (parts[0] === "batches") return screenBatches(parts.slice(1));
   if (parts.length) return screenRequestDetail(parts);
-  const owner = state.me.role === "owner";
-  const scope = owner ? state.scope : "own";
-  const data = await get("/requests?scope=" + scope + "&limit=50");
-  const rows = data.items.map((item) =>
-    row(
-      item.source_text,
-      metaLine(["#" + item.id, item.status_label, moneyOf(item.client_price)]),
-      () => go("/requests/" + item.id)
-    )
-  );
-  const actions = [button(L("new_request"), "primary", () => go("/new"))];
-  if (owner) {
-    actions.push(
-      button(scope === "all" ? U("scope_mine") : U("scope_all"), "chip", () => {
-        state.scope = scope === "all" ? "own" : "all";
-        render();
-      })
-    );
+  const page = pageFor("requests");
+  const filters = draftFor("request-filters", { q: "", status: "open" });
+  const scope = state.me.role === "owner" ? state.scope || "all" : "own";
+  const query = new URLSearchParams({ scope, q: filters.q, status: filters.status, limit: page.limit, offset: page.offset });
+  const data = await get("/requests?" + query);
+  const search = h("input", { type: "search", class: "input", value: filters.q, placeholder: U("search_hint"), maxlength: 256 });
+  search.addEventListener("input", () => { filters.q = search.value; });
+  const status = picker(["open", "all", "awaiting_answers", "priced", "bargaining", "needs_recheck", "closed", "cancelled"].map((key) => ({ value: key, label: U("status_" + key) })), filters.status);
+  // Фильтры не являются несохранённой бизнес-формой.
+  status.addEventListener("change", () => { filters.status = status.value; markClean(); page.offset = 0; render(); });
+  const filterForm = h("form", { class: "filters", onSubmit: (event) => { event.preventDefault(); page.offset = 0; render(); } }, [
+    field(U("search"), search), field(U("status"), status), h("button", { class: "chip", type: "submit", text: U("find") }),
+  ]);
+  const rows = (data.items || []).map((item) => row(item.source_text,
+    metaLine(["#" + item.id, item.status_label || humanStatus(item.status), moneyOf(item.client_price)]), () => go("/requests/" + item.id)));
+  show(screenNode(L("requests"), [filterForm, listOrEmpty(rows, U("not_found")), pager(page, data.has_more)], [
+    button(L("new_request"), "primary", () => go("/new")),
+    button(U("batches"), "chip", () => go("/requests/batches")),
+  ]));
+}
+
+async function screenBatches(parts) {
+  if (!parts.length) {
+    const page = pageFor("batches");
+    const data = await get("/requests/batches?limit=" + page.limit + "&offset=" + page.offset);
+    show(screenNode(U("batches"), [listOrEmpty((data.items || []).map((item) => row("#" + item.id,
+      metaLine([humanStatus(item.status), U("positions") + ": " + item.items_total, U("employee") + ": " + item.employee_id, U("client_group") + ": " + item.group_chat_id]),
+      () => go("/requests/batches/" + item.id))), U("empty")), pager(page, data.has_more)], [button(L("new_request"), "primary", () => go("/new"))]));
+    return;
   }
-  show(screenNode(L("requests"), listOrEmpty(rows, U("empty")), actions));
+  const id = positiveId(parts[0]);
+  const data = await get("/requests/batches/" + id);
+  const batch = data.batch;
+  const editable = ["draft", "awaiting_confirmation"].includes(batch.status);
+  const cancellable = !["published", "closed", "cancelled"].includes(batch.status);
+  async function batchAction(suffix, body) {
+    try {
+      const result = await post("/requests/batches/" + id + suffix, { version: batch.version, ...body });
+      const prefix = "/requests/batches/" + id + "/items/";
+      if (suffix.startsWith("/items/")) dropDraft("/requests/batches/" + id + suffix);
+      else Object.keys(state.form).filter((key) => key.startsWith(prefix)).forEach(dropDraft);
+      if (Object.entries(state.form).some(([key, value]) => key.startsWith(prefix) && value.changed)) markDirty();
+      else markClean();
+      notify(detailOf(result) || U("saved"));
+      await render();
+    } catch (err) {
+      if (err.status === 409) { await render(); throw new Error(U("version_conflict")); }
+      throw err;
+    }
+  }
+  const blocks = [h("div", { class: "card" }, [
+    h("p", { class: "cardtext", text: metaLine(["#" + id, humanStatus(batch.status), U("version") + ": " + batch.version]) }),
+    h("p", { class: "meta", text: metaLine([U("employee") + ": " + batch.employee_id, U("client_group") + ": " + batch.group_chat_id]) }),
+    h("p", { class: "meta", text: U("batch_help") }),
+  ])];
+  (data.items || []).forEach((item) => {
+    const key = "/requests/batches/" + id + "/items/" + item.id;
+    const draft = draftFor(key, { source_text: item.source_text });
+    const kids = [
+      row(item.source_text, metaLine(["#" + item.id, item.status_label || humanStatus(item.status)]), () => go("/requests/" + item.id)),
+      item.needs_review ? h("p", { class: "badge warning", text: U("needs_review") }) : null,
+      item.duplicate_of || item.duplicate_of_id || item.is_duplicate ? h("p", { class: "badge warning", text: U("duplicate") + " " + (item.duplicate_of || item.duplicate_of_id || "") }) : null,
+    ];
+    if (editable && !["closed", "cancelled"].includes(item.status) && item.price_state !== "published") blocks.push(formCard([...kids, field(U("source_text"), area(draft.source_text, (value) => { draft.source_text = value; draft.changed = true; }))], U("save_position"), async () => {
+      if (!draft.source_text.trim()) throw new Error(U("required_field"));
+      await batchAction("/items/" + item.id, { source_text: draft.source_text });
+    }));
+    else blocks.push(h("div", { class: "card" }, kids));
+  });
+  if (data.stats) blocks.push(h("div", { class: "card" }, [sectionTitle(U("batch_stats")), structuredDetails(data.stats)]));
+  show(screenNode(U("batch_preview"), blocks, [
+    ...(editable ? [button(U("confirm_batch"), "primary", () => run(async () => {
+      if (state.dirty) throw new Error(U("save_positions_first"));
+      if (await askConfirm(U("confirm_batch_question"))) await batchAction("/confirm", {});
+    }), !(data.items || []).length)] : []),
+    ...(cancellable ? [button(U("cancel_batch"), "danger", () => run(async () => {
+      if (await askConfirm(U("cancel_batch_question"))) await batchAction("/cancel", {});
+    }))] : []),
+    button(L("back"), "ghost", () => go("/requests/batches")),
+  ]));
 }
 
 async function screenRequestDetail(parts) {
   const id = parts[0];
   const data = await get("/requests/" + id);
   const request = data.request;
+  const terminal = ["closed", "cancelled"].includes(request.status);
+  const quotes = data.quotes || [];
   const blocks = [
     h("div", { class: "card" }, [
       h("p", { class: "cardtext", text: request.source_text }),
@@ -442,13 +810,14 @@ async function screenRequestDetail(parts) {
     ]),
     h("div", { class: "card" }, [h("p", { class: "cardtext", text: data.card })]),
     listOrEmpty(
-      data.quotes.map((quote) =>
+      quotes.map((quote) =>
         row(
           metaLine([moneyOf(quote.price_final || quote.price_initial), quote.qty ? "x" + quote.qty : ""]),
           metaLine([
-            quote.supplier_id ? "S" + quote.supplier_id : "",
-            quote.source,
-            quote.confidence === null ? "" : quote.confidence,
+            quote.supplier_name || (quote.supplier_id ? "S" + quote.supplier_id : ""),
+            U("source_" + quote.source) === "source_" + quote.source ? U("source_other") : U("source_" + quote.source),
+            quote.status ? humanStatus(quote.status) : "",
+            quote.confidence === null || quote.confidence === undefined ? "" : U("confidence") + ": " + confOf(quote.confidence),
           ])
         )
       ),
@@ -460,70 +829,107 @@ async function screenRequestDetail(parts) {
       h("div", { class: "card" }, [
         h("p", {
           class: "cardtext",
-          text: metaLine([L("deal"), moneyOf(data.deal.final_price), timeOf(data.deal.closed_at)]),
+          text: metaLine([U("purchase_recorded"), U("purchase_price") + ": " + moneyOf(data.deal.final_price),
+            data.deal.purchased_qty != null ? U("qty") + ": " + data.deal.purchased_qty : "",
+            data.deal.client_unit_price != null ? U("client_price") + ": " + moneyOf(data.deal.client_unit_price) : "",
+            data.deal.supplier_name || (data.deal.supplier_id ? U("supplier") + " #" + data.deal.supplier_id : ""), timeOf(data.deal.closed_at)]),
         }),
       ])
     );
   }
-  if (parts[1] === "setprice") blocks.push(setPriceForm(request, data.quotes));
-  const actions = data.actions.map((action) =>
-    button(
-      action.label,
-      action.key === "deal" ? "primary" : action.key === "cancel" ? "danger" : "chip",
-      () => run(() => requestAction(action.key, request.id))
-    )
-  );
-  if (parts[1] !== "setprice") {
-    actions.push(button(U("manual_price"), "chip", () => go("/requests/" + request.id + "/setprice")));
+  if (!terminal && parts[1] === "setprice") {
+    const suppliers = await get("/suppliers");
+    blocks.push(setPriceForm(request, activeItems(suppliers)));
   }
-  show(screenNode(L("requests"), blocks, actions));
+  if (!terminal && parts[1] === "deal") {
+    const suppliers = await get("/suppliers");
+    blocks.push(purchaseForm(request, data, activeItems(suppliers)));
+  }
+  const actions = terminal ? [] : (data.actions || []).filter((action) => parts[1] !== action.key).map((action) =>
+    button(action.label, action.key === "deal" ? "primary" : action.key === "cancel" ? "danger" : "chip", () => {
+      if (action.key === "deal") go("/requests/" + request.id + "/deal");
+      else run(() => requestAction(action.key, request.id));
+    })
+  );
+  if (!terminal && !["setprice", "deal"].includes(parts[1])) actions.push(button(U("manual_price"), "chip", () => go("/requests/" + request.id + "/setprice")));
+  actions.push(button(L("back"), "ghost", () => go("/requests")));
+  show(screenNode(L("requests") + " #" + request.id, blocks, actions));
 }
 
-function setPriceForm(request, quotes) {
-  const draft = draftFor("/requests/" + request.id + "/setprice", {
-    price: "",
-    supplier_id: quotes.length === 1 ? quotes[0].supplier_id : "",
+function setPriceForm(request, suppliers) {
+  const key = "/requests/" + request.id + "/setprice";
+  const draft = draftFor(key, { price: "", supplier_id: "" });
+  const options = suppliers.map((item) => ({ value: item.id, label: item.name }));
+  return formCard([
+    sectionTitle(U("manual_price")),
+    field(U("purchase_price"), input("text", draft.price, (value) => { draft.price = value; })),
+    field(U("supplier"), picker(options, draft.supplier_id, (value) => { draft.supplier_id = value; })),
+    !options.length ? h("p", { class: "error-text", text: U("no_suppliers") }) : null,
+  ], U("apply"), async () => {
+    const data = await post("/requests/" + request.id + "/setprice", { price: decimalValue(draft.price), supplier_id: positiveId(draft.supplier_id) });
+    markClean();
+    dropDraft(key);
+    await go("/requests/" + request.id, detailOf(data) || U("saved"));
+  }, !options.length);
+}
+
+function purchaseForm(request, data, suppliers) {
+  const key = "/requests/" + request.id + "/deal";
+  const context = data.purchase_context || {};
+  const draft = draftFor(key, {
+    final_price: context.purchase_unit_price || "",
+    purchased_qty: String(context.purchased_qty || request.qty || 1),
+    client_unit_price: "", supplier_id: context.supplier_id == null ? "" : String(context.supplier_id),
   });
-  const options = quotes.map((quote) => ({ value: quote.supplier_id, label: "S" + quote.supplier_id }));
-  return h("div", { class: "card" }, [
-    field(U("price"), input("text", draft.price, (value) => (draft.price = value))),
-    options.length > 1
-      ? field(
-          U("supplier"),
-          picker(options, draft.supplier_id, (value) => (draft.supplier_id = value))
-        )
-      : null,
-    button(U("apply"), "primary", () =>
-      run(async () => {
-        const body = { price: draft.price };
-        if (draft.supplier_id) body.supplier_id = Number(draft.supplier_id);
-        const data = await post("/requests/" + request.id + "/setprice", body);
-        markClean();
-        dropDraft("/requests/" + request.id + "/setprice");
-        go("/requests/" + request.id, detailOf(data) || U("saved"));
-      })
-    ),
-  ]);
+  const purchasePrice = input("text", draft.final_price, (value) => { draft.final_price = value; });
+  purchasePrice.setAttribute("inputmode", "decimal");
+  purchasePrice.setAttribute("required", "");
+  const options = (suppliers || []).map((item) => ({ value: item.id, label: item.name }));
+  if (context.supplier_id && !options.some((item) => String(item.value) === String(context.supplier_id))) options.unshift({ value: context.supplier_id, label: context.supplier_name || U("supplier") + " #" + context.supplier_id });
+  return formCard([
+    sectionTitle(U("purchase_form")),
+    h("p", { class: "meta", text: U("purchase_help") }),
+    h("p", { class: "cardtext", text: U("client_snapshot") + ": " + (moneyOf(request.client_price) || U("not_set")) }),
+    field(U("supplier"), picker([{ value: "", label: U("server_supplier") }, ...options], draft.supplier_id, (value) => { draft.supplier_id = value; })),
+    field(U("purchased_qty_optional"), input("number", draft.purchased_qty, (value) => { draft.purchased_qty = value; })),
+    field(U("purchase_price_required"), purchasePrice),
+    field(U("client_price_optional"), input("text", draft.client_unit_price, (value) => { draft.client_unit_price = value; })),
+  ], U("record_purchase"), async () => {
+    const body = { final_price: decimalValue(draft.final_price) };
+    if (draft.client_unit_price.trim()) body.client_unit_price = decimalValue(draft.client_unit_price);
+    if (draft.purchased_qty.trim()) body.purchased_qty = positiveId(draft.purchased_qty);
+    if (draft.supplier_id) body.supplier_id = positiveId(draft.supplier_id);
+    const summary = [U("confirm_deal"),
+      U("qty") + ": " + (body.purchased_qty || U("from_request")),
+      U("purchase_price") + ": " + (body.final_price ? moneyOf(body.final_price) : U("server_purchase_price")),
+      U("client_snapshot") + ": " + (moneyOf(body.client_unit_price || request.client_price) || U("not_set")),
+      U("supplier") + ": " + (body.supplier_id ? ((suppliers || []).find((item) => Number(item.id) === body.supplier_id) || {}).name || "#" + body.supplier_id : U("server_supplier")),
+    ].join("\n");
+    if (!(await askConfirm(summary))) return;
+    const result = await post("/requests/" + request.id + "/deal", body);
+    markClean(); dropDraft(key);
+    await go("/requests/" + request.id, detailOf(result) || U("purchase_recorded"));
+  });
 }
 
 async function requestAction(key, id) {
-  if (key === "cancel" && !window.confirm(U("confirm_cancel"))) return;
+  if (key === "cancel" && !(await askConfirm(U("confirm_cancel")))) return;
   const body = {};
-  if (key === "deal") {
-    if (!window.confirm(U("confirm_deal"))) return;
-    const price = window.prompt(U("price"), "");
-    if (price) body.final_price = price;
-  }
+  if (key === "deal") return go("/requests/" + id + "/deal");
   if (key === "bargain") {
-    const target = window.prompt(U("target_price"), "");
+    const target = await askText(U("target_price"), "");
     if (!target) return;
-    body.target_price = target;
+    body.target_price = decimalValue(target);
   }
   if (key === "recheck") {
-    const hours = window.prompt(U("hours"), "");
-    if (hours) body.hours = Number(hours);
+    const hours = await askText(U("hours"), "");
+    if (hours === null) return;
+    if (hours.trim()) body.hours = positiveId(hours.trim());
   }
   const data = await post("/requests/" + id + "/" + key, body);
+  if (key === "cancel") {
+    dropDraft("/requests/" + id + "/setprice"); dropDraft("/requests/" + id + "/deal"); markClean();
+  }
   state.note = detailOf(data) || U("saved");
   await render();
 }
@@ -531,107 +937,150 @@ async function requestAction(key, id) {
 /* new ----------------------------------------------------------------- */
 
 async function screenNew() {
-  const groups = await get("/groups");
   const owner = state.me.role === "owner";
-  const employees = owner ? await get("/employees") : { items: [] };
   const draft = draftFor("/new", { source_text: "", group_chat_id: "", employee_id: "" });
-  const blocks = [field(U("source_text"), area(draft.source_text, (value) => (draft.source_text = value)))];
-  if (groups.items.length > 1) {
-    blocks.push(
-      field(
-        U("client_group"),
-        picker(
-          groups.items.map((group) => ({ value: group.chat_id, label: group.title })),
-          draft.group_chat_id,
-          (value) => (draft.group_chat_id = value)
-        )
-      )
-    );
+  const employees = owner ? activeItems(await get("/employees")) : [];
+  if (owner && !employees.some((item) => String(item.id) === String(draft.employee_id))) draft.employee_id = employees.length ? String(employees[0].id) : "";
+  // Владелец выбирает группу из тех, что назначены выбранному сотруднику: иначе сотрудник не увидит переписку.
+  const groupData = owner ? (draft.employee_id ? await get("/employees/" + draft.employee_id + "/groups") : { items: [] }) : await get("/groups");
+  const groups = activeItems(groupData).filter((item) => !owner || item.assigned);
+  if (!groups.some((item) => String(item.chat_id) === String(draft.group_chat_id))) {
+    // Группу, открытую из беседы, не прячем молча: подсказываем, кому её назначить.
+    draft.group_unassigned = draft.group_chat_id ? String(draft.group_chat_id) : "";
+    draft.group_chat_id = groups.length ? String(groups[0].chat_id) : "";
+  } else {
+    draft.group_unassigned = "";
   }
-  if (owner && employees.items.length) {
-    blocks.push(
-      field(
-        U("employee"),
-        picker(
-          employees.items.map((item) => ({ value: item.id, label: item.name })),
-          draft.employee_id,
-          (value) => (draft.employee_id = value)
-        )
-      )
-    );
-  }
-  show(
-    screenNode(L("new_request"), h("div", { class: "card" }, blocks), [
-      button(U("create"), "primary", () =>
-        run(async () => {
-          const body = { source_text: draft.source_text };
-          if (draft.group_chat_id) body.group_chat_id = Number(draft.group_chat_id);
-          if (draft.employee_id) body.employee_id = Number(draft.employee_id);
-          const data = await post("/requests", body);
-          markClean();
-          dropDraft("/new");
-          go("/requests", data.kind === "batch" ? U("batch_created") : U("saved"));
-        })
-      ),
-    ])
-  );
+  const blocks = [];
+  if (owner) blocks.push(field(U("employee"), picker(employees.map((item) => ({ value: item.id, label: item.name })), draft.employee_id, (value) => {
+    draft.employee_id = value; draft.group_chat_id = ""; render();
+  })));
+  blocks.push(field(U("client_group"), picker(groups.map((item) => ({ value: item.chat_id, label: item.title || String(item.chat_id) })), draft.group_chat_id, (value) => { draft.group_chat_id = value; })));
+  if (!groups.length) blocks.push(h("p", { class: "error-text", text: U("no_groups") }));
+  if (draft.group_unassigned) blocks.push(h("p", { class: "error-text", text: U("group_unassigned_hint") }));
+  if (owner && !employees.length) blocks.push(h("p", { class: "error-text", text: U("no_employees") }));
+  blocks.push(field(U("source_text"), area(draft.source_text, (value) => { draft.source_text = value; })));
+  blocks.push(h("p", { class: "meta", text: U("new_request_help") }));
+  show(screenNode(L("new_request"), formCard(blocks, U("create"), async () => {
+    if (!draft.source_text.trim()) throw new Error(U("required_field"));
+    if (!groups.some((item) => String(item.chat_id) === String(draft.group_chat_id))) throw new Error(U("group_required"));
+    const body = { source_text: draft.source_text, group_chat_id: Number(draft.group_chat_id) };
+    if (owner) body.employee_id = positiveId(draft.employee_id);
+    body.idempotency_key = stableKey(draft, body);
+    const data = await post("/requests", body);
+    const created = data && data.kind === "requests" ? data.items || [] : [];
+    if (!data || !(data.kind === "batch" ? data.batch_id : data.request_id || created.length)) throw new Error(U("result_empty"));
+    markClean(); dropDraft("/new");
+    const destination = data.kind === "batch" ? "/requests/batches/" + data.batch_id : data.request_id ? "/requests/" + data.request_id : "/requests";
+    await go(destination, data.kind === "batch" ? U("batch_created") : created.length > 1 ? U("requests_created") + ": " + created.map((item) => "#" + item.id).join(", ") : U("saved"));
+  }, !groups.length || (owner && !employees.length)), []));
 }
 
 /* conversations ------------------------------------------------------- */
 
 async function screenConversations(parts) {
   if (parts.length) return screenConversation(parts);
-  const data = await get("/conversations");
-  const rows = data.items.map((item) =>
-    row(
-      item.title || String(item.chat_id),
-      metaLine([item.message_count, timeOf(item.last_sent_at)]),
-      () => go("/conversations/" + item.chat_id)
-    )
-  );
-  show(screenNode(L("conversations"), listOrEmpty(rows, U("empty")), []));
+  const page = pageFor("conversations");
+  const data = await get("/conversations?limit=" + page.limit + "&offset=" + page.offset);
+  state.unread = Number(data.unread_total) || 0;
+  paintNavBadge();
+  const rows = (data.items || []).map((item) => row(item.title || String(item.chat_id),
+    metaLine([item.active === false ? U("inactive") : U("active"), item.message_count == null ? "" : U("messages") + ": " + item.message_count, timeOf(item.last_sent_at)]),
+    () => go("/conversations/" + item.chat_id), undefined, Number(item.unread) > 0 ? badgeText(Number(item.unread)) : ""));
+  show(screenNode(L("conversations"), [listOrEmpty(rows, U("empty")), pager(page, data.has_more)], []));
+}
+
+function suggestedEmployeeOf(chat) {
+  const value = chat && chat.suggested_employee_id;
+  return value === null || value === undefined ? "" : String(value);
+}
+
+/* «Заявка» из беседы: та же форма нового запроса, но группа и сотрудник уже выбраны. */
+function newRequestFromChat(chat) {
+  const draft = draftFor("/new", { source_text: "", group_chat_id: "", employee_id: "" });
+  draft.group_chat_id = String(chat.chat_id);
+  draft.employee_id = suggestedEmployeeOf(chat);
+  draft.group_unassigned = "";
+  go("/new");
+}
+
+function deliveryLabel(item) {
+  if (item.direction !== "outbound") return U("incoming");
+  const value = item.delivery_status || (item.delivered ? "delivered" : "uncertain");
+  const key = "delivery_" + value;
+  return U(key) === key ? U("delivery_uncertain") : U(key);
 }
 
 async function screenConversation(parts) {
   const chatId = parts[0];
-  const data = await get("/conversations/" + chatId + "/messages?limit=100");
-  const bubbles = data.items.map((item) =>
-    h("div", { class: "bubble " + (item.direction === "outbound" ? "out" : "in") }, [
-      h("span", { text: item.text }),
-      h("span", {
-        class: "stamp",
-        text: metaLine([timeOf(item.sent_at), item.delivered ? "" : U("undelivered")]),
-      }),
-    ])
-  );
-  const draft = draftFor("/conversations/" + chatId, { text: "" });
+  const key = "/conversations/" + chatId;
+  const page = pageFor(key);
+  const draft = draftFor(key, { text: "", uncertain: false });
+  const data = await get(key + "/messages?limit=50" + (page.before ? "&before_id=" + page.before : ""));
+  const chat = data.chat || { chat_id: chatId };
+  if (!page.before) markConversationRead(key);
+  const messages = (data.items || []).slice().sort((a, b) => Number(a.id) - Number(b.id));
+  const bubbles = messages.map((item) => h("article", { class: "bubble " + (item.direction === "outbound" ? "out" : "in") }, [
+    h("strong", { class: "author", text: item.actor_name || item.author_name || (item.sender_telegram_id ? String(item.sender_telegram_id) : U("unknown_author")) }),
+    h("p", { class: "cardtext", text: item.text }),
+    h("span", { class: "stamp", text: metaLine([timeOf(item.sent_at), deliveryLabel(item)]) }),
+  ]));
+  const text = area(draft.text, (value) => { draft.text = value; });
+  text.disabled = chat.active === false || draft.uncertain;
+  async function sendMessage() {
+    if (!draft.text.trim()) throw new Error(U("required_field"));
+    if (draft.uncertain && !(await askConfirm(U("confirm_same_message_retry")))) return;
+    const payload = { text: draft.text };
+    payload.dedupe_key = stableKey(draft, payload);
+    try {
+      const result = await post(key + "/messages", payload);
+      const receipt = result && (result.message || result);
+      if (!receipt || ["uncertain", "unknown"].includes(receipt.delivery_status)) {
+        draft.uncertain = true;
+        notify(U("delivery_uncertain_help"), "error");
+      } else {
+        markClean(); dropDraft(key); page.before = null;
+        notify(U("message_accepted"));
+      }
+      await render();
+    } catch (err) {
+      if (err.network || err.status >= 500) {
+        draft.uncertain = true;
+        await render();
+      }
+      throw err;
+    }
+  }
   const blocks = [
-    bubbles.length ? h("div", { class: "feed" }, bubbles) : stateNode(U("empty_conversation")),
-    h("div", { class: "composer" }, [
-      area(draft.text, (value) => {
-        draft.text = value;
-      }),
-      button(U("send"), "primary", () =>
-        run(async () => {
-          if (!draft.text.trim()) return;
-          await post("/conversations/" + chatId + "/messages", {
-            text: draft.text,
-            dedupe_key: "ui:" + Date.now(),
-          });
-          markClean();
-          dropDraft("/conversations/" + chatId);
-          await render();
-        })
-      ),
+    h("div", { class: "pagination" }, [
+      button(U("older_messages"), "chip", () => { page.before = messages[0].id; render(); }, !data.has_more || !messages.length),
+      button(U("latest_messages"), "chip", () => { page.before = null; render(); }, !page.before),
     ]),
+    bubbles.length ? h("div", { class: "feed", "aria-label": U("messages") }, bubbles) : stateNode(U("empty_conversation")),
+    chat.active === false ? h("p", { class: "banner error", text: U("chat_inactive") }) : null,
+    draft.uncertain ? h("div", { class: "card warning" }, [h("p", { text: U("delivery_uncertain_help") }),
+      button(U("check_delivery"), "chip", () => { page.before = null; render(); }),
+      button(U("retry_same_message"), "ghost", () => run(sendMessage), chat.active === false),
+    ]) : null,
+    formCard([field(U("message_text"), text)], U("send"), sendMessage, chat.active === false || draft.uncertain),
   ];
-  show(screenNode(L("conversations"), blocks, []));
+  show(screenNode(chat.title || U("chat") + " " + chatId, blocks, [
+    button(L("new_request"), "primary", () => newRequestFromChat(chat)),
+    button(L("back"), "ghost", () => go("/conversations")),
+  ]));
+}
+
+/* Метка прочтения личная: сбрасываем её только что открыли свежую страницу. */
+function markConversationRead(key) {
+  post(key + "/read").then(refreshUnread).catch(() => {});
 }
 
 /* pending supplier replies (RFQ) -------------------------------------- */
 
 async function screenPending() {
-  const data = await get("/pending-items?limit=50");
+  if (!rfqEnabled()) { show(screenNode(L("pending_replies"), stateNode(U("rfq_disabled")), [])); return; }
+  const page = pageFor("pending");
+  const data = await get("/pending-items?limit=" + page.limit + "&offset=" + page.offset);
   const cards = data.items.map((item) =>
     h("div", { class: "card" }, [
       h("p", { class: "cardtext", text: item.raw_text }),
@@ -642,18 +1091,21 @@ async function screenPending() {
       h("div", { class: "actions" }, [
         button(U("bind"), "chip", () =>
           run(async () => {
-            const hint = item.candidate_request_ids.length ? item.candidate_request_ids[0] : "";
-            const answer = window.prompt(U("request_number"), String(hint));
-            if (!answer) return;
-            const payload = await post("/pending-items/" + item.id + "/bind", {
-              request_id: Number(answer),
-            });
+            const candidates = item.candidate_request_ids || [];
+            const hint = candidates.length === 1 ? candidates[0] : "";
+            const answer = await askText(U("request_number") + (candidates.length ? " (" + candidates.join(", ") + ")" : ""), String(hint));
+            if (answer === null) return;
+            const requestId = positiveId(answer.trim());
+            const preview = await get("/requests/" + requestId);
+            if (!(await askConfirm(U("confirm_bind") + "\n#" + requestId + " " + preview.request.source_text))) return;
+            const payload = await post("/pending-items/" + item.id + "/bind", { request_id: requestId });
             state.note = detailOf(payload) || U("saved");
             await render();
           })
         ),
         button(L("ignore"), "ghost", () =>
           run(async () => {
+            if (!(await askConfirm(U("confirm_ignore")))) return;
             const payload = await post("/pending-items/" + item.id + "/ignore");
             state.note = detailOf(payload);
             await render();
@@ -662,14 +1114,14 @@ async function screenPending() {
       ]),
     ])
   );
-  show(screenNode(L("pending_replies"), cards.length ? cards : [stateNode(U("empty"))], []));
+  show(screenNode(L("pending_replies"), [listOrEmpty(cards, U("empty")), pager(page, data.has_more)], []));
 }
 
 /* owner: pending chats ------------------------------------------------ */
 
 async function screenPendingChats() {
   const data = await get("/pending-chats");
-  const suppliers = await get("/suppliers");
+  const suppliers = rfqEnabled() ? { items: activeItems(await get("/suppliers")) } : { items: [] };
   const draft = draftFor("/pending_chats", {
     supplier_id: suppliers.items.length ? suppliers.items[0].id : "",
   });
@@ -678,14 +1130,12 @@ async function screenPendingChats() {
       h("p", { class: "cardtext", text: item.title || String(item.chat_id) }),
       h("p", { class: "meta", text: metaLine([item.chat_type, timeOf(item.created_at)]) }),
       h("div", { class: "actions" }, [
-        button(item.labels.supplier, "chip", () =>
+        rfqEnabled() ? button(item.labels.supplier, "chip", () =>
           run(async () => {
-            await post("/pending-chats/" + item.chat_id + "/supplier", {
-              supplier_id: Number(draft.supplier_id),
-            });
-            await render();
-          })
-        ),
+            await post("/pending-chats/" + item.chat_id + "/supplier", { supplier_id: positiveId(draft.supplier_id) });
+            notify(U("saved")); await render();
+          }), !suppliers.items.length
+        ) : null,
         button(item.labels.client, "chip", () =>
           run(async () => {
             await post("/pending-chats/" + item.chat_id + "/client-group");
@@ -694,6 +1144,7 @@ async function screenPendingChats() {
         ),
         button(item.labels.ignore, "ghost", () =>
           run(async () => {
+            if (!(await askConfirm(U("confirm_ignore")))) return;
             await drop("/pending-chats/" + item.chat_id);
             await render();
           })
@@ -716,104 +1167,244 @@ async function screenPendingChats() {
       ])
     );
   }
-  blocks.push(cards.length ? cards : [stateNode(U("empty"))]);
+  blocks.push(listOrEmpty(cards, U("empty")));
   show(screenNode(L("pending_chats"), blocks, []));
 }
 
 /* owner: price hub ---------------------------------------------------- */
 
-async function screenPrice() {
-  const status = await get("/price/parser-status");
-  const publish = await get("/price/publish-channels");
-  const channels = await get("/price/channels");
-  const bots = await get("/price/supplier-bots");
-  const draft = draftFor("/price", { chat_id: "", channel: "" });
-  const blocks = [
-    h("div", { class: "card" }, [
-      h("p", {
-        class: "cardtext",
-        text: metaLine([
-          U("parser"),
-          status.ready ? U("ready") : U("not_ready"),
-          String(status.unparsed_raw_prices),
-        ]),
-      }),
-    ]),
-    sectionTitle(U("publish_channels")),
-    listOrEmpty(
-      publish.items.map((item) =>
-        h("div", { class: "row" }, [
-          h("span", { class: "main", text: item.title || String(item.chat_id) }),
-          button(item.active ? U("toggle_off") : U("toggle_on"), "chip", () =>
-            run(async () => {
-              await post("/price/publish-channels/" + item.id + "/toggle");
-              await render();
-            })
-          ),
-        ])
-      ),
-      U("empty")
-    ),
-    h("div", { class: "card" }, [
-      field(U("chat"), input("text", draft.chat_id, (value) => (draft.chat_id = value))),
-      button(U("add"), "primary", () =>
-        run(async () => {
-          await post("/price/publish-channels", { chat_id: Number(draft.chat_id) });
-          draft.chat_id = "";
-          await render();
-        })
-      ),
-    ]),
-    sectionTitle(U("parser_channels")),
-    listOrEmpty(
-      channels.items.map((item) =>
-        h("div", { class: "row" }, [
-          h("span", {
-            class: "main",
-            text: item.title || item.username || String(item.channel_id),
-          }),
-          h("span", { class: "badge", text: item.status }),
-          button(U("delete"), "ghost", () =>
-            run(async () => {
-              await drop("/price/channels/" + item.id);
-              await render();
-            })
-          ),
-        ])
-      ),
-      U("empty")
-    ),
-    h("div", { class: "card" }, [
-      field(U("channel"), input("text", draft.channel, (value) => (draft.channel = value))),
-      button(U("add"), "primary", () =>
-        run(async () => {
-          await post("/price/channels", { channel: draft.channel });
-          draft.channel = "";
-          await render();
-        })
-      ),
-    ]),
-  ];
-  if (!bots.disabled) {
-    blocks.push(
-      sectionTitle(U("supplier_bots")),
-      listOrEmpty(
-        (bots.items || []).map((item) => passthroughRow(item)),
-        U("empty")
-      )
-    );
+function structuredDetails(value, depth) {
+  const level = depth || 0;
+  if (value === null || value === undefined) return stateNode(U("not_set"));
+  if (typeof value !== "object") return h("p", { class: "cardtext", text: String(value) });
+  if (level > 5) return h("p", { class: "cardtext", text: JSON.stringify(value) });
+  if (Array.isArray(value)) return listOrEmpty(value.map((item) => h("div", { class: "detail-item" }, [structuredDetails(item, level + 1)])), U("empty"));
+  return h("dl", { class: "details" }, Object.entries(value).flatMap(([key, entry]) => [
+    h("dt", { text: U(key) }), h("dd", {}, [typeof entry === "boolean" ? h("span", { text: U(entry ? "yes" : "no") }) : structuredDetails(entry, level + 1)]),
+  ]));
+}
+
+function parserStatusCard(data) {
+  const details = data.details || {};
+  const healthy = data.ready && !data.stale;
+  const reason = U("parser_reason_" + (details.error_text || details.status));
+  const issues = [];
+  if (details.db === "error" || (details.reasons || []).includes("database")) issues.push(U("parser_database_error"));
+  if (details.schema === "mismatch" || (details.reasons || []).includes("schema")) issues.push(U("parser_schema_error"));
+  if ((details.reasons || []).includes("runtime") || details.status === "no_runtime") issues.push(U("parser_runtime_error"));
+  if (!data.ready && !issues.length) issues.push(reason.startsWith("parser_reason_") ? U("parser_check_service") : reason);
+  return h("div", { class: "card" }, [
+    sectionTitle(U("parser")),
+    h("p", { class: "badge " + (healthy ? "success" : "warning"), text: healthy ? U("ready") : data.ready ? U("parser_prices_stale") : U("not_ready") }),
+    h("p", { class: "meta", text: healthy ? U("parser_ready_help") : data.ready ? U("parser_stale_help") : issues.join(" ") }),
+    row(U("stale_bound_channels"), String(data.stale_bound_channels ?? 0)),
+    row(U("unparsed_raw_prices"), String(data.unparsed_raw_prices ?? 0)),
+  ]);
+}
+
+function priceItems(items, owner, sources) {
+  const review = new Map((owner ? sources || [] : []).map((item) => [item.sku_key, item]));
+  return listOrEmpty((items || []).map((item, index) => {
+    const source = review.get(item.sku_key);
+    return h("article", { class: "price-row" }, [
+      h("div", {}, [h("h3", { class: "main", text: item.title || U("position") + " " + (index + 1) }),
+        source ? h("p", { class: "meta", text: metaLine([source.channel, source.purchase == null ? "" : U("purchase_price") + ": " + moneyOf(source.purchase)]) }) : null,
+      ]),
+      h("strong", { class: "price-value", text: item.our_price == null ? U("not_set") : moneyOf(item.our_price) }),
+    ]);
+  }), U("empty"));
+}
+
+function priceReviewSources(items) {
+  return listOrEmpty((items || []).map((item) => h("article", { class: "card" }, [
+    h("h3", { class: "main", text: item.title || item.sku_key }),
+    row(U("channel"), item.channel || U("not_set")),
+    row(U("purchase_price"), moneyOf(item.purchase) || U("not_set")),
+    row(U("markup"), moneyOf(item.markup) || U("not_set")),
+    item.alt_purchase != null ? row(U("alternative_source"), metaLine([item.alt_channel, moneyOf(item.alt_purchase)])) : null,
+  ])), U("empty"));
+}
+
+async function screenPrice(parts) {
+  const owner = state.me.role === "owner";
+  if (parts[0] === "sources" && owner) return screenPriceSources();
+  if (parts[0] === "drafts" && owner) return screenPriceDrafts(parts.slice(1));
+  const data = await get("/price/current");
+  const current = data.draft;
+  show(screenNode(U("current_price"), [
+    h("p", { class: "meta", text: current ? metaLine(["#" + current.id, timeOf(current.approved_at || current.created_at)]) : U("current_price_help") }),
+    data.stale ? h("p", { class: "banner warning", text: data.bot_text }) : null,
+    priceItems(data.items, owner, data.review_sources),
+  ], owner ? [button(U("drafts"), "primary", () => go("/price/drafts")), button(U("price_sources"), "ghost", () => go("/price/sources"))] : []));
+}
+
+async function screenPriceDrafts(parts) {
+  if (!parts.length) {
+    const page = pageFor("price-drafts");
+    const data = await get("/price/drafts?limit=" + page.limit + "&offset=" + page.offset);
+    show(screenNode(U("drafts"), [listOrEmpty((data.items || []).map((item) => row("#" + item.id,
+      metaLine([humanStatus(item.status), timeOf(item.created_at), U("positions") + ": " + item.item_count, timeOf(item.approved_at)]),
+      () => go("/price/drafts/" + item.id))), U("empty")), pager(page, data.has_more)], [
+      button(U("current_price"), "chip", () => go("/price")),
+      button(U("price_sources"), "ghost", () => go("/price/sources")),
+    ]));
+    return;
   }
-  show(
-    screenNode(L("price"), blocks, [
-      button(U("run_morning"), "primary", () =>
-        run(async () => {
-          const data = await post("/price/morning-price");
-          state.note = detailOf(data) || U("saved");
-          await render();
-        })
-      ),
-    ])
-  );
+  const id = positiveId(parts[0]);
+  const data = await get("/price/drafts/" + id);
+  const draft = data.draft;
+  const page = pageFor("price-draft-" + id);
+  const blocks = [
+    h("p", { class: "badge", text: humanStatus(draft.status) }),
+    h("p", { class: "meta", text: timeOf(draft.created_at) }),
+    sectionTitle(U("positions")), priceItems(data.items, true, data.review_sources),
+    sectionTitle(U("price_changes")), h("div", { class: "card" }, botNodes(data.changes_text || U("no_changes"))),
+    sectionTitle(U("review_sources")), priceReviewSources(data.review_sources),
+    sectionTitle(U("publication_targets")), listOrEmpty((data.publication_targets || []).map((item) => row(item.title || String(item.chat_id), String(item.chat_id))), U("no_publication_targets")),
+  ];
+  if (page.outcome) blocks.unshift(h("div", { class: "card" }, [sectionTitle(U("action_outcome")), h("p", { class: "cardtext" }, botNodes(detailOf(page.outcome)))]));
+  async function decide(action) {
+    if (!(await askConfirm(U(action === "approve" ? "confirm_approve_price" : "confirm_reject_price")))) return;
+    page.outcome = await post("/price/drafts/" + id + "/" + action);
+    notify(detailOf(page.outcome) || U("decision_recorded"));
+    await render();
+  }
+  const editable = !["approved", "rejected", "cancelled", "published"].includes(draft.status);
+  show(screenNode(U("draft_preview") + " #" + id, blocks, [
+    ...(editable ? [button(U("approve_price"), "primary", () => run(() => decide("approve")), !(data.items || []).length), button(U("reject_price"), "danger", () => run(() => decide("reject")))] : []),
+    button(L("back"), "ghost", () => go("/price/drafts")),
+  ]));
+}
+
+function syncSourceDirty() {
+  const draft = state.form["/price/sources"] || {};
+  if (draft.chat_id || draft.channel || Object.entries(state.form).some(([key, value]) => key.startsWith("channel-supplier-") && value.changed)) markDirty();
+  else markClean();
+}
+
+async function screenPriceSources() {
+  const results = await Promise.allSettled([
+    get("/price/parser-status"), get("/price/publish-channels"), get("/price/channels"), get("/price/supplier-bots"), get("/suppliers"),
+  ]);
+  const draft = draftFor("/price/sources", { chat_id: "", channel: "" });
+  const blocks = [];
+  const titles = [U("parser"), U("publish_channels"), U("parser_channels"), U("supplier_bots")];
+  const suppliers = results[4].status === "fulfilled" ? activeItems(results[4].value) : [];
+  /* «Собрать актуальный прайс» — одна кнопка, и относится она к каналам. */
+  function buildPriceButton() {
+    return button(U("run_morning"), "primary", () => run(async () => {
+      if (!(await askConfirm(U("confirm_build_price")))) return;
+      const result = await post("/price/morning-price");
+      notify(detailOf(result) || U("build_requested")); await render();
+    }));
+  }
+  results.slice(0, 4).forEach((result, index) => {
+    if (result.status === "rejected") {
+      // Список каналов мог упасть, а сбор прайса — нет: кнопка остаётся на месте.
+      blocks.push(sectionError(titles[index], result));
+      if (index === 2) blocks.push(buildPriceButton());
+      return;
+    }
+    const data = result.value;
+    if (index === 0) { blocks.push(parserStatusCard(data)); return; }
+    blocks.push(sectionTitle(titles[index]));
+    if (index === 1) {
+      blocks.push(listOrEmpty((data.items || []).map((item) => h("div", { class: "row" }, [
+        h("span", { class: "main", text: item.title || String(item.chat_id) }),
+        h("span", { class: "badge", text: item.active ? U("active") : U("inactive") }),
+        button(item.active ? U("toggle_off") : U("toggle_on"), "chip", () => run(async () => {
+          await post("/price/publish-channels/" + item.id + "/toggle"); notify(U("saved")); await render();
+        })),
+      ])), U("empty")));
+      blocks.push(formCard([field(U("chat"), input("text", draft.chat_id, (value) => { draft.chat_id = value; }))], U("add"), async () => {
+        if (!/^-?\d+$/.test(draft.chat_id) || !Number.isSafeInteger(Number(draft.chat_id)) || Number(draft.chat_id) === 0) throw new Error(U("invalid_id"));
+        await post("/price/publish-channels", { chat_id: Number(draft.chat_id) });
+        draft.chat_id = ""; syncSourceDirty(); notify(U("saved")); await render();
+      }));
+    } else if (index === 2) {
+      if (results[4].status === "rejected") blocks.push(sectionError(U("supplier"), results[4]));
+      blocks.push(listOrEmpty((data.items || []).map((item) => {
+        const selection = draftFor("channel-supplier-" + item.id, { supplier_id: item.supplier_id || "" });
+        return h("div", { class: "card" }, [
+          h("h3", { class: "main", text: item.title || item.username || String(item.channel_id) }),
+          h("p", { class: "meta", text: metaLine([humanStatus(item.status), item.supplier_name || U("supplier_unbound")]) }),
+          field(U("supplier"), picker([{ value: "", label: U("choose_supplier") }, ...suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name }))], selection.supplier_id, (value) => { selection.supplier_id = value; selection.changed = true; })),
+          h("div", { class: "actions" }, [
+            button(U("bind"), "chip", () => run(async () => {
+              await post("/price/channels/" + item.id + "/supplier", { supplier_id: positiveId(selection.supplier_id) });
+              selection.changed = false; syncSourceDirty(); notify(U("saved")); await render();
+            }), !suppliers.length),
+            item.supplier_id ? button(U("unbind_supplier"), "ghost", () => run(async () => {
+              if (!(await askConfirm(U("confirm_unbind_supplier")))) return;
+              await drop("/price/channels/" + item.id + "/supplier");
+              dropDraft("channel-supplier-" + item.id); syncSourceDirty(); notify(U("saved")); await render();
+            })) : null,
+            button(U("delete"), "danger", () => run(async () => {
+              if (!(await askConfirm(U("confirm_delete_channel")))) return;
+              await drop("/price/channels/" + item.id); notify(U("saved")); await render();
+            })),
+          ]),
+        ]);
+      }), U("empty")));
+      blocks.push(formCard([field(U("channel"), input("text", draft.channel, (value) => { draft.channel = value; }))], U("add"), async () => {
+        if (!draft.channel.trim()) throw new Error(U("required_field"));
+        await post("/price/channels", { channel: draft.channel.trim() });
+        draft.channel = ""; syncSourceDirty(); notify(U("saved")); await render();
+      }));
+      // Сбор прайса относится к каналам: кнопка живёт там, где список связанных каналов.
+      blocks.push(buildPriceButton());
+    } else if (index === 3) {
+      if (data.disabled) blocks.push(h("p", { class: "banner warning", text: U(data.local_only ? "supplier_bots_ingest_off" : "supplier_bots_disabled") }));
+      blocks.push(h("p", { class: "meta", text: U("supplier_bots_help") }));
+      blocks.push(h("p", { class: "meta", text: U("bot_edit_help") }));
+      blocks.push(listOrEmpty((data.items || []).map((item) => {
+        const key = encodeURIComponent(String(item.source_key));
+        const selection = draftFor("bot-supplier-" + item.source_key, { supplier_id: item.backend_supplier_id || "" });
+        return h("div", { class: "card" }, [
+          h("h3", { class: "main", text: item.bot_title || item.bot_username || item.source_key }),
+          h("p", { class: "meta", text: metaLine([
+            item.feed_mode || U("unknown"),
+            item.enabled ? U("active") : U("inactive"),
+            item.peer_resolve_state && item.peer_resolve_state !== "resolved" ? U(item.peer_resolve_state) || item.peer_resolve_state : "",
+            item.error_count ? U("reason_code") + ": " + (item.last_error_code || U("unknown")) : "",
+          ]) }),
+          field(U("supplier"), picker([{ value: "", label: U("choose_supplier") }, ...suppliers.map((supplier) => ({ value: supplier.id, label: supplier.name }))], selection.supplier_id, (value) => { selection.supplier_id = value; })),
+          h("div", { class: "actions" }, [
+            button(U("bind"), "chip", () => run(async () => {
+              await patch("/price/supplier-bots/" + key, { backend_supplier_id: positiveId(selection.supplier_id) });
+              notify(U("saved")); await render();
+            }), !selection.supplier_id),
+            button(item.enabled ? U("toggle_off") : U("toggle_on"), "chip", () => run(async () => {
+              await patch("/price/supplier-bots/" + key, { enabled: !item.enabled });
+              notify(U("saved")); await render();
+            })),
+            item.peer_resolve_state && item.peer_resolve_state !== "resolved" ? button(U("resolve_peer"), "chip", () => run(async () => {
+              const result = await post("/price/supplier-bots/" + key + "/resolve-peer", {});
+              notify(detailOf(result) || U("saved")); await render();
+            })) : null,
+            button(U("collect_feed"), "chip", () => run(async () => {
+              try {
+                const result = await post("/price/supplier-bots/" + key + "/collect", {});
+                notify(result.outcome === "pending" ? U("collect_pending") : U("collect_ready"));
+              } catch (err) {
+                const reason = { feed_disabled: "feed_disabled", peer_unresolved: "peer_unresolved", source_not_approved: "source_not_approved", source_disabled: "feed_disabled" }[err.message];
+                if (err.status === 409 && reason) notify(U(reason), "error");
+                else throw err;
+              }
+              await render();
+            }), !item.enabled || item.feed_mode === "disabled"),
+            button(U("archive_bot"), "danger", () => run(async () => {
+              if (!(await askConfirm(U("confirm_archive_bot")))) return;
+              await patch("/price/supplier-bots/" + key, { archive: true });
+              dropDraft("bot-supplier-" + item.source_key);
+              notify(U("saved")); await render();
+            })),
+          ]),
+        ]);
+      }), U("empty")));
+    }
+  });
+  show(screenNode(U("price_sources"), blocks, [button(U("current_price"), "chip", () => go("/price")), button(U("drafts"), "chip", () => go("/price/drafts"))]));
 }
 
 /* owner: reports ------------------------------------------------------ */
@@ -828,7 +1419,7 @@ async function screenReports(parts) {
     show(
       screenNode(
         label,
-        h("div", { class: "card" }, [h("p", { class: "cardtext", text: data.text })]),
+        h("div", { class: "card" }, [h("p", { class: "cardtext" }, botNodes(data.text))]),
         [button(L("back"), "chip", () => go("/reports"))]
       )
     );
@@ -875,32 +1466,54 @@ async function screenSuppliers() {
       L("suppliers"),
       [
         listOrEmpty(rows, U("empty")),
-        h("div", { class: "card" }, [
+        formCard([
           field(U("name"), input("text", draft.name, (value) => (draft.name = value))),
           field(U("telegram_id"), input("text", draft.telegram_id, (value) => (draft.telegram_id = value))),
-          button(U("add"), "primary", () =>
-            run(async () => {
-              const body = { name: draft.name };
-              if (draft.telegram_id) body.telegram_id = Number(draft.telegram_id);
-              await post("/suppliers", body);
-              dropDraft("/suppliers");
-              await render();
-            })
-          ),
-        ]),
+        ], U("add"), async () => {
+          if (!draft.name.trim()) throw new Error(U("required_field"));
+          const body = { name: draft.name.trim() };
+          if (draft.telegram_id.trim()) body.telegram_id = positiveId(draft.telegram_id.trim());
+          await post("/suppliers", body);
+          dropDraft("/suppliers"); markClean(); notify(U("saved"));
+          await render();
+        }),
       ],
       []
     )
   );
 }
 
-async function screenEmployees() {
+async function screenEmployees(parts) {
+  if (parts && parts.length) {
+    const id = positiveId(parts[0]);
+    const data = await get("/employees/" + id + "/groups");
+    const key = "/employees/" + id + "/groups";
+    const draft = draftFor(key, { chat_ids: (data.items || []).filter((item) => item.assigned).map((item) => Number(item.chat_id)) });
+    const choices = (data.items || []).map((item) => {
+      const checkbox = h("input", { type: "checkbox", value: item.chat_id, checked: draft.chat_ids.includes(Number(item.chat_id)) });
+      checkbox.addEventListener("change", () => {
+        draft.chat_ids = draft.chat_ids.filter((chatId) => chatId !== Number(item.chat_id));
+        if (checkbox.checked) draft.chat_ids.push(Number(item.chat_id));
+        markDirty();
+      });
+      return h("label", { class: "check-row" }, [checkbox, h("span", {}, [h("strong", { text: item.title || String(item.chat_id) }), h("span", { class: "meta", text: String(item.chat_id) })])]);
+    });
+    show(screenNode(U("assigned_groups") + " · " + (data.employee && data.employee.name || "#" + id), formCard([
+      h("p", { class: "meta", text: U("group_assignment_help") }),
+      h("fieldset", {}, [h("legend", { text: U("client_groups") }), listOrEmpty(choices, U("empty"))]),
+    ], U("save"), async () => {
+      await call(key, { chat_ids: draft.chat_ids }, "PUT");
+      markClean(); dropDraft(key); notify(U("saved")); await render();
+    }), [button(L("back"), "ghost", () => go("/employees"))]));
+    return;
+  }
   const data = await get("/employees");
   const draft = draftFor("/employees", { name: "", telegram_id: "" });
   const rows = data.items.map((item) =>
     h("div", { class: "row" }, [
       h("span", { class: "main", text: item.name }),
-      h("span", { class: "meta", text: String(item.telegram_id) }),
+      h("span", { class: "meta", text: metaLine([item.telegram_id, item.active ? U("active") : U("inactive")]) }),
+      button(U("assigned_groups"), "chip", () => go("/employees/" + item.id + "/groups")),
       button(item.active ? U("toggle_off") : U("toggle_on"), "chip", () =>
         run(async () => {
           await post("/employees/" + item.id + "/toggle");
@@ -909,7 +1522,7 @@ async function screenEmployees() {
       ),
       button(U("delete"), "ghost", () =>
         run(async () => {
-          if (!window.confirm(U("confirm_delete"))) return;
+          if (!(await askConfirm(U("confirm_delete")))) return;
           await drop("/employees/" + item.id);
           await render();
         })
@@ -921,20 +1534,15 @@ async function screenEmployees() {
       L("employees"),
       [
         listOrEmpty(rows, U("empty")),
-        h("div", { class: "card" }, [
+        formCard([
           field(U("name"), input("text", draft.name, (value) => (draft.name = value))),
           field(U("telegram_id"), input("text", draft.telegram_id, (value) => (draft.telegram_id = value))),
-          button(U("add"), "primary", () =>
-            run(async () => {
-              await post("/employees", {
-                name: draft.name,
-                telegram_id: Number(draft.telegram_id || 0),
-              });
-              dropDraft("/employees");
-              await render();
-            })
-          ),
-        ]),
+        ], U("add"), async () => {
+          if (!draft.name.trim()) throw new Error(U("required_field"));
+          await post("/employees", { name: draft.name.trim(), telegram_id: positiveId(draft.telegram_id.trim()) });
+          dropDraft("/employees"); markClean(); notify(U("saved"));
+          await render();
+        }),
       ],
       []
     )
@@ -949,7 +1557,7 @@ async function screenMarkups() {
       h("span", { class: "meta", text: metaLine([moneyOf(item.markup_rub), item.priority]) }),
       button(U("apply"), "chip", () =>
         run(async () => {
-          const answer = window.prompt(U("price"), item.markup_rub || "");
+          const answer = await askText(U("price"), item.markup_rub || "");
           if (!answer) return;
           await post("/markups/" + item.id, { markup_rub: answer });
           await render();
@@ -977,7 +1585,7 @@ async function screenDlq() {
             h("span", { class: "meta", text: metaLine([item.last_error, timeOf(item.created_at)]) }),
             button(L("retry"), "chip", () =>
               run(async () => {
-                if (queue === "outbox" && !window.confirm(U("confirm_replay"))) return;
+                if (queue === "outbox" && !(await askConfirm(U("confirm_replay")))) return;
                 const payload = await post("/dead-letters/" + queue + "/" + item.id + "/replay", {
                   confirmed: queue === "outbox",
                 });
@@ -987,7 +1595,7 @@ async function screenDlq() {
             ),
             button(L("close"), "ghost", () =>
               run(async () => {
-                if (!window.confirm(U("confirm_close_dlq"))) return;
+                if (!(await askConfirm(U("confirm_close_dlq")))) return;
                 const payload = await post("/dead-letters/" + queue + "/" + item.id + "/close", {});
                 state.note = detailOf(payload);
                 await render();
@@ -1027,27 +1635,34 @@ function initDataFromLocation() {
 }
 
 async function boot() {
+  const skipLink = document.querySelector(".skip-link");
+  if (skipLink) skipLink.addEventListener("click", (event) => { event.preventDefault(); document.getElementById("workspace").focus(); });
   applyBridge();
   const raw = initDataFromLocation();
-  if (!raw) {
-    renderDenied(U("sign_in"));
-    return;
-  }
   try {
-    state.me = await call("/session", { init_data: raw }, "POST");
+    if (raw) {
+      state.me = await call("/session", { init_data: raw }, "POST");
+    } else {
+      // Повторный вход по cookie: подписанных данных в URL нет, но сессия жива.
+      // Фразу об отказе формулирует сервер: без валидной сессии показываем его же 403.
+      state.me = await get("/me");
+    }
   } catch (err) {
-    renderDenied(err instanceof DeniedError ? U("access_denied") : U("error"));
+    renderDenied(err instanceof DeniedError ? err.message || U("access_denied") : U("error"));
     return;
   }
   buildNav();
+  acceptedPath = currentPath();
+  refreshUnread();
+  wireUnreadRefresh();
   window.addEventListener("hashchange", () => {
-    if (skipHashChange) {
-      skipHashChange = false;
-      render();
-      return;
-    }
-    state.note = null;
-    render();
+    const target = currentPath();
+    // Сначала возвращаем принятый URL: отмена не запускает параллельный рендер.
+    history.replaceState(null, "", "#" + acceptedPath);
+    if (!state.busy && !navigating) go(target, undefined, true);
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
   });
   await render();
 }

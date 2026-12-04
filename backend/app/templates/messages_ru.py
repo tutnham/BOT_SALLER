@@ -143,6 +143,14 @@ TEMPLATES: dict[str, str] = {
         "{raw_text}\n\n"
         "К какой заявке отнести?\n{candidates_block}"
     ),
+    "supplier_bot_feed_parsed": (
+        "Бот поставщика @{source_label}: новое сообщение, цены разобраны в черновик.\n"
+        "{full_text}"
+    ),
+    "supplier_bot_feed_unparsed": (
+        "Бот поставщика @{source_label}: новое сообщение, позиций не получилось — нужен разбор.\n"
+        "{full_text}"
+    ),
     "alert_auto_bound_supplier_price": (
         "Поставщик {supplier_label} прислал цену без указания заявки:\n"
         "{raw_text}\n\n"

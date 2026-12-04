@@ -21,7 +21,13 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import Quote, QuoteSource, Request, RequestStatus
+from app.db.models import (
+    ClientGroupAssignment,
+    Quote,
+    QuoteSource,
+    Request,
+    RequestStatus,
+)
 from app.db.session import get_db
 from app.main import app
 from app.telegram.client import set_telegram_client
@@ -108,6 +114,18 @@ async def miniapp_client(
         yield client
     app.dependency_overrides.clear()
     set_telegram_client(None)
+
+
+async def assign_group(
+    session: AsyncSession, employee_id: int, client_group_id: int
+) -> ClientGroupAssignment:
+    """Явное назначение группы; создание заявки само по себе прав не выдаёт."""
+    assignment = ClientGroupAssignment(
+        employee_id=employee_id, client_group_id=client_group_id
+    )
+    session.add(assignment)
+    await session.flush()
+    return assignment
 
 
 async def make_request(

@@ -59,6 +59,10 @@ def service_errors(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except bargain_service.NoEligibleQuoteError as exc:
         raise _http(409, "bargain_no_quote", request_id=request_id) from exc
+    except bargain_service.SupplierUnavailableError as exc:
+        raise HTTPException(
+            status_code=409, detail="Поставщик сейчас недоступен для отправки."
+        ) from exc
     except recheck_service.InvalidRecheckHoursError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except batch_request_service.BatchVersionConflictError as exc:

@@ -21,7 +21,6 @@ from tests.miniapp_support import (
 
 OWNER_ONLY_GETS = [
     "/miniapp/employees",
-    "/miniapp/suppliers",
     "/miniapp/markups",
     "/miniapp/pending-chats",
     "/miniapp/dead-letters",
@@ -44,7 +43,7 @@ async def test_owner_and_employee_have_different_menus(
     employee_nav = await _nav_keys(miniapp_client, EMPLOYEE_TG_ID)
     owner_nav = await _nav_keys(miniapp_client, OWNER_TG_ID)
 
-    assert employee_nav == {"requests", "new", "conversations", "pending"}
+    assert employee_nav == {"requests", "new", "conversations", "price", "pending"}
     assert {"price", "reports", "dlq", "suppliers", "employees", "markups", "business"} <= owner_nav
     # Тот же экран называется по-разному: «Мои заявки» против «Заявки».
     assert labels.BOT_LABELS["my_requests"] != labels.BOT_LABELS["requests"]

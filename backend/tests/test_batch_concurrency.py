@@ -128,3 +128,142 @@ async def test_double_publish_one_client_message(
     await publish_batch_to_client(db_session, batch=batch, telegram=telegram)
     await publish_batch_to_client(db_session, batch=batch, telegram=telegram)
     assert len(telegram.sent) == 1
+
+
+async def test_batch_cannot_be_confirmed_again_even_with_current_version(
+    db_session,
+    seed_employee,
+    monkeypatch,
+):
+    from app.config import get_settings
+    from app.db.unit_of_work import caller_owns_transaction
+    from app.services import supplier_rfq_batch_service
+    from app.services.batch_request_service import (
+        BatchNotEditableError,
+        BatchVersionConflictError,
+        confirm_batch,
+    )
+
+    monkeypatch.setenv("SUPPLIER_RFQ_ENABLED", "false")
+    monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "false")
+    get_settings.cache_clear()
+    batch = RequestBatch(
+        group_chat_id=-1001,
+        employee_id=seed_employee.id,
+        source_text="draft",
+        status=RequestBatchStatus.awaiting_confirmation,
+        items_total=0,
+    )
+    db_session.add(batch)
+    await db_session.flush()
+    calls = []
+
+    async def send(*args, **kwargs):
+        calls.append(1)
+        return 0
+
+    monkeypatch.setattr(supplier_rfq_batch_service, "send_grouped_rfq_for_batch", send)
+    token = caller_owns_transaction.set(True)
+    try:
+        await confirm_batch(
+            db_session, batch=batch, expected_version=1, telegram=MockTelegramClient()
+        )
+        assert batch.version == 2
+        with pytest.raises(BatchVersionConflictError):
+            await confirm_batch(
+                db_session,
+                batch=batch,
+                expected_version=1,
+                telegram=MockTelegramClient(),
+            )
+        with pytest.raises(BatchNotEditableError):
+            await confirm_batch(
+                db_session,
+                batch=batch,
+                expected_version=2,
+                telegram=MockTelegramClient(),
+            )
+    finally:
+        caller_owns_transaction.reset(token)
+    assert len(calls) == 1
+
+
+async def test_parallel_batch_confirm_uses_row_lock(engine, monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.config import get_settings
+    from app.db.models import Employee
+    from app.miniapp.principal import Principal
+    from app.miniapp.routes.requests import confirm_batch_route
+    from app.miniapp.schemas import BatchVersionIn
+    from app.services import supplier_rfq_batch_service
+
+    monkeypatch.setenv("SUPPLIER_RFQ_ENABLED", "false")
+    monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "false")
+    get_settings.cache_clear()
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    identity = int(uuid4().hex[:12], 16)
+    batch_id = employee_id = None
+    calls = []
+
+    async def send(*args, **kwargs):
+        calls.append(1)
+        return 0
+
+    monkeypatch.setattr(supplier_rfq_batch_service, "send_grouped_rfq_for_batch", send)
+    try:
+        async with factory() as seed:
+            employee = Employee(
+                telegram_id=identity, name="Parallel batch", active=True
+            )
+            seed.add(employee)
+            await seed.flush()
+            batch = RequestBatch(
+                employee_id=employee.id,
+                group_chat_id=-identity,
+                source_text="draft",
+                status=RequestBatchStatus.awaiting_confirmation,
+                items_total=0,
+            )
+            seed.add(batch)
+            await seed.commit()
+            batch_id, employee_id = batch.id, employee.id
+        principal = Principal(
+            tg_id=identity, role="employee", employee_id=employee_id, name="Test"
+        )
+
+        async def confirm():
+            async with factory() as session:
+                try:
+                    await confirm_batch_route(
+                        batch_id,
+                        BatchVersionIn(version=1),
+                        principal,
+                        session,
+                        MockTelegramClient(),
+                    )
+                    return 200
+                except HTTPException as exc:
+                    return exc.status_code
+
+        results = await asyncio.wait_for(
+            asyncio.gather(confirm(), confirm()), timeout=15
+        )
+        assert sorted(results) == [200, 409]
+        assert len(calls) == 1
+    finally:
+        async with factory() as cleanup:
+            if batch_id is not None:
+                await cleanup.execute(
+                    delete(RequestBatch).where(RequestBatch.id == batch_id)
+                )
+            if employee_id is not None:
+                await cleanup.execute(
+                    delete(Employee).where(Employee.id == employee_id)
+                )
+            await cleanup.commit()

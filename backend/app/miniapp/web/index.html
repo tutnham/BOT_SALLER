@@ -9,9 +9,13 @@
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
   </head>
   <body>
+    <a class="skip-link" href="#workspace">К содержимому</a>
     <div class="layout">
-      <nav class="nav" id="nav" hidden></nav>
-      <main class="view" id="view"></main>
+      <nav class="nav" id="nav" aria-label="Основная навигация" hidden></nav>
+      <main class="view" id="workspace" tabindex="-1">
+        <div id="notice" class="banner" role="status" aria-live="polite" aria-atomic="true"></div>
+        <div id="view"></div>
+      </main>
     </div>
     <script src="/miniapp/app.js"></script>
   </body>

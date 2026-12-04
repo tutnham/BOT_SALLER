@@ -11,7 +11,7 @@ from app.db.unit_of_work import commit_or_flush
 from app.services.deal_service import RequestNotFoundError, SupplierNotFoundError
 from app.services.quote_service import select_best_quote
 from app.services.routing_service import resolve_target
-from app.services.supplier_delivery import deliver, is_sent
+from app.services.supplier_delivery import deliver, is_queued, is_sent
 from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template
 
@@ -96,7 +96,7 @@ async def start_bargain(
         request_id=request.id,
         business_connection_id=target.business_connection_id,
     )
-    if not is_sent(outbound):
+    if not (is_sent(outbound) or is_queued(outbound)):
         await commit_or_flush(session)
         raise SupplierUnavailableError(supplier.id)
     return outbound

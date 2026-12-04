@@ -191,7 +191,10 @@ async def test_create_deal_without_supplier_from_published_selection(
 
     assert deal.chosen_supplier_id is None
     assert deal.selection_id == selection.id
-    assert deal.final_price == Decimal("100500.00")
+    assert deal.final_price == Decimal("100000.00")
+    assert deal.client_unit_price == Decimal("100500.00")
+    assert deal.purchased_qty == 1
+    assert deal.recorded_by_employee_id == seed_employee.id
     await db_session.refresh(request)
     assert request.status == RequestStatus.closed
 

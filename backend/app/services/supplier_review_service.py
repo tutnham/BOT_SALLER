@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import selectinload
 
 from app.db.models import (
     Employee,
@@ -61,37 +61,60 @@ async def ensure_review_item_for_message(
     return item
 
 
+def _employee_item_scope(employee_id: int):
+    return (
+        select(Request.id)
+        .where(
+            Request.employee_id == employee_id,
+            or_(
+                Request.id == SupplierMessageItem.request_id,
+                SupplierMessageItem.parsed_json["candidate_request_ids"].contains(
+                    func.jsonb_build_array(Request.id)
+                ),
+            ),
+        )
+        .correlate(SupplierMessageItem)
+        .exists()
+    )
+
+
 async def list_pending_items_for_employee(
     session: AsyncSession,
     *,
     employee: Employee,
     limit: int = 20,
+    offset: int = 0,
 ) -> list[SupplierMessageItem]:
-    my_request_ids = set(
-        (
-            await session.execute(
-                select(Request.id).where(Request.employee_id == employee.id)
-            )
+    result = await session.execute(
+        select(SupplierMessageItem)
+        .where(
+            SupplierMessageItem.bind_status == "pending",
+            _employee_item_scope(employee.id),
         )
-        .scalars()
-        .all()
+        .options(selectinload(SupplierMessageItem.message_in).selectinload(MessageIn.supplier))
+        .order_by(SupplierMessageItem.created_at.asc(), SupplierMessageItem.id.asc())
+        .offset(offset)
+        .limit(limit)
     )
-    items = await list_all_pending_items(session, limit=100)
-    filtered: list[SupplierMessageItem] = []
-    for item in items:
-        if item.request_id is not None and item.request_id in my_request_ids:
-            filtered.append(item)
-            continue
-        candidates = (item.parsed_json or {}).get("candidate_request_ids") or []
-        if any(int(cid) in my_request_ids for cid in candidates):
-            filtered.append(item)
-    return filtered[:limit]
+    return list(result.scalars().all())
+
+
+async def employee_can_view_item(
+    session: AsyncSession, *, employee_id: int, item_id: int
+) -> bool:
+    return await session.scalar(
+        select(SupplierMessageItem.id).where(
+            SupplierMessageItem.id == item_id,
+            _employee_item_scope(employee_id),
+        )
+    ) is not None
 
 
 async def list_all_pending_items(
     session: AsyncSession,
     *,
     limit: int = 30,
+    offset: int = 0,
 ) -> list[SupplierMessageItem]:
     stmt = (
         select(SupplierMessageItem)
@@ -99,7 +122,8 @@ async def list_all_pending_items(
         .options(
             selectinload(SupplierMessageItem.message_in).selectinload(MessageIn.supplier),
         )
-        .order_by(SupplierMessageItem.created_at.asc())
+        .order_by(SupplierMessageItem.created_at.asc(), SupplierMessageItem.id.asc())
+        .offset(offset)
         .limit(limit)
     )
     result = await session.execute(stmt)
@@ -116,8 +140,8 @@ async def lock_pending_item(
             SupplierMessageItem.id == item_id,
             SupplierMessageItem.bind_status == "pending",
         )
-        .options(joinedload(SupplierMessageItem.message_in))
-        .with_for_update()
+        .options(selectinload(SupplierMessageItem.message_in))
+        .with_for_update(of=SupplierMessageItem)
     )
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
@@ -147,4 +171,6 @@ async def employee_can_resolve_item(
     request = await session.get(Request, request_id)
     if request is None:
         return False
-    return request.employee_id == employee.id
+    return request.employee_id == employee.id and await employee_can_view_item(
+        session, employee_id=employee.id, item_id=item.id
+    )

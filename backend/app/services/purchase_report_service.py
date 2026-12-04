@@ -138,13 +138,29 @@ def _render_purchase_report_html(
         raw_name = deal.chosen_supplier.name if deal.chosen_supplier else "—"
         by_supplier.setdefault(raw_name, []).append(deal)
 
-    grand = Decimal("0")
-    margin_grand = Decimal("0")
-    has_margin = False
+    # Accounting is independent of Telegram's presentation limit. Both totals
+    # include every deal, even when a whole supplier block cannot be displayed.
+    grand = sum(
+        ((deal.final_price or Decimal("0")) * Decimal(deal.purchased_qty or 1) for deal in deals),
+        Decimal("0"),
+    )
+    margins = [margin for deal in deals if (margin := _margin_total(deal)) is not None]
+    totals = [render_template("purchase_report_grand_total", total=_format_money(grand))]
+    if margins:
+        totals.append(render_template(
+            "purchase_report_margin_total", margin=_format_money(sum(margins, Decimal("0"))),
+        ))
+    # Reserve the footer *before* adding lines; the final message stays in budget.
+    reserved_footer = "\n\n".join([
+        render_template("purchase_report_truncated", count=len(deals)), *totals,
+    ])
     hidden_positions = 0
 
     for supplier_name, supplier_deals in sorted(by_supplier.items()):
-        subtotal = Decimal("0")
+        subtotal = sum(
+            ((deal.final_price or Decimal("0")) * Decimal(deal.purchased_qty or 1)
+             for deal in supplier_deals), Decimal("0"),
+        )
         lines: list[str] = []
         for deal in supplier_deals:
             req = deal.request
@@ -157,11 +173,6 @@ def _render_purchase_report_html(
                 _format_money(client_unit) if client_unit is not None else "—"
             )
             margin_line = _format_margin(deal)
-            deal_margin = _margin_total(deal)
-            if deal_margin is not None:
-                margin_grand += deal_margin
-                has_margin = True
-
             line = render_template(
                 "purchase_report_line",
                 product=product,
@@ -170,24 +181,21 @@ def _render_purchase_report_html(
                 client_price=client_price,
                 margin=margin_line,
             )
-            trial_subtotal = subtotal + unit * Decimal(qty)
             supplier_block = render_template(
                 "purchase_report_supplier_block",
                 supplier_name=sanitize_telegram_html(supplier_name),
                 lines_block="\n".join(lines + [line]),
-                subtotal=_format_money(trial_subtotal),
+                subtotal=_format_money(subtotal),
             )
-            candidate = "\n\n".join(blocks + [supplier_block])
+            candidate = "\n\n".join(blocks + [supplier_block, reserved_footer])
             if len(candidate) > _PURCHASE_REPORT_MAX_LEN:
                 hidden_positions += 1
                 continue
             lines.append(line)
-            subtotal = trial_subtotal
 
         if not lines:
             continue
 
-        grand += subtotal
         blocks.append(
             render_template(
                 "purchase_report_supplier_block",
@@ -205,16 +213,7 @@ def _render_purchase_report_html(
             )
         )
 
-    blocks.append(
-        render_template("purchase_report_grand_total", total=_format_money(grand))
-    )
-    if has_margin:
-        blocks.append(
-            render_template(
-                "purchase_report_margin_total",
-                margin=_format_money(margin_grand),
-            )
-        )
+    blocks.extend(totals)
     return "\n\n".join(blocks)
 
 

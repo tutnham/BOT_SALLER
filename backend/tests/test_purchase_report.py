@@ -152,3 +152,72 @@ async def test_purchase_report_button_no_csv(
     labels = [btn.get("text") for row in keyboard for btn in row]
     assert "Сегодня" in labels
     assert "7 дней" in labels
+
+
+def test_truncation_preserves_all_purchase_and_margin_totals(monkeypatch):
+    from app.services import purchase_report_service as reports
+    from app.templates.messages_ru import render_template
+    from app.templates.report_fallback import _format_money
+
+    supplier_a = Supplier(name="A", active=True)
+    supplier_b = Supplier(name="B", active=True)
+    deals = []
+    for index in range(5):
+        deals.append(
+            Deal(
+                request=Request(
+                    source_text="visible" if index == 0 else "long product " * 100
+                ),
+                chosen_supplier=supplier_a if index < 3 else supplier_b,
+                final_price=Decimal("100.25"),
+                client_unit_price=Decimal("105.50"),
+                purchased_qty=2,
+            )
+        )
+    # One visible row; hidden rows include a completely hidden supplier.
+    monkeypatch.setattr(reports, "_PURCHASE_REPORT_MAX_LEN", 500)
+    text = reports._render_purchase_report_html(
+        deals, period_label="today", empty_hint="none"
+    )
+    assert "visible" in text
+    assert render_template("purchase_report_truncated", count=4) in text
+    assert (
+        render_template(
+            "purchase_report_grand_total", total=_format_money(Decimal("1002.50"))
+        )
+        in text
+    )
+    assert (
+        render_template(
+            "purchase_report_margin_total", margin=_format_money(Decimal("52.50"))
+        )
+        in text
+    )
+    assert len(text) <= 500
+
+
+def test_report_all_rows_hidden_still_has_total(monkeypatch):
+    from app.services import purchase_report_service as reports
+    from app.templates.messages_ru import render_template
+    from app.templates.report_fallback import _format_money
+
+    deal = Deal(
+        request=Request(source_text="product " * 1000),
+        chosen_supplier=Supplier(name="supplier", active=True),
+        final_price=Decimal("10.25"),
+        purchased_qty=3,
+        client_unit_price=None,
+    )
+    monkeypatch.setattr(reports, "_PURCHASE_REPORT_MAX_LEN", 500)
+    text = reports._render_purchase_report_html(
+        [deal], period_label="today", empty_hint="none"
+    )
+    assert render_template("purchase_report_truncated", count=1) in text
+    assert (
+        render_template(
+            "purchase_report_grand_total", total=_format_money(Decimal("30.75"))
+        )
+        in text
+    )
+    assert "Маржа:" not in text
+    assert len(text) <= 500

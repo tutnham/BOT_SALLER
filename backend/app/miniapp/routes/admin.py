@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 
+from app.db.models import ClientGroup, ClientGroupAssignment, Employee
 from app.db.unit_of_work import commit_or_flush
 from app.miniapp import labels
 from app.miniapp.deps import Owner, SessionDep, Staff
@@ -21,11 +24,10 @@ router = APIRouter()
 
 @router.get("/groups")
 async def groups(principal: Staff, session: SessionDep) -> dict[str, Any]:
-    """Группы для выбора клиента: сотрудник видит свои, владелец — все."""
-    rows = await admin_service.list_client_groups(session)
+    rows = [row for row in await admin_service.list_client_groups(session) if row.active]
     if principal.role != "owner":
-        allowed = await employee_group_chat_ids(session, int(principal.employee_id or 0))
-        rows = [row for row in rows if int(row.chat_id) in allowed]
+        allowed = await employee_group_chat_ids(session, principal.employee_id)
+        rows = [row for row in rows if row.chat_id in allowed]
     return {
         "items": [
             {
@@ -87,8 +89,57 @@ async def delete_employee(employee_id: int, principal: Owner, session: SessionDe
     return {"id": employee.id, "bot_text": labels.UI_TEXTS["saved"]}
 
 
+class EmployeeGroupsIn(BaseModel):
+    chat_ids: list[int] = Field(max_length=1000)
+
+
+@router.get("/employees/{employee_id}/groups")
+async def employee_groups(employee_id: int, _: Owner, session: SessionDep) -> dict[str, Any]:
+    if await session.get(Employee, employee_id) is None:
+        raise HTTPException(status_code=404, detail="Сотрудник не найден.")
+    assigned = await employee_group_chat_ids(session, employee_id)
+    return {"items": [
+        {"chat_id": group.chat_id, "title": group.title or str(group.chat_id),
+         "active": group.active, "assigned": group.chat_id in assigned}
+        for group in await admin_service.list_client_groups(session)
+    ]}
+
+
+@router.put("/employees/{employee_id}/groups")
+async def set_employee_groups(
+    employee_id: int, payload: EmployeeGroupsIn, principal: Owner, session: SessionDep
+) -> dict[str, Any]:
+    from app.services.audit_service import record_admin_mutation
+
+    employee = await session.scalar(select(Employee).where(Employee.id == employee_id).with_for_update())
+    if employee is None:
+        raise HTTPException(status_code=404, detail="Сотрудник не найден.")
+    selected = set(payload.chat_ids)
+    rows = list(await session.scalars(select(ClientGroup).where(ClientGroup.chat_id.in_(selected))))
+    if {group.chat_id for group in rows} != selected:
+        raise HTTPException(status_code=422, detail="Выберите зарегистрированные клиентские группы.")
+    previous = await employee_group_chat_ids(session, employee_id)
+    await session.execute(delete(ClientGroupAssignment).where(ClientGroupAssignment.employee_id == employee_id))
+    session.add_all([
+        ClientGroupAssignment(employee_id=employee_id, client_group_id=group.id)
+        for group in rows
+    ])
+    await record_admin_mutation(
+        session, action="miniapp_employee_groups", entity_type="employee",
+        entity_id=str(employee_id), actor_telegram_id=principal.tg_id,
+        previous_state={"chat_ids": sorted(previous)}, new_state={"chat_ids": sorted(selected)},
+    )
+    await commit_or_flush(session)
+    return {"chat_ids": sorted(selected), "bot_text": labels.UI_TEXTS["saved"]}
+
+
 @router.get("/suppliers")
-async def suppliers(_: Owner, session: SessionDep) -> dict[str, Any]:
+async def suppliers(principal: Staff, session: SessionDep) -> dict[str, Any]:
+    if principal.role != "owner":
+        return {"items": [
+            {"id": row.id, "name": row.name, "active": row.active}
+            for row in await admin_service.list_suppliers(session) if row.active
+        ]}
     return {
         "items": [
             {
@@ -182,7 +233,7 @@ async def new_chats(_: Owner, session: SessionDep) -> dict[str, Any]:
     }
 
 
-@router.post("/pending-chats/{chat_id}/supplier")
+@router.post("/pending-chats/{chat_id}/supplier", dependencies=[Depends(require_rfq)])
 async def bind_chat_supplier(
     chat_id: int, payload: BindSupplierIn, principal: Owner, session: SessionDep
 ) -> dict[str, Any]:

@@ -57,9 +57,12 @@ def request_row(request: Request, *, client_price: Decimal | None = None) -> dic
 
 
 def quote_row(quote: Quote) -> dict[str, Any]:
+    # Отношение читаем только если оно уже загружено: ленивый доступ в async сессии бросает.
+    supplier = quote.__dict__.get("supplier")
     return {
         "id": quote.id,
         "supplier_id": quote.supplier_id,
+        "supplier_name": getattr(supplier, "name", None),
         "price_initial": money(quote.price_initial),
         "price_bargain": money(quote.price_bargain),
         "markup_rub": money(quote.markup_rub),

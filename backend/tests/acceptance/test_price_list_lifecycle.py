@@ -113,7 +113,8 @@ async def test_price_list_lifecycle_publishes_once_then_deal(
     assert outbox[0].text == "По вашему запросу\nЦена: 100500 ₽"
 
     deal = await create_deal_from_selection(db_session, request_id=request.id)
-    assert deal.final_price == Decimal("100500.00")
+    assert deal.final_price == Decimal("100000.00")
+    assert deal.client_unit_price == Decimal("100500.00")
     assert deal.selection_id is not None
     assert request.status.value == "closed"
 
@@ -164,7 +165,8 @@ async def test_price_list_lifecycle_miss_then_lookup_then_deal(
     assert request.price_state == RequestPriceState.published
 
     deal = await create_deal_from_selection(db_session, request_id=request.id)
-    assert deal.final_price == Decimal("100500.00")
+    assert deal.final_price == Decimal("100000.00")
+    assert deal.client_unit_price == Decimal("100500.00")
     assert request.status.value == "closed"
 
 

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from loguru import logger
 from sqlalchemy import text
@@ -135,6 +136,8 @@ app = FastAPI(
     openapi_url="/openapi.json" if settings.docs_enabled else None,
 )
 app.middleware("http")(rate_limit_webhook_and_jobs)
+# Мини-апп грузится с телефона: статика и JSON ужимаются на лету, ~4x меньше трафик.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.middleware("http")

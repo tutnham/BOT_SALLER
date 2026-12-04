@@ -25,6 +25,7 @@ from app.db.models import (
     RawPrice,
     SupplierBotCollectRequest,
     SupplierBotInbox,
+    TelegramOutbox,
 )
 from app.handlers.admin_bot_sources import enable_block_reason
 from app.handlers.admin_menu import _PARSER_TAB_LABELS
@@ -722,8 +723,18 @@ async def test_business_message_collects_new_bot_text_into_draft(
     assert status == "ignored"
     assert supplier.bot_business_connection_id == "bc-live"
     assert drafts == [1]
-    assert any("Принято от @live_bot" in item[1] for item in telegram.sent)
-    assert telegram.sent[-1][0] == 910010
+    # Уведомление идёт через outbox: прямых отправок в этом пути больше нет.
+    assert telegram.sent == []
+    notices = await _feed_notices(db_session)
+    chat_ids = [row.chat_id for row in notices]
+    # Владелец бизнес-подключения идёт первым, операторы — чтобы уведомление не
+    # пропало, если актор не читает лички.
+    assert chat_ids[0] == 910010
+    assert set(chat_ids) >= await _operator_chats(db_session)
+    assert len(chat_ids) == len(set(chat_ids))
+    assert notices[0].kind == "supplier_bot_feed"
+    assert notices[0].dedupe_key.startswith("supplier_bot_feed:live_bot:")
+    assert "iPhone 15 128 80000" in notices[0].text
     own = await handle_business_message(
         db_session,
         {
@@ -939,3 +950,131 @@ async def test_supplier_bot_card_deletes_the_feed(
     assert patched["enabled"] is False
     assert supplier.bot_source_key is None
     assert supplier.bot_enabled is False
+
+
+async def _feed_notices(session: AsyncSession) -> list[TelegramOutbox]:
+    rows = await session.execute(
+        select(TelegramOutbox)
+        .where(TelegramOutbox.kind == "supplier_bot_feed")
+        .order_by(TelegramOutbox.id)
+    )
+    return list(rows.scalars().all())
+
+
+async def _operator_chats(session: AsyncSession) -> set[int]:
+    from app.services.alert_service import list_operator_destinations
+
+    return {int(chat_id) for chat_id in await list_operator_destinations(session)}
+
+
+def _business_payload(message_id: int, text: str) -> dict:
+    return {
+        "business_connection_id": "bc-live",
+        "chat": {"id": 777, "type": "private"},
+        "message_id": message_id,
+        "date": 1_750_000_000 + message_id,
+        "text": text,
+        "from": {"id": 777, "is_bot": True},
+    }
+
+
+async def _live_feed_setup(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, *, with_request: bool = False
+):
+    """Бот-поставщик с живым бизнес-подключением; разбор и черновик — заглушки."""
+    from app.db.models import (
+        BusinessConnection,
+        Employee,
+        Owner,
+        Quote,
+        QuoteSource,
+        Request,
+        RequestStatus,
+    )
+    from tests.conftest import MockTelegramClient
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_rfq_enabled", False)
+
+    async def _parsed(*_args, **_kwargs) -> int:
+        return 1
+
+    async def _draft(*_args, **_kwargs) -> dict:
+        return {"draft_id": 4}
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _parsed)
+    monkeypatch.setattr("app.services.price_service.rebuild_today_draft", _draft)
+    supplier = await add_supplier(db_session, name="Лента", telegram_id=555002)
+    supplier.bot_source_key = "live_bot"
+    supplier.bot_peer_id = 777
+    supplier.bot_enabled = True
+    db_session.add(
+        BusinessConnection(
+            tg_user_id=910010,
+            business_connection_id="bc-live",
+            can_reply=True,
+            can_read_messages=True,
+            is_enabled=True,
+        )
+    )
+    if with_request:
+        employee = Employee(telegram_id=100100100, name="Сотрудник ленты", active=True)
+        db_session.add(employee)
+        await db_session.flush()
+        request = Request(
+            group_chat_id=-1001234567890,
+            employee_id=employee.id,
+            source_text="iPhone 15 128",
+            status=RequestStatus.open,
+        )
+        db_session.add(request)
+        await db_session.flush()
+        db_session.add_all([
+            Quote(
+                request_id=request.id,
+                supplier_id=supplier.id,
+                price_initial=Decimal("80000.00"),
+                source=QuoteSource.manual,
+                available=True,
+            ),
+            Owner(telegram_id=300300300, name="Владелец ленты", dm_ok=True),
+        ])
+    await db_session.flush()
+    return supplier, MockTelegramClient()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_revision_queues_one_notice(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Повтор вебхука того же сообщения не спамит: одна строка на пару «ревизия + чат»."""
+    _, telegram = await _live_feed_setup(db_session, monkeypatch)
+    payload = _business_payload(31, "iPhone 15 128 80000")
+    await handle_business_message(db_session, payload, telegram=telegram)
+    first = await _feed_notices(db_session)
+    assert len(first) == len({row.dedupe_key for row in first})
+    await handle_business_message(db_session, payload, telegram=telegram)
+    keys = [row.dedupe_key for row in first]
+    assert [row.dedupe_key for row in await _feed_notices(db_session)] == keys
+    await handle_business_message(db_session, _business_payload(32, "MacBook Air 13 120000"), telegram=telegram)
+    notices = await _feed_notices(db_session)
+    assert len(notices) == 2 * len(first)
+    assert len({row.dedupe_key.rsplit(":", 2)[1] for row in notices}) == 2
+
+
+@pytest.mark.asyncio
+async def test_notice_reaches_business_actor_request_staff_and_owner(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Владелец бизнес-канала, сотрудник открытой заявки и владельцы dm_ok."""
+    _, telegram = await _live_feed_setup(db_session, monkeypatch, with_request=True)
+    await handle_business_message(db_session, _business_payload(41, "iPhone 15 128 80000"), telegram=telegram)
+    notices = await _feed_notices(db_session)
+    chat_ids = [row.chat_id for row in notices]
+    assert chat_ids[0] == 910010
+    assert {100100100} <= set(chat_ids)
+    assert set(chat_ids) >= await _operator_chats(db_session)
+    assert len(chat_ids) == len(set(chat_ids))
+    assert all("iPhone 15 128 80000" in row.text for row in notices)
+    assert all(row.status == "pending" for row in notices)

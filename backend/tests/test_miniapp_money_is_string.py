@@ -6,12 +6,13 @@ from decimal import Decimal
 
 import pytest
 from httpx import AsyncClient
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Quote
 from app.miniapp import serialize
-from app.miniapp.schemas import parse_money
+from app.miniapp.schemas import BargainIn, DealIn, MarkupIn, SetPriceIn, parse_money
 from tests.miniapp_support import (
     EMPLOYEE_TG_ID,
     init_data,
@@ -45,7 +46,9 @@ async def test_request_card_returns_money_as_strings(
     seed_suppliers,
 ) -> None:
     request = await make_request(db_session, employee_id=seed_employee.id)
-    await make_quote(db_session, request_id=request.id, supplier_id=seed_suppliers[0].id)
+    await make_quote(
+        db_session, request_id=request.id, supplier_id=seed_suppliers[0].id
+    )
     login = await miniapp_client.post(
         "/miniapp/session", json={"init_data": init_data(EMPLOYEE_TG_ID)}
     )
@@ -98,5 +101,94 @@ async def test_numeric_price_in_body_is_422(
         f"/miniapp/requests/{request.id}/setprice", json={"price": 85000.5}
     )
     assert response.status_code == 422
-    quotes = await db_session.scalars(select(Quote).where(Quote.request_id == request.id))
+    quotes = await db_session.scalars(
+        select(Quote).where(Quote.request_id == request.id)
+    )
     assert list(quotes) == []
+
+
+@pytest.mark.parametrize(
+    "schema,field",
+    [
+        (SetPriceIn, "price"),
+        (DealIn, "final_price"),
+        (DealIn, "client_unit_price"),
+        (BargainIn, "target_price"),
+        (MarkupIn, "markup_rub"),
+    ],
+)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "NaN",
+        "sNaN",
+        "Infinity",
+        "-Infinity",
+        "abc",
+        "",
+        " ",
+        "-1",
+        "0.001",
+        "1.234",
+        "10000000000",
+        "1e99999",
+        "1e-99999",
+        12.34,
+        123,
+    ],
+)
+def test_money_validation_happens_before_handler(schema, field, bad):
+    with pytest.raises(ValidationError):
+        schema.model_validate({field: bad})
+
+
+@pytest.mark.parametrize(
+    "schema,field",
+    [
+        (SetPriceIn, "price"),
+        (DealIn, "final_price"),
+        (DealIn, "client_unit_price"),
+        (BargainIn, "target_price"),
+    ],
+)
+def test_price_must_be_positive(schema, field):
+    with pytest.raises(ValidationError):
+        schema.model_validate({field: "0"})
+
+
+def test_markup_zero_and_maximum_money_are_exact_decimals():
+    assert MarkupIn(markup_rub="0").amount() == Decimal("0.00")
+    assert SetPriceIn(price="9 999 999 999,99").amount() == Decimal("9999999999.99")
+    assert BargainIn(target_price="1,23").amount() == Decimal("1.23")
+    deal = DealIn(final_price="1,23", client_unit_price="2,34", purchased_qty=2)
+    assert deal.amount() == Decimal("1.23")
+    assert deal.client_amount() == Decimal("2.34")
+    assert isinstance(deal.model_dump()["final_price"], str)
+    assert isinstance(deal.model_dump()["client_unit_price"], str)
+
+
+@pytest.mark.parametrize("quantity", [0, -1, 2147483648])
+def test_purchased_quantity_positive_and_within_integer_column(quantity):
+    with pytest.raises(ValidationError):
+        DealIn(final_price="1", purchased_qty=quantity)
+
+
+@pytest.mark.parametrize("bad", ["NaN", "garbage", "-1", "0", "1.234", "10000000000"])
+async def test_invalid_money_returns_422_not_500(
+    miniapp_client,  # noqa: F811
+    seed_employee,
+    bad,
+):
+    login = await miniapp_client.post(
+        "/miniapp/session", json={"init_data": init_data(EMPLOYEE_TG_ID)}
+    )
+    assert login.status_code == 200
+    for action, body in (
+        ("setprice", {"price": bad}),
+        ("deal", {"final_price": bad}),
+        ("deal", {"final_price": "1", "client_unit_price": bad}),
+    ):
+        response = await miniapp_client.post(
+            f"/miniapp/requests/999999/{action}", json=body
+        )
+        assert response.status_code == 422, response.text

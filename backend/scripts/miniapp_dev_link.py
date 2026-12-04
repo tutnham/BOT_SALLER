@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         "--hours",
         type=int,
         default=0,
-        help="Сдвинуть auth_date в будущее на N часов (для проверки окна)",
+        help="Отмотать auth_date на N часов НАЗАД для проверки окна (в будущее нельзя: сервер отклоняет auth_date позже now+60s)",
     )
     args = parser.parse_args(argv)
 
@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         print("TELEGRAM_BOT_TOKEN пуст: подпись не построить.")
         return 1
-    auth_date = int(time.time()) + args.hours * 3600
+    auth_date = int(time.time()) - args.hours * 3600
     raw = build_init_data(tg_id=args.tg_id, bot_token=token, username=args.username, auth_date=auth_date)
     base = args.base if args.base.endswith("/") else args.base + "/"
     # Ссылка целиком — одно значение параметра: без quote() браузер отрезал бы всё после первой &.

@@ -31,9 +31,63 @@ def get_parser_http_client() -> httpx.AsyncClient:
 class ParserClientError(Exception):
     """Parser API unavailable, auth failure, or invalid response."""
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        status_code: int | None = None,
+        detail: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        # Keep the old message/code contract for bot callers, expose HTTP semantics
+        # separately. Never carry raw response bodies or transport URLs to the UI.
+        self.status_code = status_code
+        self.detail = public_error_detail(detail)
+        self.details = details
+
+
+_PUBLIC_ERROR_DETAILS = frozenset({
+    "channel_not_found", "channel_not_active", "channel_already_active",
+    "channel_id_exists", "pending_channel_username_exists", "pending_channel_id_exists",
+    "task_not_found", "not_found", "source_not_found", "source_disabled",
+    "source_not_approved", "active_run_exists", "scenario_mismatch", "scenario_too_long",
+    "run_not_found", "run_not_active", "lease_lost", "action_already_attempted",
+    "feed_source_has_no_executor", "feed_disabled", "peer_unresolved", "source_conflict",
+    "supplier_bot_internal_error", "pilot_disabled",
+})
+
+
+def public_error_detail(value: Any) -> str | None:
+    """Only known protocol reason codes, never arbitrary upstream text/credentials."""
+    return value if isinstance(value, str) and value in _PUBLIC_ERROR_DETAILS else None
+
+
+def _ready_details(payload: Any) -> dict[str, Any]:
+    """Allowlisted operational readiness fields (no free-text exception messages)."""
+    if not isinstance(payload, dict):
+        return {"status": "unknown"}
+    result: dict[str, Any] = {}
+    for key, allowed in {
+        "status": {"ok", "not_ready", "unreachable", "unknown", "no_runtime"},
+        "db": {"ok", "error"},
+        "schema": {"ok", "mismatch"},
+    }.items():
+        value = payload.get(key)
+        if isinstance(value, str) and value in allowed:
+            result[key] = value
+    result.setdefault("status", "unknown")
+    reasons = payload.get("reasons")
+    if isinstance(reasons, list):
+        result["reasons"] = [r for r in reasons if isinstance(r, str) and r in {
+            "database", "schema", "runtime",
+        }]
+    result["stale"] = payload.get("stale") is True or "runtime" in result.get("reasons", [])
+    if payload.get("error_text"):
+        result["error_text"] = public_error_detail(payload["error_text"]) or "parser_not_ready"
+    return result
 
 
 class ParserPost(BaseModel):
@@ -165,7 +219,18 @@ async def _request(
             "/clicks" in path or "/buttons" in path or "/collects" in path
         ):
             code = "clicks_transport_missing"
-        raise ParserClientError(f"parser_http_{response.status_code}", code=code)
+        try:
+            error_body = response.json()
+        except ValueError:
+            error_body = None
+        detail = error_body.get("detail") if isinstance(error_body, dict) else None
+        raise ParserClientError(
+            f"parser_http_{response.status_code}",
+            code=code,
+            status_code=response.status_code,
+            detail=detail,
+            details=_ready_details(error_body) if path == "/ready" else None,
+        )
 
     try:
         payload = response.json()
@@ -345,7 +410,7 @@ async def delete_channel(
     *,
     http_client: httpx.AsyncClient | None = None,
 ) -> None:
-    """Deactivate a parser channel."""
+    """Delete a parser registry row and its posts/tasks (not a Telegram ID)."""
     await _request("DELETE", f"/channels/{channel_id}", http_client=http_client)
 
 
@@ -429,11 +494,15 @@ async def fetch_parser_ready(
     """Short-timeout readiness probe for morning-price dependency status."""
     try:
         payload = await _request("GET", "/ready", http_client=http_client)
-    except ParserClientError:
-        return False, {"status": "unreachable"}
-    if isinstance(payload, dict) and payload.get("status") == "ok":
-        return True, payload
-    return False, payload if isinstance(payload, dict) else {"status": "unknown"}
+    except ParserClientError as exc:
+        details = dict(exc.details or {"status": classify_parser_error(exc)})
+        if exc.status_code is not None:
+            details["http_status"] = exc.status_code
+        details.setdefault("error_text", exc.detail or classify_parser_error(exc))
+        details.setdefault("stale", True)
+        return False, details
+    details = _ready_details(payload)
+    return details["status"] == "ok", details
 
 
 _BOT = "/internal/supplier-bot"

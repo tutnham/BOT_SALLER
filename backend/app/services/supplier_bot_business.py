@@ -8,12 +8,12 @@ from typing import Any
 
 from loguru import logger
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import (
     BusinessConnection,
-    Owner,
     Supplier,
     SupplierBotInbox,
 )
@@ -22,6 +22,8 @@ from app.telegram.client import TelegramClientProtocol
 from app.utils.business_time import get_business_day_bounds
 
 WINDOW = timedelta(hours=24)
+FEED_NOTICE_KIND = "supplier_bot_feed"
+FEED_NOTICE_TEXT_LIMIT = 3500
 
 
 def business_revision(message_id: int, when: str, text: str) -> str:
@@ -121,34 +123,88 @@ def _envelope(
     }
 
 
-async def _notify_accepted(
+async def _feed_notice_chats(
     session: AsyncSession,
-    telegram: TelegramClientProtocol,
+    supplier_id: int,
+    *,
+    actor_telegram_id: int | None,
+) -> list[int]:
+    """Куда уходит уведомление: владелец бизнес-канала, сотрудник заявки, операторы."""
+    from app.db.models import Employee, Quote, Request, RequestStatus
+    from app.services.alert_service import list_operator_destinations
+
+    chats: list[int] = []
+    if actor_telegram_id is not None:
+        chats.append(int(actor_telegram_id))
+    request = await session.scalar(
+        select(Request)
+        .join(Quote, Quote.request_id == Request.id)
+        .where(Quote.supplier_id == supplier_id, Request.status == RequestStatus.open)
+        .order_by(Request.id.desc())
+        .limit(1)
+    )
+    if request is not None and request.employee_id is not None:
+        employee = await session.get(Employee, int(request.employee_id))
+        if employee is not None and employee.active and employee.telegram_id:
+            chats.append(int(employee.telegram_id))
+    chats.extend(int(value) for value in await list_operator_destinations(session))
+    unique: list[int] = []
+    for chat_id in chats:
+        if chat_id not in unique:
+            unique.append(chat_id)
+    return unique
+
+
+async def _queue_feed_notice(
+    session: AsyncSession,
     *,
     supplier: Supplier,
     text: str,
     parsed: bool,
-    actor_telegram_id: int | None,
+    revision: str,
+    actor_telegram_id: int | None = None,
 ) -> None:
-    recipients: list[int] = []
-    if actor_telegram_id is not None:
-        recipients.append(int(actor_telegram_id))
-    owners = await session.scalars(select(Owner.telegram_id).where(Owner.dm_ok.is_(True)))
-    for telegram_id in owners:
-        if telegram_id is not None and int(telegram_id) not in recipients:
-            recipients.append(int(telegram_id))
-    first = text.strip().split("\n", 1)[0][:120]
-    label = supplier.bot_source_key or "бот"
-    note = (
-        f"Принято от @{label}. Текст разобран, цены в черновике.\n{first}"
-        if parsed
-        else f"Принято от @{label}. Текст отправлен на разбор, позиций не получилось.\n{first}"
+    """Уведомление в transactional outbox: переживает перезапуск и повтор вебхука.
+
+    Ключ ``{kind}:{source}:{revision}:{chat}`` означает одно уведомление на новое
+    сообщение; повторная доставка той же revision уже не проходит по unique.
+    """
+    from app.db.models import TelegramOutbox
+    from app.templates.messages_ru import render_template
+
+    body = text.strip()
+    if len(body) > FEED_NOTICE_TEXT_LIMIT:
+        body = body[:FEED_NOTICE_TEXT_LIMIT] + "…"
+    note = render_template(
+        "supplier_bot_feed_parsed" if parsed else "supplier_bot_feed_unparsed",
+        source_label=supplier.bot_source_key or "бот",
+        full_text=body,
     )
-    for chat_id in recipients:
-        try:
-            await telegram.send_message(chat_id, note)
-        except Exception:
-            logger.exception("supplier bot accept notice failed chat_id={}", chat_id)
+    source_key = str(supplier.bot_source_key or supplier.id)
+    chats = await _feed_notice_chats(
+        session, int(supplier.id), actor_telegram_id=actor_telegram_id
+    )
+    if not chats:
+        logger.warning(
+            "supplier bot notice without destination source_key={} revision={}",
+            source_key,
+            revision[:12],
+        )
+        return
+    for chat_id in chats:
+        await session.execute(
+            insert(TelegramOutbox)
+            .values(
+                dedupe_key=f"{FEED_NOTICE_KIND}:{source_key}:{revision}:{chat_id}",
+                chat_id=chat_id,
+                supplier_id=supplier.id,
+                text=note,
+                kind=FEED_NOTICE_KIND,
+                status="pending",
+            )
+            .on_conflict_do_nothing(index_elements=["dedupe_key"])
+        )
+    await session.flush()
 
 
 async def maybe_ingest_business_message(
@@ -170,10 +226,8 @@ async def maybe_ingest_business_message(
         ingest_channel="business_update",
         payload=_envelope(supplier, message, revision=revision),
     )
-    if telegram is None:
-        return
     if result.status == "skipped" and result.error_code == "ingest_disabled":
-        if actor_telegram_id is not None:
+        if telegram is not None and actor_telegram_id is not None:
             await telegram.send_message(
                 int(actor_telegram_id),
                 "Сообщение бота поставщика пришло, но приём выключен (SUPPLIER_BOT_INGEST_ENABLED).",
@@ -181,15 +235,15 @@ async def maybe_ingest_business_message(
         return
     if result.status != "stored":
         return
-    await _notify_accepted(
+    await _queue_feed_notice(
         session,
-        telegram,
         supplier=supplier,
         text=text,
         parsed=result.parsed,
+        revision=revision,
         actor_telegram_id=actor_telegram_id,
     )
-    if not result.parsed:
+    if telegram is None or not result.parsed:
         return
     from app.services.price_service import rebuild_today_draft
 

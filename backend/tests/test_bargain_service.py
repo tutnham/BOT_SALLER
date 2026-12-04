@@ -201,3 +201,28 @@ async def test_start_bargain_telegram_failure_is_unavailable(
     assert len(outs) == 1
     assert outs[0].send_status == "failed"
     assert outs[0].tg_message_id is None
+
+
+async def test_queued_bargain_is_not_a_delivery_failure(
+    db_session: AsyncSession,
+    seed_suppliers: list[Supplier],
+    seed_employee: Employee,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import get_settings
+    from app.db.models import TelegramOutbox
+
+    monkeypatch.setenv("OUTBOX_DELIVERY_ENABLED", "true")
+    get_settings.cache_clear()
+    request, supplier = await _priced_request(db_session, seed_suppliers, seed_employee)
+    telegram = _MockTelegram()
+    outbound = await start_bargain(
+        db_session, request_id=request.id, target_price=Decimal("80000"), telegram=telegram
+    )
+    assert outbound.send_status == "pending"
+    assert telegram.sent == []
+    queued = await db_session.scalar(select(TelegramOutbox).where(
+        TelegramOutbox.message_out_id == outbound.id
+    ))
+    assert queued is not None
+    assert queued.chat_id == supplier.telegram_id

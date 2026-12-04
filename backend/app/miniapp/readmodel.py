@@ -13,7 +13,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models import Deal, PendingChat, Quote, Request, RequestPriceSelection
+from app.db.models import (
+    ClientGroup,
+    ClientGroupAssignment,
+    Deal,
+    Employee,
+    PendingChat,
+    Quote,
+    RequestPriceSelection,
+)
 
 
 async def pending_chats(session: AsyncSession) -> list[PendingChat]:
@@ -23,11 +31,24 @@ async def pending_chats(session: AsyncSession) -> list[PendingChat]:
 
 
 async def employee_group_chat_ids(session: AsyncSession, employee_id: int) -> set[int]:
-    """Чаты, в которых у сотрудника были заявки: его вид на клиентские беседы."""
     rows = await session.execute(
-        select(Request.group_chat_id).where(Request.employee_id == employee_id).distinct()
+        select(ClientGroup.chat_id)
+        .join(ClientGroupAssignment, ClientGroupAssignment.client_group_id == ClientGroup.id)
+        .where(ClientGroupAssignment.employee_id == employee_id)
     )
     return {int(chat_id) for (chat_id,) in rows.all()}
+
+
+async def suggested_employee_id(session: AsyncSession, chat_id: int) -> int | None:
+    """Активный сотрудник, которому назначена беседа: заявка открывается предвыбранной."""
+    return await session.scalar(
+        select(ClientGroupAssignment.employee_id)
+        .join(Employee, Employee.id == ClientGroupAssignment.employee_id)
+        .join(ClientGroup, ClientGroup.id == ClientGroupAssignment.client_group_id)
+        .where(ClientGroup.chat_id == chat_id, Employee.active.is_(True))
+        .order_by(ClientGroupAssignment.employee_id)
+        .limit(1)
+    )
 
 
 async def request_quotes(session: AsyncSession, request_id: int) -> list[Quote]:

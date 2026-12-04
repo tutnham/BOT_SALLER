@@ -24,15 +24,20 @@ async def confirm_purchase_for_request(
     session: AsyncSession,
     *,
     request: Request,
-    supplier_id: int,
+    supplier_id: int | None,
     purchase_unit_price: Decimal,
     employee_id: int,
+    actor_telegram_id: int | None = None,
     purchased_qty: int | None = None,
     client_unit_price: Decimal | None = None,
     override_reason: str | None = None,
     selection_id: int | None = None,
     source_quote_id: int | None = None,
 ) -> Deal:
+    if purchased_qty is not None and purchased_qty <= 0:
+        raise ValueError("purchased_qty must be positive")
+    # Serialize purchase confirmations even outside the Mini App route.
+    await session.refresh(request, with_for_update=True)
     existing = await session.scalar(
         select(Deal.id).where(Deal.request_id == request.id).limit(1)
     )
@@ -52,6 +57,21 @@ async def confirm_purchase_for_request(
     deal.selection_id = selection_id
     deal.source_quote_id = source_quote_id
     await session.flush()
+    if actor_telegram_id is not None:
+        from app.services.audit_service import record_admin_mutation
+
+        await record_admin_mutation(
+            session, action="confirm_purchase", entity_type="deal", entity_id=str(deal.id),
+            actor_telegram_id=actor_telegram_id,
+            new_state={
+                "request_id": request.id, "supplier_id": supplier_id,
+                "purchase_unit_price": str(purchase_unit_price),
+                "purchased_qty": deal.purchased_qty,
+                "client_unit_price": str(client_unit_price) if client_unit_price is not None else None,
+                "recorded_by_employee_id": employee_id, "selection_id": selection_id,
+                "source_quote_id": source_quote_id, "override_reason": override_reason,
+            },
+        )
     return deal
 
 

@@ -4,7 +4,9 @@
   --bg: var(--tg-theme-bg-color, #ffffff);
   --surface: var(--tg-theme-secondary-bg-color, #f2f3f5);
   --text: var(--tg-theme-text-color, #17212b);
-  --hint: var(--tg-theme-hint-color, #8a97a5);
+  --hint: var(--tg-theme-hint-color, #586774);
+  --muted: #586774;
+  --success: #207447;
   --link: var(--tg-theme-link-color, #2481cc);
   --button: var(--tg-theme-button-color, #2481cc);
   --button-text: var(--tg-theme-button-text-color, #ffffff);
@@ -53,13 +55,13 @@ body {
 .nav {
   position: fixed;
   inset: auto 0 0 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  padding: 6px max(8px, env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-right));
   background: var(--bg);
   border-top: 1px solid var(--separator);
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: visible;
   z-index: 5;
 }
 
@@ -71,12 +73,14 @@ body {
   flex: 0 0 auto;
   border: 0;
   background: transparent;
-  color: var(--hint);
+  color: var(--muted);
   font: inherit;
-  font-size: 13px;
-  padding: 8px 10px;
-  border-radius: 999px;
-  white-space: nowrap;
+  font-size: 12px;
+  min-width: 0;
+  padding: 8px 2px;
+  border-radius: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .navbtn[aria-current="page"] {
@@ -104,6 +108,20 @@ body {
 button {
   font: inherit;
   cursor: pointer;
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+[hidden] { display: none !important; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
+:focus-visible { outline: 3px solid var(--button); outline-offset: 3px; }
+input, select, textarea { min-height: 44px; }
+input[type="checkbox"] { width: 22px; height: 22px; min-height: 22px; accent-color: var(--button); }
+fieldset { border: 1px solid var(--separator); border-radius: var(--radius); min-width: 0; padding: 12px; margin: 0 0 16px; }
+legend { padding: 0 6px; font-weight: 600; }
+
+@supports (color: color-mix(in srgb, black, white)) {
+  :root { --muted: color-mix(in srgb, var(--text) 72%, var(--bg)); --success: color-mix(in srgb, #207447 75%, var(--text)); }
 }
 
 .primary {
@@ -128,11 +146,6 @@ button {
   color: var(--danger);
 }
 
-.chip[disabled],
-.primary[disabled] {
-  opacity: 0.55;
-}
-
 .list {
   display: flex;
   flex-direction: column;
@@ -147,7 +160,8 @@ button {
 
 .row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   width: 100%;
   text-align: left;
@@ -170,13 +184,13 @@ button {
 
 .row .meta,
 .meta {
-  color: var(--hint);
+  color: var(--muted);
   font-size: 13px;
 }
 
 .badge {
   font-size: 12px;
-  color: var(--hint);
+  color: var(--muted);
   background: var(--bg);
   border: 1px solid var(--separator);
   border-radius: 999px;
@@ -185,17 +199,64 @@ button {
 }
 
 .state {
-  color: var(--hint);
+  color: var(--muted);
   text-align: center;
   padding: 28px 12px;
 }
 
+/* Непрочитанное: красная пиуля, как непрочитанные счётки самого Telegram. */
+.navbadge,
+.unread {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+
+.navbadge {
+  margin-left: 6px;
+}
+
+.unread {
+  min-width: 20px;
+  line-height: 20px;
+}
+
+/* Нативный dialog: top layer, фокус и Esc управляются браузером. */
+.dialog {
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: 0 16px 64px #0003;
+}
+.dialog::backdrop { background: #0007; }
+.dialog .actions { justify-content: flex-end; margin: 20px 0 0; }
+.dialogtext {
+  font-size: 18px;
+  white-space: pre-line;
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+
 .banner {
-  color: var(--danger);
+  color: var(--text);
   background: var(--surface);
   border-radius: var(--radius);
+  border-inline-start: 3px solid currentColor;
   padding: 12px var(--gap);
-  margin-top: var(--gap);
+  margin-bottom: var(--gap);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .card {
@@ -211,6 +272,19 @@ button {
   margin: 0;
 }
 
+/* Подмножество HTML-разметки бота: жирный, курсив, моноширинный. */
+.b {
+  font-weight: 600;
+}
+
+.i {
+  font-style: italic;
+}
+
+.m {
+  font-family: ui-monospace, monospace;
+}
+
 .field {
   display: block;
   margin-bottom: 10px;
@@ -218,7 +292,7 @@ button {
 
 .field span {
   display: block;
-  color: var(--hint);
+  color: var(--muted);
   font-size: 13px;
   margin-bottom: 4px;
 }
@@ -266,18 +340,56 @@ textarea {
 .bubble .stamp {
   display: block;
   font-size: 11px;
-  opacity: 0.7;
-  margin-top: 3px;
+  margin-top: 6px;
 }
 
-.composer {
-  position: sticky;
-  bottom: 0;
-  background: var(--bg);
-  padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+/* Спокойная рабочая область, единая иерархия форм и записей. */
+.screen-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 4px 0 20px; }
+.screen-header > div { min-width: 0; }
+.screen-header .title { margin: 2px 0 0; font-size: 24px; line-height: 1.3; }
+.screen-header > button { flex-shrink: 0; font-size: 13px; }
+.eyebrow { margin: 0; color: var(--muted); font-size: 12px; }
+h2.title { margin: 20px 0 10px; font-size: 17px; }
+.card h2.title:first-child { margin-top: 0; }
+h3.main { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.card { border: 1px solid var(--separator); }
+.form-card > .primary { margin-top: 8px; }
+.field span { color: var(--muted); }
+.filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 16px; }
+.filters .field { flex: 1 1 160px; margin: 0; }
+.filters .field:first-child { flex-grow: 2; }
+.pagination { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 16px 0; }
+.row .meta { overflow-wrap: anywhere; }
+.list button:focus-visible { outline-offset: -3px; }
+.row .main { flex-basis: 50%; }
+.details { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px 16px; font-size: 14px; }
+.details dt { color: var(--muted); overflow-wrap: anywhere; }
+.details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.details .state { margin: 0; padding: 0; text-align: start; }
+.detail-item { padding: 8px; border-bottom: 1px solid var(--separator); }
+.price-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 16px; border-bottom: 1px solid var(--separator); }
+.price-row > div { flex: 1 1 180px; min-width: 0; }
+.price-row p { margin: 6px 0 0; }
+.price-value { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.check-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px; border-bottom: 1px solid var(--separator); }
+.check-row > span { display: flex; flex-direction: column; overflow-wrap: anywhere; min-width: 0; }
+.author { display: block; font-size: 12px; margin-bottom: 4px; }
+.success { color: var(--success); }
+.error, .error-text { color: var(--danger); }
+.warning { border-inline-start: 3px solid #b67b22; }
+.badge { display: inline-block; white-space: normal; }
+#notice { position: sticky; top: 8px; z-index: 6; max-height: 35dvh; overflow-y: auto; }
+#notice:empty { padding: 0; margin: 0; border: 0; }
+.skip-link { position: fixed; left: 12px; top: -100px; padding: 12px; background: var(--bg); color: var(--link); z-index: 40; }
+.skip-link:focus { top: 8px; }
+.summary-grid { display: grid; gap: 12px; }
+.summary-grid > .card { margin: 0; }
+@media (max-width: 420px) {
+  .view { padding-inline: max(12px, env(safe-area-inset-left)); }
+  .row > .meta { flex-basis: 100%; }
+  .details { grid-template-columns: 1fr; gap: 4px; }
+  .details dd { margin-bottom: 8px; }
+  .screen-header .title { font-size: 21px; }
 }
 
 /* планшет: читаемая колонка */
@@ -301,8 +413,10 @@ textarea {
   .nav {
     position: sticky;
     inset: 0 auto 0 0;
+    display: flex;
     flex-direction: column;
     align-items: stretch;
+    height: 100dvh;
     width: 220px;
     flex: 0 0 220px;
     gap: 2px;

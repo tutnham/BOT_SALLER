@@ -442,7 +442,11 @@ async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
     mock_telegram: MockTelegramClient,
     instant_answer_on: None,
 ) -> None:
-    from app.services.batch_request_service import confirm_batch, create_draft_batch
+    from app.services.batch_request_service import (
+        BatchNotEditableError,
+        confirm_batch,
+        create_draft_batch,
+    )
 
     await _approved_draft(db_session)
     batch = await create_draft_batch(
@@ -465,9 +469,10 @@ async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
             select(SupplierRfqBatch).where(SupplierRfqBatch.batch_id == batch.id)
         )
     ).all()
-    await confirm_batch(
-        db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
-    )
+    with pytest.raises(BatchNotEditableError):
+        await confirm_batch(
+            db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
+        )
     assert (
         await db_session.scalars(
             select(TelegramOutbox).where(TelegramOutbox.request_id.in_(request_ids))

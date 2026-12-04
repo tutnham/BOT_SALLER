@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.config import get_settings
 from app.db.models import (
@@ -42,6 +43,14 @@ class BatchVersionConflictError(Exception):
 
 class BatchNotEditableError(Exception):
     """Batch cannot be modified in its current status."""
+
+
+class BatchItemNotFoundError(Exception):
+    """The requested item does not belong to this batch."""
+
+
+class InvalidBatchItemSourceError(ValueError):
+    """An item edit must contain exactly one nonempty source line."""
 
 
 @dataclass(frozen=True)
@@ -237,6 +246,72 @@ def _assert_batch_editable(batch: RequestBatch) -> None:
         raise BatchNotEditableError(batch.id)
 
 
+async def _lock_batch(session: AsyncSession, batch: RequestBatch) -> None:
+    await session.refresh(batch, attribute_names=["status", "version"], with_for_update=True)
+    # Publication locks the selection before the request row: keep that order.
+    from app.services.first_price_publication_service import lock_price_selection
+
+    request_ids = await session.scalars(
+        select(Request.id).where(Request.batch_id == batch.id).order_by(Request.id)
+    )
+    for request_id in request_ids:
+        await lock_price_selection(session, request_id)
+    # Item actions also lock Request, so confirmation cannot reopen an item
+    # cancelled/closed concurrently through its individual card.
+    requests = list(await session.scalars(
+        select(Request).where(Request.batch_id == batch.id).order_by(Request.id)
+        .with_for_update().execution_options(populate_existing=True)
+    ))
+    set_committed_value(batch, "requests", requests)
+
+
+async def edit_draft_batch_item(
+    session: AsyncSession,
+    *,
+    batch: RequestBatch,
+    request_id: int,
+    expected_version: int,
+    source_text: str,
+) -> RequestBatch:
+    """Re-normalize one draft line without starting RFQ or publishing a price."""
+    await _lock_batch(session, batch)
+    request = next((row for row in batch.requests if row.id == request_id), None)
+    if request is None:
+        raise BatchItemNotFoundError(request_id)
+    if batch.version != expected_version:
+        raise BatchVersionConflictError(batch.id)
+    if batch.status not in (RequestBatchStatus.draft, RequestBatchStatus.awaiting_confirmation):
+        raise BatchNotEditableError(batch.id)
+    if (
+        request.status in (RequestStatus.closed, RequestStatus.cancelled)
+        or request.price_state == RequestPriceState.published
+    ):
+        raise BatchNotEditableError(batch.id)
+
+    lines = split_batch_source_text(source_text)
+    if len(lines) != 1:
+        raise InvalidBatchItemSourceError("Укажите ровно одну непустую строку позиции.")
+    parsed = await parse_batch_line_record(
+        session,
+        BatchSourceLine(line_no=request.line_no or 1, source_text=lines[0].source_text),
+    )
+    request.source_line = parsed.source_text
+    request.source_text = parsed.source_text
+    request.normalized_json = parsed.normalized_json
+    request.canonical_sku_key = parsed.canonical_sku_key
+    request.normalizer_version = NORMALIZER_VERSION
+    request.normalization_confidence = float(parsed.normalized_json.get("confidence") or 0.0)
+    request.requested_qty = int(parsed.normalized_json.get("qty") or 1)
+
+    ordered = sorted(batch.requests, key=lambda row: (row.line_no or 0, row.id))
+    batch.source_text = "\n".join(row.source_line or row.source_text for row in ordered)
+    batch.items_unresolved = compute_preview_stats(ordered).needs_review
+    batch.version += 1
+    batch.updated_at = datetime.now(UTC)
+    await session.flush()
+    return batch
+
+
 async def confirm_batch(
     session: AsyncSession,
     *,
@@ -244,14 +319,19 @@ async def confirm_batch(
     expected_version: int,
     telegram: Any,
 ) -> RequestBatch:
-    _assert_batch_editable(batch)
+    await _lock_batch(session, batch)
     if batch.version != expected_version:
         raise BatchVersionConflictError(batch.id)
+    if batch.status not in (RequestBatchStatus.draft, RequestBatchStatus.awaiting_confirmation):
+        # A fresh version is not permission to re-send an already confirmed RFQ.
+        raise BatchNotEditableError(batch.id)
 
     settings = get_settings()
     rfq_off = not settings.supplier_rfq_enabled
     deadline = datetime.now(UTC) + timedelta(minutes=settings.quote_collection_window_minutes)
     for request in sorted(batch.requests, key=lambda r: r.line_no or 0):
+        if request.status in (RequestStatus.closed, RequestStatus.cancelled):
+            continue
         if request.price_state == RequestPriceState.published:
             continue
         if rfq_off:
@@ -305,6 +385,7 @@ async def cancel_batch(
     batch: RequestBatch,
     expected_version: int,
 ) -> RequestBatch:
+    await _lock_batch(session, batch)
     _assert_batch_editable(batch)
     if batch.version != expected_version:
         raise BatchVersionConflictError(batch.id)

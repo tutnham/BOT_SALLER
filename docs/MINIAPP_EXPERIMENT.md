@@ -161,6 +161,12 @@ uv run python -m scripts.miniapp_dev_link --tg-id <telegram_id владельц�
 Полученную ссылку открыть в браузере. Ссылка сама по себе credential: даёт доступ
 под этим id на время окна `auth_date`, в чаты и логи её не кладут.
 
+Варианты интерфейса проверяются двумя процессами на одной песочнице:
+`SUPPLIER_RFQ_ENABLED=false` — как в бою по умолчанию (без «Торга», «Перепроверить»,
+«Неразобранных ответов» и Business), `SUPPLIER_RFQ_ENABLED=true` — наследованный RFQ-флоу,
+где эти экраны и кнопки появляются. Разница только в этом флаге: меню и действия
+сервер отдаёт из него, фронтенд ничего не угадывает.
+
 ## 10. Что остаётся сделать человеку (для боевого включения)
 
 1. **BotFather / Telegram**: у бота должен быть HTTPS-домен; для кнопки меню —
@@ -256,9 +262,29 @@ rm -rf backend/app/miniapp backend/app/services/client_transcript_service.py \
 | `Техническая документация  бот для закупок.md` | +26 | дерево `miniapp/`, DDL `client_group_messages`, абзац про `/miniapp/*`, `MINIAPP_*` в env, пункт 13 |
 | `ИЗВЕСТНЫЕ_ПРОБЛЕМЫ.md` | +21/−1 | «Итерация мини-апп» + риск 21, хед в риске 18 |
 
-Коммитов в этой итерации нет, поэтому правки существующих файлов откатываются
-одной командой: `git restore .env.example README.md backend/app backend/tests deploy`
-(новые файлы она не трогает — они в списке выше).
+Изначально итерация задумывалась без коммитов, но 2026-12-02 в 20:43 весь мини-апп попал
+в коммит `b951b85` («fix: парсер переживает сбой задач, мини-апп остаётся выключенным»),
+сделанный не в этой сессии. Коммит смешанный: рядом правки `tg-channel-parser` и
+`docs/SUPPLIER_BOT_FEED_RUNBOOK.md`, поэтому `git revert b951b85` для сноса эксперимента
+не подходит — он откатит и чужую работу.
+
+Пути в таблице выше — это `git show --stat b951b85`, сверено с ним. Откат:
+
+```bash
+# 1. новые файлы — удалить
+git rm -r backend/app/miniapp backend/scripts/miniapp_dev_link.py \
+  backend/tests/miniapp_support.py backend/tests/test_miniapp_*.py \
+  backend/app/migrations/versions/0037_client_group_messages.py docs/MINIAPP_EXPERIMENT.md
+# 2. общие файлы — смотреть diff именно этого коммита и убирать его блоки вручную
+git show b951b85 -- backend/app/main.py backend/app/config.py backend/app/db/models.py \
+  backend/app/db/revision.py backend/app/telegram/webhook_router.py \
+  backend/app/handlers/employee_home.py backend/app/services/request_service.py \
+  backend/app/telegram/client.py .env.example deploy/nginx.conf.example README.md
+```
+
+Правки этой сессии поверх коммита (`labels.py`, `serialize.py`, `web/app.js`, `web/styles.css`,
+`scripts/miniapp_dev_link.py`, этот файл и `ИЗВЕСТНЫЕ_ПРОБЛЕМЫ.md`) пока не закоммичены:
+`git restore <файл>` возвращает их к состоянию `b951b85`.
 
 После сноса обязательно `uv run alembic downgrade -1` (или `downgrade 0036`), иначе
 БД останется с таблицей `client_group_messages` и ревизией `0037`, которых нет в коде.
@@ -292,3 +318,26 @@ supplier_template_single_price 3, no_parser_credentials 2.
 Что прогон не доказывает: живой Telegram-клиент (`send_message`, `setChatMenuButton`)
 и внешний вид экрана в браузере/в клиенте не проверялись visually — это ручная проверка
 после `MINIAPP_ENABLED=true` на стенде. Боевому боту из этой сессии ничего не отправлялось.
+
+### 13.1 Что нашёл только прогон в браузере
+
+Юнит-тесты покрывают HTTP и сериализацию, но не DOM: девять дефектов ниже всплыли
+исключительно при кликах по живому экрану.
+
+| Дефект | Чем оборачивался | Правка |
+|---|---|---|
+| `h()` вешал слушатель на событие `"Click"` вместо `"click"` | не работал ни один клик: навигация, кнопки действий, формы | `key.slice(2).toLowerCase()` в `web/app.js` |
+| `window.prompt` / `window.confirm` (13 мест) | в Mini App нативных диалогов нет; в предпросмотре висящий диалог блокировал страницу и все кнопки оставались затемнёнными | `askText` / `askConfirm`: `showPopup` моста при настоящем initData, иначе полоса `.dialogwrap` на экране |
+| Popup моста вызывался и в обычном браузере | `telegram-web-app.js` определяет `openPopup` вне Telegram, вызов молчит → кнопка снова мёртвая | ветка popup только при непустом `bridge.initData` |
+| `boot()` при входе по cookie слал `POST /session` с пустым initData | 422 вместо экрана, на экране — сырой ключ `error` | повторный вход через `GET /me` (тот же `profile`), отказ по-прежнему формулирует сервер |
+| Подписи грузились после отказа | текст «access_denied» ключом | отказ показывает Russian-detail ответа сервера |
+| `scope=own` для владельца | 403 на первом экране | владелец по умолчанию «Все», чип «Мои» только при своём `employee_id` |
+| `.push(cards)` вместо списка в «Новых чатах» | падение `appendChild` | `listOrEmpty(cards, …)` |
+| Деньги и уверенность напрямую из API | `134300.00`, `0.9300000071525574` | `moneyOf()` (строка → «134 300 ₽»), `confOf()` (REAL → две цифры) |
+| Отчёты и баннеры через `textContent` | сырой `<b>…</b>` из шаблонов бота | `botNodes()` — белый список `<b> <i> <u> <br>`, без `innerHTML` |
+
+После правок: `uv run pytest tests/test_miniapp_*.py -q` — **70 passed за 56 с**
+(в том числе `labels_match_bot`: каждый `U("…")`/`L("…")` из `app.js` существует на сервере —
+поэтому для диалогов добавлены ключи `ok` и `dismiss` в `UI_TEXTS`), и `serves_static`
+о том же бюджете: `app.js` 37.5 КБ + `styles.css` 7.0 КБ.
+

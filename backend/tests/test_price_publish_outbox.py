@@ -58,6 +58,7 @@ async def test_outbox_publish_enqueues_one_row_per_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(get_settings(), "price_publish_via_outbox", True)
+    monkeypatch.setattr(get_settings(), "client_price_inline_delivery", True)
     await _add_channel(db_session, mock_telegram)
     draft = await _draft(db_session)
 
@@ -92,6 +93,7 @@ async def test_disabled_channel_gets_no_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(get_settings(), "price_publish_via_outbox", True)
+    monkeypatch.setattr(get_settings(), "client_price_inline_delivery", True)
     await _add_channel(db_session, mock_telegram)
     row = await publish_channel_service.list_publish_channels(db_session)
     manual = next(item for item in row if item.chat_id == MANUAL_CHAT_ID)
@@ -105,6 +107,25 @@ async def test_disabled_channel_gets_no_message(
     )
 
     assert [item.chat_id for item in await _publish_rows(db_session)] == [PRICE_PUBLISH_CHAT_ID]
+
+
+@pytest.mark.asyncio
+async def test_missing_worker_leaves_draft_pending(
+    db_session: AsyncSession,
+    mock_telegram: MockTelegramClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "price_publish_via_outbox", True)
+    monkeypatch.setattr(get_settings(), "client_price_inline_delivery", False)
+    draft = await _draft(db_session)
+    outcome = await approve_price_draft(
+        db_session, draft_id=draft.id, employee_id=None, telegram=mock_telegram
+    )
+    assert outcome == "delivery_unavailable"
+    await db_session.refresh(draft)
+    assert draft.status == "pending"
+    assert await _publish_rows(db_session) == []
+    assert mock_telegram.sent == []
 
 
 @pytest.mark.asyncio

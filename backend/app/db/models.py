@@ -439,6 +439,42 @@ class ClientGroup(Base):
     bound_by_owner_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class ClientGroupAssignment(Base):
+    __tablename__ = "client_group_assignments"
+
+    employee_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True
+    )
+    client_group_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("client_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ClientGroupRead(Base):
+    """Личная метка прочтения беседы.
+
+    Ключ — телеграм-id актора, а не ``employee_id``: у владельца ``employee_id``
+    отсутствует, а доступ к беседам он имеет. Ключ — ``chat_id``, а не
+    ``client_group_id``: группу можно отвязать, не стирая прочитанное (см.
+    ``ClientGroupMessage``). Маркер — id сообщения, а не время: он ложится на
+    индекс ``ix_client_group_messages_chat_id(chat_id, id)`` и не зависит от часов.
+    """
+
+    __tablename__ = "client_group_reads"
+
+    actor_telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    last_read_message_id: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=sa_text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class RequestBatch(Base):
     __tablename__ = "request_batches"
     __table_args__ = (Index("ix_request_batches_employee_id", "employee_id"),)
@@ -1520,6 +1556,24 @@ class ClientGroupMessage(Base):
     dedupe_key: Mapped[str | None] = mapped_column(Text)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class MiniAppSubmission(Base):
+    """Actor-scoped HTTP submissions; response and business writes commit together."""
+
+    __tablename__ = "miniapp_submissions"
+    __table_args__ = (
+        UniqueConstraint("actor_telegram_id", "idempotency_key", name="uq_miniapp_submission_actor_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    actor_telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 

@@ -88,3 +88,17 @@ def test_frontend_only_asks_for_known_label_keys() -> None:
         if key not in getattr(labels, "BOT_LABELS" if table == "labels" else "UI_TEXTS")
     )
     assert missing == []
+
+
+def test_build_price_entry_lives_only_in_channels() -> None:
+    """«Собрать актуальный прайс» — одна кнопка, и стоит она в разделе каналов."""
+    script = BACKEND_ROOT / "app/miniapp/web/app.js"
+    text = script.read_text(encoding="utf-8")
+    drafts = text.split("async function screenPriceDrafts(")[1].split(
+        "function syncSourceDirty("
+    )[0]
+    sources = text.split("async function screenPriceSources(")[1]
+    assert "morning-price" not in drafts
+    assert sources.count("morning-price") == 1
+    assert text.count('U("run_morning")') == 1
+    assert labels.UI_TEXTS["run_morning"] not in set(labels.BOT_LABELS.values())

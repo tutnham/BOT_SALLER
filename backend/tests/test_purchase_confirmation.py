@@ -122,3 +122,56 @@ async def test_batch_confirm_skips_existing(
         db_session, batch=batch, employee_id=seed_employee.id
     )
     assert deals == []
+
+
+@pytest.mark.parametrize("purchase", [Decimal("85000"), None])
+async def test_bot_deal_selection_never_uses_client_price_as_purchase(
+    db_session,
+    seed_employee,
+    seed_suppliers,
+    purchase,
+):
+    from app.services.deal_service import (
+        DealNoPriceSourceError,
+        create_deal_from_selection,
+    )
+
+    request = Request(
+        group_chat_id=-1001,
+        employee_id=seed_employee.id,
+        source_text="phone",
+        status=RequestStatus.priced,
+        requested_qty=3,
+    )
+    db_session.add(request)
+    await db_session.flush()
+    quote = Quote(
+        request_id=request.id,
+        supplier_id=seed_suppliers[0].id,
+        price_initial=Decimal("85000"),
+        source=QuoteSource.manual,
+    )
+    db_session.add(quote)
+    await db_session.flush()
+    selection = RequestPriceSelection(
+        request_id=request.id,
+        status="published",
+        selection_version=1,
+        selected_supplier_id=seed_suppliers[0].id,
+        selected_quote_id=quote.id,
+        purchase_unit_price=purchase,
+        client_unit_price=Decimal("92500"),
+    )
+    db_session.add(selection)
+    await db_session.flush()
+    if purchase is None:
+        with pytest.raises(DealNoPriceSourceError):
+            await create_deal_from_selection(db_session, request_id=request.id)
+        assert request.status == RequestStatus.priced
+    else:
+        deal = await create_deal_from_selection(db_session, request_id=request.id)
+        assert deal.final_price == Decimal("85000")
+        assert deal.client_unit_price == Decimal("92500")
+        assert deal.purchased_qty == 3
+        assert deal.selection_id == selection.id
+        assert deal.source_quote_id == quote.id
