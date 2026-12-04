@@ -301,6 +301,7 @@ async def create_request(
     employee_id: int,
     source_text: str,
     telegram: TelegramClientProtocol,
+    reply_chat_id: int | None = None,
 ) -> CreateRequestOutcome:
     """
     Create one or more requests (multi-position split), broadcast ``ask``.
@@ -323,6 +324,7 @@ async def create_request(
             client_group_id=group_chat_id,
             text=render_template("ask_accepted_multi", count=len(segments)),
             telegram=telegram,
+            reply_chat_id=reply_chat_id,
         )
 
     for segment in segments:
@@ -397,6 +399,7 @@ async def create_request(
                 + await render_request_card(session, request),
                 telegram=telegram,
                 reply_markup=request_card_keyboard(request),
+                reply_chat_id=reply_chat_id,
             )
         if failed_lines:
             await notify_request_staff(
@@ -410,6 +413,7 @@ async def create_request(
                     failed_block="\n".join(failed_lines),
                 ),
                 telegram=telegram,
+                reply_chat_id=reply_chat_id,
             )
 
     if rfq_off:
@@ -432,6 +436,7 @@ async def create_request(
                 text=render_template("ask_lookup_miss", lines_block=lines_block),
                 telegram=telegram,
                 reply_markup=lookup_miss_keyboard([item for item, _ in misses]),
+                reply_chat_id=reply_chat_id,
             )
         elif created and all(
             item.price_state == RequestPriceState.published for item in created
@@ -447,6 +452,7 @@ async def create_request(
                 client_group_id=group_chat_id,
                 text=ack,
                 telegram=telegram,
+                reply_chat_id=reply_chat_id,
             )
 
     await session.flush()

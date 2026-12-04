@@ -124,6 +124,7 @@ async def handle_employee_home_text(
             employee_id=employee_id,
             source_text=text,
             telegram=telegram,
+            reply_chat_id=chat_id,
         )
         return True
 

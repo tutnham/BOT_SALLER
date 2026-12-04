@@ -1055,9 +1055,9 @@ async def handle_employee_message(
     max_len = get_settings().max_message_text_len
     if len(text_req) > max_len:
         text_req = text_req[:max_len]
-    staff_chat_id = int(chat_id) if is_private_chat else int(employee.telegram_id)
+    reply_chat_id = int(chat_id)
     if not text_req:
-        await telegram.send_message(staff_chat_id, render_template("ask_empty"))
+        await telegram.send_message(reply_chat_id, render_template("ask_empty"))
         return "ok"
 
     if should_use_batch_flow(text_req):
@@ -1074,7 +1074,7 @@ async def handle_employee_message(
         await send_batch_preview(
             session,
             batch_id=batch.id,
-            chat_id=staff_chat_id,
+            chat_id=reply_chat_id,
             telegram=telegram,
         )
         return "ok"
@@ -1085,6 +1085,7 @@ async def handle_employee_message(
         employee_id=employee.id,
         source_text=text_req,
         telegram=telegram,
+        reply_chat_id=reply_chat_id,
     )
     if not get_settings().supplier_rfq_enabled:
         # create_request уже отправил итог: цена из прайса или сводка промахов.
@@ -1093,12 +1094,12 @@ async def handle_employee_message(
         ack = render_template(
             "ask_price_list_answered", request_id=outcome.requests[0].id
         )
-        await telegram.send_message(staff_chat_id, ack)
+        await telegram.send_message(reply_chat_id, ack)
         return "ok"
     if any(item.price_state == RequestPriceState.published for item in outcome.requests):
         for item in outcome.requests:
             await telegram.send_message(
-                staff_chat_id,
+                reply_chat_id,
                 render_template(
                     "ask_price_list_answered"
                     if item.price_state == RequestPriceState.published
@@ -1111,12 +1112,12 @@ async def handle_employee_message(
             "ask_sent",
             request_id=outcome.requests[0].id,
         )
-        await telegram.send_message(staff_chat_id, ack)
+        await telegram.send_message(reply_chat_id, ack)
     else:
         ids = ", ".join(f"#{item.id}" for item in outcome.requests)
         ack = render_template(
             "ask_sent_multi",
             request_ids=ids,
         )
-        await telegram.send_message(staff_chat_id, ack)
+        await telegram.send_message(reply_chat_id, ack)
     return "ok"

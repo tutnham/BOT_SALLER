@@ -74,14 +74,17 @@ async def notify_request_staff(
     text: str,
     telegram: TelegramClientProtocol,
     reply_markup: dict | None = None,
+    reply_chat_id: int | None = None,
 ) -> int:
     """Служебное уведомление сотруднику заявки и операторам.
 
-    В клиентскую группу не отправляется: туда уходит только цена.
+    Клиентская группа пропускается. Явный reply_chat_id доставляется туда,
+    где набрали /ask, в том числе в эту группу.
     """
     from app.db.models import Employee
 
     blocked = int(client_group_id)
+    explicit = int(reply_chat_id) if reply_chat_id is not None else None
     destinations: list[int] = []
     employee = await session.get(Employee, employee_id)
     employee_chat = (
@@ -90,15 +93,17 @@ async def notify_request_staff(
     if employee_chat is not None:
         destinations.append(employee_chat)
     destinations.extend(await list_operator_destinations(session))
+    if explicit is not None:
+        destinations.append(explicit)
 
     seen: set[int] = set()
     delivered = 0
     for chat_id in destinations:
         if chat_id in seen:
             continue
-        # Чат заказчика закрыт. Личный чат сотрудника — нет, даже если заявка
-        # по ошибке привязана к его telegram_id.
-        if chat_id == blocked and chat_id != employee_chat:
+        # Чат заказчика закрыт, кроме чата, где набрали команду.
+        # Личный чат сотрудника — нет, даже если заявка привязана к его telegram_id.
+        if chat_id == blocked and chat_id != employee_chat and chat_id != explicit:
             continue
         seen.add(chat_id)
         try:

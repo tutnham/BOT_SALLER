@@ -481,7 +481,7 @@ async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
 
 
 @pytest.mark.asyncio
-async def test_mention_handler_answers_and_acks_employee_only(
+async def test_ask_in_client_chat_replies_in_that_chat(
     db_session: AsyncSession,
     seed_employee,
     seed_employee_telegram_id: int,
@@ -489,7 +489,7 @@ async def test_mention_handler_answers_and_acks_employee_only(
     seed_suppliers: list[Supplier],
     mock_telegram: MockTelegramClient,
     mock_llm: MockLLMClient,
-    instant_answer_on: None,
+    rfq_off: None,
 ) -> None:
     await _approved_draft(db_session)
     set_llm_client(mock_llm)
@@ -504,9 +504,9 @@ async def test_mention_handler_answers_and_acks_employee_only(
         ) == "ok"
     finally:
         set_llm_client(None)
-    assert len(mock_telegram.sent) == 1
-    assert mock_telegram.sent[0][0] == seed_employee_telegram_id
-    assert "утверждённого прайса" in mock_telegram.sent[0][1]
+    group = [item for item in mock_telegram.sent if item[0] == seed_group_chat_id]
+    assert len(group) == 1
+    assert "утверждённого прайса" in group[0][1]
 
 
 @pytest.mark.asyncio
