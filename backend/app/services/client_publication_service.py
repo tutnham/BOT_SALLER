@@ -165,7 +165,10 @@ async def publish_batch_to_client(
 
     sent = 0
     for _part_no, text in enumerate(parts, start=1):
-        await telegram.send_message(batch.group_chat_id, text)
+        from app.telegram.client import public_client_send
+
+        with public_client_send():
+            await telegram.send_message(batch.group_chat_id, text)
         sent += 1
 
     batch.status = RequestBatchStatus.published

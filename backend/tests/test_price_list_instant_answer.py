@@ -28,6 +28,8 @@ from app.db.models import (
 )
 from app.handlers.employee_commands import handle_employee_message
 from app.llm.client import set_llm_client
+from app.telegram.client import set_telegram_client
+from app.telegram.webhook_router import _route_message
 from app.parsers.canonical_sku import bridge_parsed_to_canonical
 from app.parsers.nl_commands import parse_nl_command
 from app.services.channel_sku_price_service import (
@@ -492,26 +494,36 @@ async def test_ask_in_client_chat_replies_in_that_chat(
     seed_employee_telegram_id: int,
     seed_group_chat_id: int,
     seed_suppliers: list[Supplier],
+    seed_client_group,
     mock_telegram: MockTelegramClient,
     mock_llm: MockLLMClient,
     rfq_off: None,
 ) -> None:
     await _approved_draft(db_session)
     set_llm_client(mock_llm)
+    set_telegram_client(mock_telegram)
     try:
         message = {
+            "message_id": 77,
             "from": {"id": seed_employee_telegram_id},
             "chat": {"id": seed_group_chat_id, "type": "supergroup"},
             "text": "/ask iPhone 15 256GB Black",
         }
-        assert await handle_employee_message(
-            db_session, message, telegram=mock_telegram
-        ) == "ok"
+        assert await _route_message(db_session, message) == "ok"
     finally:
         set_llm_client(None)
-    group = [item for item in mock_telegram.sent if item[0] == seed_group_chat_id]
-    assert [text for _chat, text, _markup in group] == ["Запрос принят"]
-    assert all("утверждённого прайса" not in text for _chat, text, _markup in group)
+        set_telegram_client(None)
+    group = [
+        (text, ephemeral)
+        for (chat_id, text, _markup), ephemeral in zip(
+            mock_telegram.sent, mock_telegram.ephemeral_message_parameters, strict=True
+        )
+        if chat_id == seed_group_chat_id
+    ]
+    assert [text for text, _ephemeral in group] == ["Запрос принят"]
+    assert group[0][1] == {"receiver_user_id": seed_employee_telegram_id}
+    assert (seed_group_chat_id, 77) in mock_telegram.deleted
+    assert seed_client_group.chat_id == seed_group_chat_id
     rows = (
         await db_session.scalars(
             select(TelegramOutbox).where(TelegramOutbox.chat_id == seed_group_chat_id)

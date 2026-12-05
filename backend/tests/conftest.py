@@ -157,6 +157,7 @@ class MockTelegramClient:
         self.fail_edit = False
         self.chats: dict[int, dict[str, Any]] = {}
         self.ephemeral_message_parameters: list[dict[str, Any] | None] = []
+        self.deleted: list[tuple[int, int]] = []
         self._next_id = 9000
 
     async def send_message(
@@ -175,6 +176,9 @@ class MockTelegramClient:
         self.business_connection_ids.append(business_connection_id)
         self.ephemeral_message_parameters.append(ephemeral_message_parameters)
         return self._next_id
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        self.deleted.append((int(chat_id), int(message_id)))
 
     async def answer_callback_query(
         self,

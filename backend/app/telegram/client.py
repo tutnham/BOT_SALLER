@@ -19,6 +19,22 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 
 MAX_ATTEMPTS = 4
 _outbox_delivery: ContextVar[bool] = ContextVar("telegram_outbox_delivery", default=False)
+_public_client_send: ContextVar[bool] = ContextVar("telegram_public_client_send", default=False)
+
+
+def public_client_send_active() -> bool:
+    """True while the current send is the price the client is allowed to see."""
+    return _public_client_send.get()
+
+
+@contextmanager
+def public_client_send() -> Iterator[None]:
+    """Keep this send visible to the whole client chat."""
+    token = _public_client_send.set(True)
+    try:
+        yield
+    finally:
+        _public_client_send.reset(token)
 
 
 @contextmanager
@@ -69,6 +85,10 @@ class TelegramClientProtocol(Protocol):
         ephemeral_message_parameters: dict[str, Any] | None = None,
     ) -> int:
         """Send text message; return ``message_id`` (or ephemeral id when ``message_id`` is 0)."""
+        ...
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        """Delete a message in a chat where the bot is allowed to."""
         ...
 
     async def answer_callback_query(
@@ -225,7 +245,11 @@ class TelegramClient:
             raise TelegramSendError("telegram_empty_send_result")
         message_id = result.get("message_id")
         if message_id is not None and int(message_id) > 0:
-            if not _outbox_delivery.get() and business_connection_id is None:
+            if (
+                ephemeral_message_parameters is None
+                and not _outbox_delivery.get()
+                and business_connection_id is None
+            ):
                 await _record_direct_delivery_best_effort(
                     chat_id=chat_id, tg_message_id=int(message_id), text=text,
                 )
@@ -294,6 +318,15 @@ class TelegramClient:
             await _record_direct_delivery_best_effort(
                 chat_id=chat_id, tg_message_id=message_id, text=text,
             )
+
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        """deleteMessage. Failure is the caller's to handle."""
+        await self._request(
+            "deleteMessage",
+            {"chat_id": chat_id, "message_id": message_id},
+            throttle_chat_id=None,
+            return_result=False,
+        )
 
     async def get_chat(self, chat_id: int) -> dict[str, Any] | None:
         """Return chat info or None if not accessible / not found."""

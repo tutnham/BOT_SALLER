@@ -2427,11 +2427,14 @@ async def approve_price_draft(
         failed = 0
         for chat_id in targets:
             try:
-                await telegram.send_message(
-                    int(chat_id),
-                    publish_text,
-                    parse_mode=TELEGRAM_HTML_PARSE_MODE,
-                )
+                from app.telegram.client import public_client_send
+
+                with public_client_send():
+                    await telegram.send_message(
+                        int(chat_id),
+                        publish_text,
+                        parse_mode=TELEGRAM_HTML_PARSE_MODE,
+                    )
             except TelegramSendError as exc:
                 logger.warning(
                     "Failed to publish approved draft_id={} chat_id={}: {}",

@@ -165,7 +165,10 @@ async def deliver_request_group_price_notice(
     if should_use_public_first_quote_card(existing_quote_before, other_priced):
         text = public_text or staff_text
         try:
-            await telegram.send_message(int(request.group_chat_id), text)
+            from app.telegram.client import public_client_send
+
+            with public_client_send():
+                await telegram.send_message(int(request.group_chat_id), text)
         except TelegramSendError as exc:
             logger.warning(
                 "group price notify failed request_id={} chat_id={}: {}",
