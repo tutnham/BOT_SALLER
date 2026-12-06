@@ -238,6 +238,7 @@ cat > ~/miniapp_stand.env <<'EOF'
 export DATABASE_URL=postgresql+asyncpg://zakupki:changeme@127.0.0.1:5432/zakupki_demo
 export TELEGRAM_BOT_TOKEN=0000000000:STAND-FAKE-TOKEN WEBHOOK_SECRET=stand-fake METRICS_TOKEN=stand-fake
 export MINIAPP_ENABLED=true MINIAPP_COOKIE_SECURE=false
+export MINIAPP_DEMO_SEED=1
 export SUPPLIER_RFQ_ENABLED=false
 export SCHEDULER_ENABLED=false SCHEDULER_EXPECTED=false
 export WEBHOOK_ASYNC_ENABLED=false OUTBOX_DELIVERY_ENABLED=false CLIENT_PRICE_INLINE_DELIVERY=false
@@ -263,7 +264,7 @@ uv run python -m scripts.miniapp_dev_link --tg-id 9000000012   # сотрудн�
 `DEMO_OWNER_TG_ID` и `DEMO_EMPLOYEE_TG_ID` (старые алиасы `SEED_*_TELEGRAM_ID` тоже
 читаются) подставляют реальные telegram id владельца и сотрудника — тогда экран
 открывается под своим аккаунтом; без них остаются зарезервированные id
-9000000011-13. Сид не печатает `init_data` и трогает только свой диапазон id.
+9000000011-13. Сид не печатает `init_data`. Он стартует только при `MINIAPP_DEMO_SEED=1` из стендового env выше; без неё выходит и базу не открывает. На боевой Supabase его не запускать.
 
 Ссылки владельца и сотрудника открывают в разных браузерах (или в разных профилях): кука
 `miniapp_session` общая на весь профиль, поэтому вторая авторизация молча подменяет данные

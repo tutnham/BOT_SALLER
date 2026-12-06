@@ -5,7 +5,8 @@
 наполнением. ``scripts/seed_demo.py`` не трогаем — он сеет whitelist-словари для
 основного контура и читается по-другому.
 
-Запуск: ``uv run python -m scripts.seed_demo_miniapp [--reset]``.
+Запуск только на показ-стенде: ``MINIAPP_DEMO_SEED=1 uv run python -m scripts.seed_demo_miniapp [--reset]``.
+Без этой переменной скрипт выходит и базу не открывает. На боевой базе не запускать.
 """
 
 from __future__ import annotations
@@ -1056,6 +1057,11 @@ async def seed(reset: bool) -> None:
 
 
 def main() -> None:
+    if os.environ.get("MINIAPP_DEMO_SEED") != "1":
+        raise SystemExit(
+            "seed_demo_miniapp: отказ. Задайте MINIAPP_DEMO_SEED=1 только на показ-стенде. "
+            "На боевой базе скрипт не запускать."
+        )
     parser = argparse.ArgumentParser(description="Демо-данные мини-аппа для показ-стенда")
     parser.add_argument("--reset", action="store_true", help="удалить демо-строки перед наполнением")
     args = parser.parse_args()

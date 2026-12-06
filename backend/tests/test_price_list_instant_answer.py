@@ -303,26 +303,91 @@ async def test_latest_approval_wins_and_publication_is_idempotent(
     assert "99900" in rows[0].text
 
 
-@pytest.mark.asyncio
-async def test_publishing_price_reopens_a_closed_conversation(
-    db_session: AsyncSession,
-    seed_employee,
-    seed_group_chat_id: int,
-    instant_answer_on: None,
-) -> None:
-    """Цена клиенту возвращает завершённую беседу в активные, а не пропадает в архиве."""
-    await _approved_draft(db_session, approved_at=datetime.now(UTC))
-    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
-    group = ClientGroup(chat_id=seed_group_chat_id, title="Клиент", active=True)
+async def _closed_group(db_session: AsyncSession, chat_id: int) -> ClientGroup:
+    group = ClientGroup(chat_id=chat_id, title="Клиент", active=True)
     db_session.add(group)
     await db_session.flush()
     group.closed_at = datetime.now(UTC)
     await db_session.flush()
+    return group
+
+
+@pytest.mark.asyncio
+async def test_publishing_price_leaves_closed_chat_when_miniapp_is_off(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    instant_answer_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Флаг выключен: цена клиенту уходит, архив беседы боевой путь не открывает."""
+    monkeypatch.setattr(get_settings(), "miniapp_enabled", False)
+    await _approved_draft(db_session, approved_at=datetime.now(UTC))
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    group = await _closed_group(db_session, seed_group_chat_id)
+    closed_at = group.closed_at
+
+    assert await publish_price_list_price(db_session, request=request) is True
+
+    await db_session.refresh(group)
+    assert group.closed_at == closed_at
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_publishing_price_reopens_a_closed_conversation_when_miniapp_is_on(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    instant_answer_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """При включённом мини-аппе цена клиенту возвращает беседу в активные."""
+    monkeypatch.setattr(get_settings(), "miniapp_enabled", True)
+    await _approved_draft(db_session, approved_at=datetime.now(UTC))
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    group = await _closed_group(db_session, seed_group_chat_id)
 
     assert await publish_price_list_price(db_session, request=request) is True
 
     await db_session.refresh(group)
     assert group.closed_at is None
+
+
+@pytest.mark.asyncio
+async def test_reopen_failure_keeps_the_queued_client_price(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    instant_answer_on: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сбой записи архива не откатывает цену, которая уже стоит в outbox."""
+    monkeypatch.setattr(get_settings(), "miniapp_enabled", True)
+    await _approved_draft(db_session, approved_at=datetime.now(UTC))
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    group = await _closed_group(db_session, seed_group_chat_id)
+    closed_at = group.closed_at
+    real_execute = db_session.execute
+
+    async def execute(statement, *args, **kwargs):
+        if statement.__class__.__name__ == "Update" and "client_groups" in str(
+            getattr(statement, "table", "")
+        ):
+            raise RuntimeError("closed_at write failed")
+        return await real_execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "execute", execute)
+
+    assert await publish_price_list_price(db_session, request=request) is True
+
+    await db_session.refresh(group)
+    assert group.closed_at == closed_at
     rows = (
         await db_session.scalars(
             select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)

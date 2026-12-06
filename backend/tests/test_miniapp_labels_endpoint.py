@@ -49,3 +49,14 @@ async def test_session_denial_leaves_labels_readable(
     served = await miniapp_client.get("/miniapp/labels")
     assert served.status_code == 200
     assert served.json()["ui"]["error_title"]
+
+
+def test_overview_tiles_do_not_call_lifetime_counts_a_day() -> None:
+    """«Сегодня» только у выкупа. Чаты и заявки — снимок, не сутки."""
+    ui = labels.UI_TEXTS
+    assert "дн" not in ui["stats_title"].lower()
+    assert "сейчас" in ui["stat_chats"]
+    assert "сейчас" in ui["stat_active"]
+    assert "всего" in ui["stat_closed"]
+    assert "сегодня" not in ui["stat_closed"]
+    assert "сегодня" in ui["stat_purchased"]
