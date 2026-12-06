@@ -362,6 +362,18 @@ class TelegramClient:
             return_result=False,
         )
 
+    async def reset_chat_menu_button(self, *, chat_id: int | None = None) -> dict[str, Any] | None:
+        """setChatMenuButton с type=default — убирает web_app «Мини-приложение» у бота."""
+        payload: dict[str, Any] = {"menu_button": {"type": "default"}}
+        if chat_id is not None:
+            payload["chat_id"] = chat_id
+        return await self._request(
+            "setChatMenuButton",
+            payload,
+            throttle_chat_id=None,
+            return_result=False,
+        )
+
     async def set_my_commands(
         self,
         commands: list[dict[str, str]],

@@ -69,8 +69,19 @@
 | Настройка | По умолчанию | Значение |
 |---|---|---|
 | `MINIAPP_ENABLED` | `false` | false = все `/miniapp/*` отвечают 403, хук транскрипта в вебхуке — no-op |
-| `MINIAPP_URL` | пусто | публичный HTTPS-адрес; пусто — `setChatMenuButton` не вызывается |
+| `MINIAPP_URL` | пусто | публичный HTTPS-адрес; пусто — новую кнопку через API не поставить |
 | `MINIAPP_COOKIE_SECURE` | `true` | `false` только для локального http-превью |
+
+**Кнопка «Мини-приложение» в Telegram** живёт на стороне Bot API: после
+`POST /miniapp/menu-button` или ручного `setChatMenuButton` она **не исчезает** от
+`MINIAPP_ENABLED=false`, пустого `MINIAPP_URL` и `git revert`. Спрятать:
+
+1. Coolify: `MINIAPP_ENABLED=false`, `MINIAPP_URL` убрать или оставить пустым → Redeploy.
+2. На сервере с `TELEGRAM_BOT_TOKEN` из `backend/`:  
+   `uv run python -m scripts.clear_bot_menu_button`  
+   (или `DELETE /miniapp/menu-button` от владельца, пока мини-апп ещё включён).
+3. В клиенте Telegram закройте чат с ботом и откройте снова — иногда кэш меню обновляется
+   только так.
 
 `SUPPLIER_RFQ_ENABLED` читается сервером **на каждой сессии**: при `false` из меню
 пропадают «Торг», «Перепроверить», «Неразобранные ответы», привязка поставщика и
@@ -125,6 +136,7 @@ Kill switch закрывает маршруты данных, но не стат
 | `GET /price/current`, `/price/drafts…`, `…/approve\|reject` | `price_service` + `admin_service` — утверждает прайс по-прежнему владелец |
 | `GET\|PATCH /price/supplier-bots…`, `…/collect`, `…/resolve-peer` | `parser_client` + зеркало состояния в `suppliers`; создание источника остаётся в меню бота |
 | `POST /menu-button` | `TelegramClient.set_chat_menu_button`, только при заданном `MINIAPP_URL` |
+| `DELETE /menu-button` | `TelegramClient.reset_chat_menu_button` — убрать web_app у бота |
 
 При `SUPPLIER_RFQ_ENABLED=false` и `AUTO_PUBLISH_FIRST_VALID_PRICE=true` общий
 `create_request` (и `/ask` из группы, и `POST /conversations/{id}/ask`) после промаха

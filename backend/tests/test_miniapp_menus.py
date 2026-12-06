@@ -121,3 +121,13 @@ async def test_menu_button_needs_url_and_a_capable_client(
     get_settings.cache_clear()
     response = await miniapp_client.post("/miniapp/menu-button")
     assert response.status_code == 501, response.text
+
+
+@pytest.mark.asyncio
+async def test_clear_menu_button_needs_capable_client(
+    miniapp_client: AsyncClient,  # noqa: F811
+    seed_owner: Owner,
+) -> None:
+    await login(miniapp_client, OWNER_TG_ID)
+    response = await miniapp_client.delete("/miniapp/menu-button")
+    assert response.status_code == 501, response.text

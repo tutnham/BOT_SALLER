@@ -92,5 +92,23 @@ async def set_menu_button(
     if setter is None:
         raise HTTPException(status_code=501, detail="Клиент Telegram не умеет setChatMenuButton.")
     result = await setter(url=url)
-    log_action(principal, "menu_button")
+    log_action(principal, "menu_button_set")
+    return {"ok": True, "result": result}
+
+
+@router.delete("/menu-button")
+async def clear_menu_button(
+    principal: Owner,
+    session: SessionDep,
+    telegram: TelegramDep,
+) -> dict[str, Any]:
+    """Сброс кнопки меню на стандартную (без web_app). Работает без MINIAPP_URL."""
+    resetter = getattr(telegram, "reset_chat_menu_button", None)
+    if resetter is None:
+        raise HTTPException(
+            status_code=501,
+            detail="Клиент Telegram не умеет reset_chat_menu_button.",
+        )
+    result = await resetter()
+    log_action(principal, "menu_button_clear")
     return {"ok": True, "result": result}
