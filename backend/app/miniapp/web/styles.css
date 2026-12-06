@@ -20,6 +20,14 @@
   --edge-inline-start: max(16px, env(safe-area-inset-left));
   --edge-inline-end: max(16px, env(safe-area-inset-right));
   --edge-top: env(safe-area-inset-top);
+  --glass-blur: 16px;
+  --glass-fill: rgba(242, 243, 245, 0.78);
+  --glass-fill-strong: var(--surface);
+  --glass-rim: rgba(255, 255, 255, 0.55);
+  --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, 0 8px 28px rgba(15, 23, 42, 0.06);
+  --glass-on: var(--button-strong, var(--button));
+  --glass-off: var(--surface);
+  --glass-destructive: color-mix(in srgb, var(--danger) 18%, var(--surface));
 }
 
 * {
@@ -39,6 +47,10 @@ body {
 
 body {
   min-height: 100dvh;
+  background:
+    radial-gradient(120% 80% at 100% 0%, color-mix(in srgb, var(--button) 10%, transparent), transparent 55%),
+    radial-gradient(90% 60% at 0% 100%, color-mix(in srgb, var(--link) 8%, transparent), transparent 50%),
+    var(--bg);
 }
 
 .layout {
@@ -62,8 +74,7 @@ body {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding: 6px max(8px, env(safe-area-inset-left)) calc(6px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-right));
-  background: var(--bg);
-  border-top: 1px solid var(--separator);
+  border-top: 1px solid var(--glass-rim, var(--separator));
   overflow: visible;
   z-index: 5;
 }
@@ -137,13 +148,71 @@ legend { padding: 0 6px; font-weight: 600; }
     --warning: color-mix(in srgb, #b67b22 45%, var(--text));
     --button-strong: color-mix(in srgb, var(--button) 85%, #000);
     --field-border: color-mix(in srgb, var(--text) 50%, transparent);
+    --glass-fill: color-mix(in srgb, var(--surface) 74%, transparent);
+    --glass-fill-strong: color-mix(in srgb, var(--surface) 94%, var(--bg));
+    --glass-rim: color-mix(in srgb, #fff 55%, var(--separator));
+    --glass-destructive: color-mix(in srgb, var(--danger) 22%, var(--surface));
+  }
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .nav,
+  .card,
+  .chip,
+  .ghost,
+  .danger,
+  .list,
+  .chat .screen-top,
+  .banner,
+  .dialog {
+    background: var(--glass-fill);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
+    box-shadow: var(--glass-shadow);
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .nav,
+  .card,
+  .chip,
+  .ghost,
+  .danger,
+  .list,
+  .chat .screen-top,
+  .banner,
+  .dialog {
+    background: var(--glass-fill-strong);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --glass-rim: color-mix(in srgb, #fff 12%, var(--separator));
+    --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 8px 28px rgba(0, 0, 0, 0.28);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .nav,
+  .card,
+  .chip,
+  .ghost,
+  .danger,
+  .list,
+  .chat .screen-top,
+  .banner,
+  .dialog {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--glass-fill-strong);
   }
 }
 
 .primary {
-  background: var(--button-strong, var(--button));
+  background: var(--glass-on, var(--button-strong, var(--button)));
   color: var(--button-text);
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--glass-on, var(--button)) 70%, #000);
   border-radius: var(--radius);
   padding: 12px 16px;
 }
@@ -151,9 +220,8 @@ legend { padding: 0 6px; font-weight: 600; }
 .chip,
 .ghost,
 .danger {
-  background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--field-border);
+  border: 1px solid var(--glass-rim, var(--field-border));
   border-radius: var(--radius);
   padding: 9px 12px;
 }
@@ -175,9 +243,9 @@ legend { padding: 0 6px; font-weight: 600; }
 .list {
   display: flex;
   flex-direction: column;
-  background: var(--surface);
   border-radius: var(--radius);
   overflow: hidden;
+  border: 1px solid var(--glass-rim, var(--separator));
 }
 
 .list + .list {
@@ -292,11 +360,14 @@ legend { padding: 0 6px; font-weight: 600; }
 .banner[data-dismissable] { cursor: pointer; }
 
 .card {
-  background: var(--surface);
-  border: 1px solid var(--separator);
+  border: 1px solid var(--glass-rim, var(--separator));
   border-radius: var(--radius);
   padding: var(--gap);
   margin-bottom: var(--gap);
+}
+
+.card.ask-card {
+  border-color: color-mix(in srgb, var(--link) 35%, var(--separator));
 }
 
 .cardtext {
@@ -389,7 +460,7 @@ textarea {
 .screen-header > button { flex-shrink: 0; font-size: 13px; }
 .eyebrow { margin: 0; color: var(--muted); font-size: 12px; }
 /* Голова беседы приклеена. */
-.chat .screen-top { position: sticky; top: 0; z-index: 5; padding: calc(12px + var(--edge-top)) 0 6px; background: var(--bg); }
+.chat .screen-top { position: sticky; top: 0; z-index: 5; padding: calc(12px + var(--edge-top)) 0 6px; border-bottom: 1px solid var(--glass-rim, var(--separator)); }
 .chat .screen-header { margin: 0 0 8px; }
 .chat .actions { margin-bottom: 0; }
 h2.title { margin: 20px 0 10px; font-size: 17px; }
@@ -453,6 +524,10 @@ h3.main { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere;
   .form-card { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 0 12px; align-items: start; }
   .form-card > :not(.field), .form-card .field:has(textarea) { grid-column: 1 / -1; }
   .cardtext { max-width: 84ch; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navbtn, .row, .chip, .primary { transition: none; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

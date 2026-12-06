@@ -2,19 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
-from app.db.models import ClientGroup
+from app.db.models import ClientGroup, MiniAppSubmission
 from app.db.unit_of_work import commit_or_flush
-from app.miniapp.deps import SessionDep, Staff
+from app.handlers.batch_callbacks import send_batch_preview
+from app.handlers.employee_commands import handle_employee_message
+from app.miniapp import labels
+from app.miniapp.deps import SessionDep, Staff, TelegramDep
+from app.miniapp.errors import service_errors
 from app.miniapp.principal import log_action
 from app.miniapp.readmodel import employee_group_chat_ids, suggested_employee_id
-from app.miniapp.schemas import ChatStateIn, ReplyIn
+from app.miniapp.routes.requests import _atomic
+from app.miniapp.schemas import AskIn, ChatStateIn, ReplyIn
 from app.miniapp.serialize import stamp, transcript_row
 from app.services.audit_service import record_admin_mutation
+from app.services.batch_request_service import create_draft_batch, should_use_batch_flow
 from app.services.client_transcript_service import (
     ConversationUnavailable,
     ReplyConflict,
@@ -26,6 +36,9 @@ from app.services.client_transcript_service import (
     transcript_metadata,
     unread_by_chat,
 )
+from app.services.request_service import create_request
+from app.telegram.client import push_telegram_client, reset_telegram_client
+from app.telegram.staff_send import StaffFeedbackCapture
 
 router = APIRouter()
 
@@ -65,6 +78,155 @@ async def _require_chat(
             status_code=409, detail="Беседа архивная. Отправка запрещена."
         )
     return group
+
+
+async def _ask_employee_id(
+    session: Any, principal: Staff, chat_id: int
+) -> int:
+    if principal.role == "employee":
+        if principal.employee_id is None:
+            raise HTTPException(status_code=403, detail=labels.UI_TEXTS["staff_action_required"])
+        return int(principal.employee_id)
+    employee_id = await suggested_employee_id(session, int(chat_id))
+    if employee_id is None:
+        raise HTTPException(
+            status_code=409, detail=labels.UI_TEXTS["ask_employee_required"]
+        )
+    return int(employee_id)
+
+
+async def _dispatch_group_ask(
+    session: Any,
+    *,
+    chat_id: int,
+    employee_id: int,
+    principal: Staff,
+    source_text: str,
+    telegram: Any,
+) -> str:
+    capture = StaffFeedbackCapture(
+        telegram,
+        group_chat_id=int(chat_id),
+        receiver_user_id=int(principal.tg_id),
+    )
+    token = push_telegram_client(capture)
+    try:
+        if principal.role == "employee":
+            message = {
+                "chat": {"id": int(chat_id), "type": "supergroup"},
+                "from": {"id": int(principal.tg_id)},
+                "text": f"/ask {source_text}",
+            }
+            await handle_employee_message(session, message, telegram=capture)
+        elif should_use_batch_flow(source_text):
+            batch = await create_draft_batch(
+                session,
+                group_chat_id=int(chat_id),
+                employee_id=employee_id,
+                source_text=source_text,
+            )
+            await commit_or_flush(session)
+            await send_batch_preview(
+                session,
+                batch_id=batch.id,
+                chat_id=int(chat_id),
+                telegram=capture,
+            )
+        else:
+            await create_request(
+                session,
+                group_chat_id=int(chat_id),
+                employee_id=employee_id,
+                source_text=source_text,
+                telegram=capture,
+                reply_chat_id=int(chat_id),
+            )
+    finally:
+        reset_telegram_client(token)
+    return capture.last_staff_text or labels.UI_TEXTS["ask_ok"]
+
+
+@router.post("/conversations/{chat_id}/ask")
+async def conversation_ask(
+    chat_id: int,
+    payload: AskIn,
+    principal: Staff,
+    session: SessionDep,
+    telegram: TelegramDep,
+) -> dict[str, Any]:
+    await _require_chat(principal, session, chat_id, sending=True)
+    try:
+        text_length = len(payload.text.encode("utf-16-le")) // 2
+        payload.dedupe_key.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise HTTPException(
+            status_code=422, detail="Некорректная кодировка текста или ключа."
+        ) from exc
+    if (
+        text_length > 4000
+        or len(payload.dedupe_key) > 128
+        or "\x00" in payload.text
+        or "\x00" in payload.dedupe_key
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Непустой текст до 4000 символов и ключ до 128 символов обязательны.",
+        )
+    source_text = payload.text.strip()
+    async with _atomic(session):
+        submission = None
+        digest = hashlib.sha256(
+            json.dumps(
+                {"chat_id": int(chat_id), "text": source_text},
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        inserted = await session.scalar(
+            insert(MiniAppSubmission)
+            .values(
+                actor_telegram_id=principal.tg_id,
+                idempotency_key=payload.dedupe_key,
+                payload_hash=digest,
+            )
+            .on_conflict_do_nothing(constraint="uq_miniapp_submission_actor_key")
+            .returning(MiniAppSubmission.id)
+        )
+        submission = await session.scalar(
+            select(MiniAppSubmission)
+            .where(
+                MiniAppSubmission.actor_telegram_id == principal.tg_id,
+                MiniAppSubmission.idempotency_key == payload.dedupe_key,
+            )
+            .with_for_update()
+        )
+        if submission is None:
+            raise RuntimeError("miniapp_submission_missing")
+        if submission.payload_hash != digest:
+            raise HTTPException(
+                status_code=409, detail="Этот ключ уже использован для другого текста."
+            )
+        if inserted is None:
+            if submission.response_json is None:
+                raise HTTPException(
+                    status_code=409, detail="Создание заявки ещё не завершено"
+                )
+            return submission.response_json
+        employee_id = await _ask_employee_id(session, principal, chat_id)
+        with service_errors():
+            bot_text = await _dispatch_group_ask(
+                session,
+                chat_id=chat_id,
+                employee_id=employee_id,
+                principal=principal,
+                source_text=source_text,
+                telegram=telegram,
+            )
+        result = {"bot_text": bot_text}
+        submission.response_json = result
+        log_action(principal, f"conversation_ask chat_id={chat_id}")
+        return result
 
 
 @router.get("/conversations")

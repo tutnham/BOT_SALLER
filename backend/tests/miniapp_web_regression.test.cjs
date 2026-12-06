@@ -255,16 +255,17 @@ test("conversation refresh preserves unsent text and send dedupe key across fail
     return { delivery_status: "pending" };
   });
   f.evaluate('render = async () => screenConversation(["-1"]); popup = (title, withInput, initial, resolve) => resolve(true);');
+  const replyForm = () => f.nodes.view.querySelectorAll("form").find((node) => !node.className.includes("ask-card"));
   await f.app.screenConversation(["-1"]);
-  let text = f.nodes.view.querySelector("textarea"); text.value = "Keep me"; await text.dispatch("input");
-  await f.app.screenConversation(["-1"]); text = f.nodes.view.querySelector("textarea"); assert.equal(text.value, "Keep me");
-  await f.nodes.view.querySelector("form").dispatch("submit"); await turn();
+  let text = replyForm().querySelector("textarea"); text.value = "Keep me"; await text.dispatch("input");
+  await f.app.screenConversation(["-1"]); text = replyForm().querySelector("textarea"); assert.equal(text.value, "Keep me");
+  await replyForm().dispatch("submit"); await turn();
   assert.equal(f.app.state.form["/conversations/-1"].uncertain, true);
   const retry = f.nodes.view.querySelectorAll("button").find((node) => node.textContent === labels.retry_same_message);
   await retry.dispatch("click"); await turn();
   const posts = f.requests.filter((request) => request.method === "POST" && !request.url.endsWith("/read"));
   assert.equal(posts.length, 2); assert.equal(posts[0].body.dedupe_key, posts[1].body.dedupe_key);
-  assert.equal(f.nodes.view.querySelector("textarea").value, "");
+  assert.equal(replyForm().querySelector("textarea").value, "");
 });
 
 test("employee group save sends explicit checked chat IDs via PUT", async () => {
@@ -415,15 +416,26 @@ test("unread wiring survives a document without addEventListener and registers w
   assert.deepEqual(events, ["visibilitychange"]);
 });
 
-test("request button in a conversation prefills group and suggested employee", () => {
+test("conversation screen renders ask block and posts to /ask", async () => {
   const f = fixture();
-  f.evaluate("go = async (path) => { globalThis.destination = path; };");
-  assert.equal(f.app.suggestedEmployeeOf({ suggested_employee_id: null }), "");
-  f.app.newRequestFromChat({ chat_id: -1001, suggested_employee_id: 7 });
-  assert.equal(f.context.destination, "/new");
-  const draft = f.app.state.form["/new"];
-  assert.equal(draft.group_chat_id, "-1001");
-  assert.equal(draft.employee_id, "7");
+  f.mockApi((url, body, method) => {
+    if (url.endsWith("/read")) return { last_read_message_id: 1 };
+    if (method === "POST" && url.endsWith("/ask")) return { bot_text: labels.ask_ok };
+    return { items: [], has_more: false, chat: { chat_id: -1001, title: "Client", active: true } };
+  });
+  f.evaluate("render = async () => {};");
+  await f.app.screenConversation(["-1001"]);
+  assert.match(f.nodes.view.textContent, new RegExp(labels.ask_title));
+  const askForm = f.nodes.view.querySelectorAll("form").find((node) => node.className.includes("ask-card"));
+  assert.ok(askForm);
+  const textarea = askForm.querySelector("textarea");
+  textarea.value = "iPhone 15";
+  textarea.dispatch("input");
+  await askForm.dispatch("submit");
+  await turn();
+  const ask = f.requests.find((request) => request.method === "POST" && request.url.endsWith("/ask"));
+  assert.ok(ask);
+  assert.equal(ask.body.text, "iPhone 15");
 });
 
 test("new request keeps a prefilled group and says why an unassigned one was dropped", async () => {

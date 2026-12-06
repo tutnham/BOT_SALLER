@@ -234,9 +234,10 @@ function button(label, style, onClick, disabled) {
   return h("button", { type: "button", class: style, onClick: onClick, disabled: disabled }, [label]);
 }
 
-function formCard(kids, label, action, disabled) {
+function formCard(kids, label, action, disabled, formClass) {
   const submit = h("button", { type: "submit", class: "primary", text: label, disabled: disabled });
-  return h("form", { class: "card form-card", onSubmit: (event) => {
+  const cardClass = "card form-card" + (formClass ? " " + formClass : "");
+  return h("form", { class: cardClass, onSubmit: (event) => {
     event.preventDefault();
     if (!submit.disabled) run(action);
   } }, [...kids, submit]);
@@ -1125,6 +1126,8 @@ async function screenConversation(parts) {
   const key = "/conversations/" + chatId;
   const page = pageFor(key);
   const draft = draftFor(key, { text: "", uncertain: false });
+  const askKey = key + "/ask";
+  const askDraft = draftFor(askKey, { text: "" });
   const data = await get(key + "/messages?limit=50" + (page.before ? "&before_id=" + page.before : ""));
   const chat = data.chat || { chat_id: chatId };
   if (!page.before) markConversationRead(key);
@@ -1134,6 +1137,18 @@ async function screenConversation(parts) {
     h("p", { class: "cardtext", text: item.text }),
     h("span", { class: "stamp", text: timeOf(item.sent_at) }),
   ]));
+  const askText = area(askDraft.text, (value) => { askDraft.text = value; });
+  askText.setAttribute("maxlength", "4000");
+  askText.disabled = chat.active === false;
+  async function sendAsk() {
+    if (!askDraft.text.trim()) return invalid(askText, U("required_field"));
+    const payload = { text: askDraft.text };
+    payload.dedupe_key = stableKey(askDraft, payload);
+    const result = await post(key + "/ask", payload);
+    markClean(); dropDraft(askKey); page.before = null;
+    notify((result && result.bot_text) || U("ask_ok"));
+    await render();
+  }
   const text = area(draft.text, (value) => { draft.text = value; });
   text.setAttribute("maxlength", "4096");
   text.disabled = chat.active === false || draft.uncertain;
@@ -1168,6 +1183,11 @@ async function screenConversation(parts) {
       button(U("latest_messages"), "chip", () => { page.before = null; render(); }, !page.before),
     ]),
     feed || stateNode(U("empty_conversation")),
+    formCard([
+      h("h2", { class: "title", text: U("ask_title") }),
+      h("p", { class: "meta", text: U("ask_help") }),
+      field(U("ask_title"), askText),
+    ], U("ask_send"), sendAsk, chat.active === false, "ask-card"),
     chat.active === false ? h("p", { class: "banner error", text: U("chat_inactive") }) : null,
     draft.uncertain ? h("div", { class: "card warning" }, [h("p", { text: U("delivery_uncertain_help") }),
       button(U("check_delivery"), "chip", () => { page.before = null; render(); }),
@@ -1177,7 +1197,6 @@ async function screenConversation(parts) {
   ];
   const closed = chat.closed === true;
   show(screenNode(chat.title || U("chat") + " " + chatId, blocks, [
-    button(L("new_request"), "primary", () => newRequestFromChat(chat)),
     button(closed ? U("chat_reopen") : U("chat_close"), "chip", () => run(async () => {
       if (!closed && !(await askConfirm(U("confirm_chat_close")))) return;
       await patch(key, { closed: !closed }); notify(closed ? U("chat_reopened_ok") : U("chat_closed_ok")); await render();

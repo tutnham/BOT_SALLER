@@ -123,6 +123,18 @@ class ReplyIn(BaseModel):
     dedupe_key: str = Field(min_length=1, max_length=128)
 
 
+class AskIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    dedupe_key: str = Field(min_length=1, max_length=128)
+
+    @field_validator("text", "dedupe_key")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("поле не может быть пустым")
+        return value
+
+
 class ChatStateIn(BaseModel):
     closed: bool
 

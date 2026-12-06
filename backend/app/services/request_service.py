@@ -31,7 +31,10 @@ from app.parsers.canonical_sku import (
 from app.parsers.request_normalizer import parse_request_text
 from app.services.alert_service import notify_operators, notify_request_staff
 from app.services.channel_sku_price_service import offer_channel_price_safe
-from app.services.first_price_publication_service import publish_price_list_price_safe
+from app.services.first_price_publication_service import (
+    publish_parser_price_safe,
+    publish_price_list_price_safe,
+)
 from app.services.parser_diagnostics import Reason, record_lookup_misses
 from app.services.price_service import lookup_approved_price_list
 from app.services.product_classifier import resolve_product_category, split_positions
@@ -379,6 +382,12 @@ async def create_request(
             )
             if lookup.reason is None:
                 continue
+            if get_settings().auto_publish_first_valid_price:
+                parser_outcome, _ = await publish_parser_price_safe(session, request)
+                if parser_outcome in {"sent", "already"}:
+                    continue
+                if request.price_state == RequestPriceState.published:
+                    continue
             reason = lookup.reason
             request.price_state = RequestPriceState.unresolved
             misses.append((request, reason))

@@ -35,7 +35,6 @@ from app.services.routing_service import chat_role
 from app.telegram.client import (
     TelegramClientProtocol,
     get_telegram_client,
-    public_client_send_active,
     push_telegram_client,
     reset_telegram_client,
 )
@@ -48,6 +47,7 @@ from app.telegram.home_buttons import (
     OWNER_REQUESTS,
 )
 from app.telegram.keyboards import CallbackData
+from app.telegram.staff_send import StaffOnlyGroupClient, delete_chat_message
 from app.templates.messages_ru import render_template
 from app.utils.idempotency import is_duplicate_update, mark_update_processed
 from app.utils.telegram import extract_message_text
@@ -62,68 +62,6 @@ _PRICE_COMMAND_PREFIXES = ("/approve_price", "/reject_price")
 _OWNER_TYPED_SLASH = ("/markup", "/supplier_cat", "/bind")
 
 
-class _StaffOnlyGroupClient:
-    """In a client group, bot replies go only to the employee who asked."""
-
-    def __init__(
-        self,
-        inner: TelegramClientProtocol,
-        *,
-        group_chat_id: int,
-        receiver_user_id: int,
-    ) -> None:
-        self._inner = inner
-        self._group_chat_id = int(group_chat_id)
-        self._receiver_user_id = int(receiver_user_id)
-
-    async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> int:
-        if (
-            not public_client_send_active()
-            and int(chat_id) == self._group_chat_id
-            and kwargs.get("ephemeral_message_parameters") is None
-        ):
-            kwargs["ephemeral_message_parameters"] = {
-                "receiver_user_id": self._receiver_user_id,
-            }
-        return await self._inner.send_message(chat_id, text, **kwargs)
-
-    async def edit_message_text(
-        self,
-        chat_id: int,
-        message_id: int,
-        text: str,
-        **kwargs: Any,
-    ) -> None:
-        if int(chat_id) != self._group_chat_id or public_client_send_active():
-            await self._inner.edit_message_text(chat_id, message_id, text, **kwargs)
-            return
-        await _delete_chat_message(self._inner, int(chat_id), int(message_id))
-        await self.send_message(
-            chat_id,
-            text,
-            parse_mode=kwargs.get("parse_mode"),
-            reply_markup=kwargs.get("reply_markup"),
-        )
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
-
-
-async def _delete_chat_message(
-    telegram: TelegramClientProtocol,
-    chat_id: int,
-    message_id: int,
-) -> None:
-    try:
-        await telegram.delete_message(chat_id, message_id)
-    except Exception:
-        logger.warning(
-            "client group message delete failed chat_id={} message_id={}",
-            chat_id,
-            message_id,
-        )
-
-
 async def _run_client_group_staff(
     telegram: TelegramClientProtocol,
     *,
@@ -132,7 +70,7 @@ async def _run_client_group_staff(
     message: dict[str, Any],
     call: Any,
 ) -> str:
-    proxy = _StaffOnlyGroupClient(
+    proxy = StaffOnlyGroupClient(
         telegram,
         group_chat_id=chat_id,
         receiver_user_id=receiver_user_id,
@@ -145,7 +83,7 @@ async def _run_client_group_staff(
     if status != "ignored":
         message_id = message.get("message_id")
         if message_id is not None:
-            await _delete_chat_message(telegram, chat_id, int(message_id))
+            await delete_chat_message(telegram, chat_id, int(message_id))
     return status
 
 
@@ -457,7 +395,7 @@ async def _route_callback(
         and callback_from is not None
         and await chat_role(session, int(callback_chat_id)) == "client_group"
     ):
-        client = _StaffOnlyGroupClient(
+        client = StaffOnlyGroupClient(
             raw,
             group_chat_id=int(callback_chat_id),
             receiver_user_id=int(callback_from),

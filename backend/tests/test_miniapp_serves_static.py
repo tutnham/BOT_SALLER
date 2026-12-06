@@ -17,8 +17,9 @@ from app.main import app
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "app" / "miniapp" / "web"
 ASSETS = ("index.html", "app.js", "styles.css")
-BUDGET_BYTES = 96 * 1024
-WIRE_BUDGET_BYTES = 40 * 1024
+# Стеклянный слой styles.css (~6 KiB) поднял сырой бюджет с 96 KiB.
+BUDGET_BYTES = 112 * 1024
+WIRE_BUDGET_BYTES = 46 * 1024
 
 
 @pytest_asyncio.fixture
