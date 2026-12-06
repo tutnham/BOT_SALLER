@@ -14,7 +14,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import app.miniapp.routes.requests as routes
 from app.config import get_settings
-from app.db.models import AdminAuditLog, Deal, Employee, Quote, QuoteSource, Request, RequestStatus, Supplier
+from app.db.models import (
+    AdminAuditLog,
+    Deal,
+    Employee,
+    Quote,
+    QuoteSource,
+    Request,
+    RequestStatus,
+    Supplier,
+)
 from app.db.unit_of_work import caller_owns_transaction, commit_or_flush
 from app.miniapp.principal import Principal
 from app.miniapp.schemas import DealIn, SetPriceIn

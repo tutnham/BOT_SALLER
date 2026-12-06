@@ -12,12 +12,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from loguru import logger
-from sqlalchemy import or_, select, text
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import (
+    ClientGroup,
     PriceSelectionStatus,
     Quote,
     Request,
@@ -388,6 +389,20 @@ async def enqueue_client_message(
             .returning(TelegramOutbox.id)
         )
     ).scalar_one_or_none()
+    if inserted is not None:
+        # Цена клиенту возвращает завершённую беседу в активные: деловое событие
+        # не должно прятаться в архиве ленты. Условный UPDATE, а не чтение с
+        # последующей записью: PostgreSQL переоценивает условие после взятия
+        # блокировки строки, поэтому закрытие, закоммиченное в этом окне, не
+        # теряет возврат беседы.
+        await session.execute(
+            update(ClientGroup)
+            .where(
+                ClientGroup.chat_id == chat_id,
+                ClientGroup.closed_at.is_not(None),
+            )
+            .values(closed_at=None)
+        )
     return inserted
 
 

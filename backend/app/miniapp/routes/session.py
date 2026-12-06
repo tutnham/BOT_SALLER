@@ -31,6 +31,17 @@ def profile(principal: Principal) -> dict[str, Any]:
     }
 
 
+@router.get("/labels")
+async def get_labels() -> dict[str, Any]:
+    """Подписи без сессии: экран отказа и сетевой ошибки рисуются до /session.
+
+    Только словарь статических строк — ни данных, ни ролей, поэтому флаг
+    ``MINIAPP_ENABLED`` здесь не проверяется: фраза «доступ закрыт» нужна именно
+    когда входа нет.
+    """
+    return labels.payload()
+
+
 @router.post("/session")
 async def create_session(
     payload: SessionIn,

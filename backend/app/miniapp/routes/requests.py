@@ -7,6 +7,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+from typing import cast as typing_cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -59,6 +60,7 @@ from app.services.quote_service import upsert_quote
 from app.services.recheck_service import RECHECK_HOURS_DEFAULT, schedule_recheck
 from app.services.request_card_service import render_request_card
 from app.services.request_service import create_request
+from app.telegram.client import TelegramClientProtocol
 from app.templates.messages_ru import render_template
 
 router = APIRouter(prefix="/requests")
@@ -865,9 +867,10 @@ async def cheaper(
     async with _atomic(session):
         await _locked_request(session, principal, request_id)
         replies = _ActorReplies(session, principal.tg_id, request_id)
+        # Этот путь зовёт только send_message: остальной протокол здесь не нужен.
         result = await publish_cheaper_channel_price(
             session,
-            telegram=replies,
+            telegram=typing_cast(TelegramClientProtocol, replies),
             request_id=request_id,
             actor_employee_id=principal.employee_id
             if principal.role == "employee"

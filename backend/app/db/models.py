@@ -437,6 +437,9 @@ class ClientGroup(Base):
         Boolean, nullable=False, server_default=sa_text("true")
     )
     bound_by_owner_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Завершённость беседы в мини-аппе. Не то же, что active: active — kill-switch
+    # владельца для бота, closed_at — только видимость ленты и счётчиков.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ClientGroupAssignment(Base):

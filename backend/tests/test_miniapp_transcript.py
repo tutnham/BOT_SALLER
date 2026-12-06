@@ -367,7 +367,7 @@ async def test_archived_chat_can_be_read_but_not_sent(
         assert feed.status_code == 200
         assert feed.json()["chat"] == {
             "chat_id": seed_client_group.chat_id, "title": seed_client_group.title,
-            "active": False, "suggested_employee_id": seed_employee.id,
+            "active": False, "closed": False, "suggested_employee_id": seed_employee.id,
         }
         response = await miniapp_client.post(path, json={"text": "Нет", "dedupe_key": "archive"})
         assert response.status_code == 409

@@ -26,7 +26,8 @@ router = APIRouter()
 async def groups(principal: Staff, session: SessionDep) -> dict[str, Any]:
     rows = [row for row in await admin_service.list_client_groups(session) if row.active]
     if principal.role != "owner":
-        allowed = await employee_group_chat_ids(session, principal.employee_id)
+        employee_id = principal.employee_id
+        allowed = await employee_group_chat_ids(session, employee_id) if employee_id else set()
         rows = [row for row in rows if row.chat_id in allowed]
     return {
         "items": [

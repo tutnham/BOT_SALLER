@@ -1,13 +1,13 @@
 "use strict";
 
-/* Тонкий клиент над /miniapp. Ни одного интерфейсного слова здесь нет: подписи
-   приходят из профиля, который отдаёт /session, поэтому экран не расходится с
-   клавиатурой бота и не знает про флаги, которые читает сервер. */
+/* Тонкий клиент над /miniapp: подписи и флаги приходят с сервера. */
 
 const bridge = typeof window !== "undefined" && window.Telegram ? window.Telegram.WebApp : null;
 
 const state = {
   me: null,
+  labels: null,
+  ui: null,
   scope: "",
   form: {},
   busy: false,
@@ -25,12 +25,12 @@ const navNode = document.getElementById("nav");
 /* ---------------------------------------------------------------- labels */
 
 function L(key) {
-  const table = state.me && state.me.labels;
+  const table = (state.me && state.me.labels) || state.labels;
   return table && table[key] ? table[key] : key;
 }
 
 function U(key) {
-  const table = state.me && state.me.ui;
+  const table = (state.me && state.me.ui) || state.ui;
   return table && table[key] ? table[key] : key;
 }
 
@@ -60,12 +60,24 @@ function show(node) {
   updateNotice();
 }
 
+let noticeTimer = null;
+
 function updateNotice() {
   const node = document.getElementById("notice");
   if (!node) return;
-  node.className = "banner " + (state.noteType === "error" ? "error" : "success");
+  if (noticeTimer && typeof clearTimeout === "function") clearTimeout(noticeTimer);
+  noticeTimer = null;
+  const error = state.noteType === "error";
+  node.className = "banner " + (error ? "error" : "success");
+  node.setAttribute("role", error ? "alert" : "status");
+  node.setAttribute("data-dismissable", state.note ? "true" : "false");
   node.replaceChildren(...(state.note ? botNodes(state.note).map((part) =>
     typeof part === "string" ? document.createTextNode(part) : part) : []));
+  node.onclick = state.note ? () => { state.note = null; updateNotice(); } : null;
+  /* Ошибка остаётся: её нужно прочитать. */
+  if (state.note && !error && typeof setTimeout === "function") {
+    noticeTimer = setTimeout(() => { state.note = null; updateNotice(); }, 6000);
+  }
 }
 
 function notify(message, type) {
@@ -91,11 +103,12 @@ function timeOf(iso) {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString();
+  /* Локальная полная дата читается хуже «05.12, 14:32». */
+  return date.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 function moneyOf(value) {
-  /* Деньги из API — десятичная строка; здесь только вывод, без арифметики. */
+  /* Деньги из API — строка: здесь только вывод. */
   if (value === null || value === undefined) return "";
   const text = String(value);
   const parts = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(text);
@@ -106,8 +119,7 @@ function moneyOf(value) {
 }
 
 function botNodes(text) {
-  /* Текст бота — HTML с подмножеством тегов. innerHTML не используем: в строке бывают
-     имена поставщиков и клиентов, поэтому узлы собираем сами, теги — белый список. */
+  /* innerHTML запрещён: в строке бывают чужие имена, теги — белый список. */
   const source = String(text === null || text === undefined ? "" : text);
   const parts = source.split(/(<\/?[biuc]\b[^>]*>|<br\s*\/?>)/gi);
   const nodes = [];
@@ -140,25 +152,32 @@ function botNodes(text) {
 }
 
 function confOf(value) {
-  /* REAL в БД — float32: без округления экран показывает 0.9300000071525574. */
+  /* REAL в БД — float32: без округления видно 0.9300000071525574. */
   if (value === null || value === undefined || value === "") return "";
   const num = Number(value);
   return Number.isFinite(num) ? num.toFixed(2) : String(value);
 }
 
-function screenNode(title, body, actions) {
+function screenNode(title, body, actions, cls) {
   const kids = Array.isArray(body) ? body : [body];
-  return h("section", {}, [
-    h("header", { class: "screen-header" }, [
-      h("div", {}, [
-        h("p", { class: "eyebrow", text: U(state.me.role === "owner" ? "role_owner" : "role_employee") }),
-        h("h1", { class: "title", tabindex: "-1", text: title }),
+  const ready = Boolean(state.me);
+  return h("section", { class: cls }, [
+    h("div", { class: "screen-top" }, [
+      h("header", { class: "screen-header" }, [
+        h("div", {}, [
+          ready ? h("p", { class: "eyebrow", text: U(state.me.role === "owner" ? "role_owner" : "role_employee") }) : null,
+          h("h1", { class: "title", tabindex: "-1", text: title }),
+        ]),
+        ready ? button(L("refresh"), "ghost", () => { if (!state.busy) render(); }) : null,
       ]),
-      button(L("refresh"), "ghost", () => { if (!state.busy) render(); }),
+      actions && actions.length ? h("div", { class: "actions" }, actions) : null,
     ]),
-    actions && actions.length ? h("div", { class: "actions" }, actions) : null,
     h("div", { class: "body" }, kids),
   ]);
+}
+
+function skeletonNode() {
+  return h("div", { class: "skeleton", "aria-hidden": "true" }, [h("i"), h("i"), h("i"), h("i")]);
 }
 
 function sectionTitle(text) {
@@ -173,6 +192,7 @@ function input(type, value, onInput) {
   const node = h("input", { class: "input", type: type, value: value === undefined ? "" : value });
   node.addEventListener("input", () => {
     markDirty();
+    node.removeAttribute("aria-invalid");
     if (onInput) onInput(node.value);
   });
   return node;
@@ -182,6 +202,7 @@ function area(value, onInput) {
   const node = h("textarea", { text: value || "" });
   node.addEventListener("input", () => {
     markDirty();
+    node.removeAttribute("aria-invalid");
     if (onInput) onInput(node.value);
   });
   return node;
@@ -243,21 +264,38 @@ function stableKey(draft, payload) {
   return draft.dedupeKey;
 }
 
-function positiveId(value) {
-  if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) throw new Error(U("invalid_id"));
+/* Ошибка уже в полосе role="alert"; связываем её с контролом. */
+function invalid(control, message) {
+  if (control) {
+    control.setAttribute("aria-invalid", "true");
+    control.setAttribute("aria-describedby", "notice");
+  }
+  throw new Error(message);
+}
+
+function positiveId(value, control) {
+  if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+    return invalid(control, U("invalid_id"));
+  }
   return Number(value);
 }
 
-function decimalValue(value) {
+function decimalValue(value, control) {
   const normalized = String(value).trim().replace(",", ".");
-  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized) || !/[1-9]/.test(normalized)) throw new Error(U("invalid_price"));
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized) || !/[1-9]/.test(normalized)) {
+    return invalid(control, U("invalid_price"));
+  }
   return normalized;
 }
 
-function humanStatus(value) {
-  const key = "status_" + value;
+/* Неизвестный ключ остаётся как есть. */
+function humanize(prefix, value) {
+  const key = prefix + value;
   return U(key) === key ? String(value || U("unknown")) : U(key);
 }
+
+function humanStatus(value) { return humanize("status_", value); }
+function kindOf(value) { return humanize("kind_", value); }
 
 function activeItems(data) {
   return (data.items || []).filter((item) => item.active !== false);
@@ -267,7 +305,7 @@ function rfqEnabled() {
   return Boolean(state.me && ((state.me.flags && state.me.flags.supplier_rfq_enabled) || (state.me.nav || []).some((item) => item.key === "pending")));
 }
 
-/* ariaName короткий: подсказка остаётся видимой, но не раздувает имя кнопки для AT. */
+/* ariaName короткий: имя кнопки не раздуто. */
 function row(main, meta, onClick, ariaName, badge) {
   const props = { type: onClick ? "button" : null, class: "row", onClick: onClick };
   if (ariaName) props["aria-label"] = ariaName;
@@ -278,7 +316,7 @@ function row(main, meta, onClick, ariaName, badge) {
   ]);
 }
 
-/* Черновик формы живёт пока открыт тот же путь: ошибка сервера не стирает набранное. */
+/* Черновик живёт по пути: ошибка сервера не стирает набранное. */
 function draftFor(key, initial) {
   if (!state.form[key]) state.form[key] = initial;
   return state.form[key];
@@ -343,29 +381,41 @@ async function call(path, body, method) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
-  let response;
+  /* Без таймаута запрос держит aria-busy и кнопки. */
+  const aborter = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = aborter && typeof setTimeout === "function"
+    ? setTimeout(() => aborter.abort(), options.method === "GET" ? 20000 : 30000)
+    : null;
+  if (aborter) options.signal = aborter.signal;
   try {
-    response = await fetch("/miniapp" + path, options);
-  } catch (err) {
-    const failure = new Error(U(options.method === "GET" ? "network_error" : "network_action_error"));
-    failure.network = true;
-    throw failure;
+    let response;
+    try {
+      response = await fetch("/miniapp" + path, options);
+    } catch (err) {
+      const key = err && err.name === "AbortError" ? "timeout_error"
+        : options.method === "GET" ? "network_error" : "network_action_error";
+      const failure = new Error(U(key));
+      failure.network = true;
+      throw failure;
+    }
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch (err) {
+      payload = null;
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new DeniedError(detailOf(payload) || U("access_denied"));
+    }
+    if (!response.ok) {
+      const failure = new Error(detailOf(payload) || U("error"));
+      failure.status = response.status;
+      throw failure;
+    }
+    return payload;
+  } finally {
+    if (timer && typeof clearTimeout === "function") clearTimeout(timer);
   }
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch (err) {
-    payload = null;
-  }
-  if (response.status === 401 || response.status === 403) {
-    throw new DeniedError(detailOf(payload) || U("access_denied"));
-  }
-  if (!response.ok) {
-    const failure = new Error(detailOf(payload) || U("error"));
-    failure.status = response.status;
-    throw failure;
-  }
-  return payload;
 }
 
 const get = (path) => call(path, undefined, "GET");
@@ -396,22 +446,22 @@ async function run(action) {
 }
 
 /* ---------------------------------------------------------------- dialogs
-   window.prompt/confirm в Telegram Mini App не показываются: кнопка выглядела
-   мёртвой. Поэтому подтверждение идёт через popup моста, а без моста (обычный
-   браузер) — полосой поверх экрана. Русских строк здесь нет, приходят с сервера. */
+   prompt/confirm в Mini App не показываются: подтверждение — popup моста,
+   без моста — полосой поверх экрана. */
 
 let dialogSequence = 0;
 
 function inlineDialog(title, withInput, initial, resolve) {
   const previous = document.activeElement;
   const titleId = "dialog-title-" + (++dialogSequence);
-  const control = withInput ? h("input", { class: "input", type: "text", value: initial || "" }) : null;
+  /* Заголовок и есть подпись поля. */
+  const control = withInput ? h("input", { class: "input", type: "text", value: initial || "", "aria-labelledby": titleId }) : null;
   const cancel = button(U("dismiss"), "ghost", () => finish(null));
   cancel.autofocus = !withInput;
   const dialog = h("dialog", { class: "dialog", "aria-labelledby": titleId }, [
     h("form", { onSubmit: (event) => { event.preventDefault(); finish(withInput ? control.value : true); } }, [
       h("h2", { id: titleId, class: "dialogtext", text: title }),
-      control ? field(title, control) : null,
+      control ? h("div", { class: "field" }, [control]) : null,
       h("div", { class: "actions" }, [cancel, h("button", { type: "submit", class: "primary", text: U("ok") })]),
     ]),
   ]);
@@ -439,7 +489,7 @@ function popup(title, withInput, initial, resolve) {
       }, (buttonId) => resolve(buttonId === "ok" ? true : null));
       return;
     } catch (err) {
-      /* Старые клиенты используют нативный HTML dialog. */
+      /* Старые клиенты: нативный HTML dialog. */
     }
   }
   inlineDialog(title, withInput, initial, resolve);
@@ -458,9 +508,8 @@ const THEME_VARS = {
   link_color: "link",
   button_color: "button",
   button_text_color: "button-text",
-  section_bg_color: "surface",
   section_separator_color: "separator",
-  destructive_button_color: "danger",
+  destructive_text_color: "danger",
 };
 
 function applyTheme() {
@@ -472,6 +521,9 @@ function applyTheme() {
   });
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta && params.bg_color) meta.setAttribute("content", params.bg_color);
+  /* Родные виджеты берут тон из color-scheme. */
+  document.documentElement.style.colorScheme =
+    bridge && bridge.colorScheme === "dark" ? "dark" : "light";
 }
 
 function applyBridge() {
@@ -496,13 +548,13 @@ function applyBridge() {
 }
 
 function syncBackButton(path) {
-  if (!bridge || !bridge.BackButton) return;
+  if (!bridge || parseFloat(bridge.version || "99") < 6.1) return;
+  const bb = bridge.BackButton;
+  if (!bb) return;
   try {
-    if (path !== "/" + defaultScreen()) bridge.BackButton.show();
-    else bridge.BackButton.hide();
-  } catch (err) {
-    /* ignored */
-  }
+    if (path !== "/" + defaultScreen()) bb.show();
+    else bb.hide();
+  } catch (err) {}
 }
 
 /* ---------------------------------------------------------------- router */
@@ -536,7 +588,7 @@ async function go(path, note, fromHash) {
     }
     if (location.hash !== "#" + path) history.pushState(null, "", "#" + path);
     acceptedPath = path;
-    // Список и сама беседа приносят свежие счётчики в своём ответе — не дублируем запрос.
+    // Свежие счётчики приходят в ответе списка и беседы — не дублируем запрос.
     if (path.indexOf("/conversations") !== 0) refreshUnread();
     notify(note === undefined ? null : note);
     await render();
@@ -576,7 +628,7 @@ function badgeText(count) {
   return count > 99 ? "99+" : String(count);
 }
 
-/* Бейдж «новые сообщения» — личная метка прочтения, поэтому счётчик свой у каждого. */
+/* Бейдж «новые сообщения» — личная метка. */
 function paintNavBadge() {
   buildNav();
   if (state.navActive) markActive(state.navActive);
@@ -592,7 +644,7 @@ async function refreshUnread() {
   paintNavBadge();
 }
 
-/* Мини-апп живёт во вкладке Telegram: счётчик обновляем на возврате, без таймера. */
+/* Мини-апп во вкладке Telegram: счётчик обновляем на возврате. */
 function wireUnreadRefresh() {
   if (typeof document.addEventListener !== "function") return;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshUnread(); });
@@ -612,19 +664,28 @@ async function render() {
       markActive(state.navActive);
       syncBackButton(renderPath);
       view.setAttribute("aria-busy", "true");
-      if (!view.firstChild) show(stateNode(U("loading")));
+      /* Костяк только при смене пути. */
+      if (!view.firstChild || view.getAttribute("data-path") !== renderPath) show(skeletonNode());
       try {
         await SCREENS[name](parts.slice(1));
       } catch (err) {
         if (renderPath === currentPath() && !renderPending) {
           notify((err && err.message) || U("error"), "error");
           // Не заменяем уже открытую форму при ошибке обновления.
-          if (view.getAttribute("data-path") !== renderPath) show(screenNode(U("error"), stateNode(U("retry_hint")), [
+          if (view.getAttribute("data-path") !== renderPath) show(screenNode(U("error_title"), stateNode(U("retry_hint")), [
             button(L("back"), "chip", () => go(parentPath(renderPath))),
           ]));
         }
       }
-      if (renderPath === currentPath() && !renderPending) view.setAttribute("data-path", renderPath);
+      if (renderPath === currentPath() && !renderPending) {
+        const changed = view.getAttribute("data-path") !== renderPath;
+        view.setAttribute("data-path", renderPath);
+        /* Фокус на заголовок: AT читает экран сначала. */
+        if (changed) {
+          const title = view.querySelector("h1.title");
+          if (title) title.focus();
+        }
+      }
       if (!state.busy) view.removeAttribute("aria-busy");
     }
     renderPath = "";
@@ -634,7 +695,22 @@ async function render() {
 
 function renderDenied(message) {
   navNode.hidden = true;
-  show(stateNode(message || U("access_denied")));
+  show(screenNode(U("denied_title"), h("div", { class: "card" }, [
+    stateNode(message || U("access_denied")),
+    stateNode(U("denied_help")),
+  ]), []));
+}
+
+async function loadPublicLabels() {
+  /* Подписи нужны до профиля: ошибка без сессии. */
+  if (state.ui) return;
+  try {
+    const data = await call("/labels", undefined, "GET");
+    state.labels = data.labels;
+    state.ui = data.ui;
+  } catch (err) {
+    /* Без связи остаются ключи — экран читается. */
+  }
 }
 
 /* -------------------------------------------------------------- screens */
@@ -668,34 +744,54 @@ async function screenMore() {
 }
 
 function sectionError(title, result) {
-  return h("div", { class: "card" }, [sectionTitle(title), h("p", { class: "error-text", text: result.reason.message || U("error") })]);
+  return h("div", { class: "section-error" }, [
+    h("span", { class: "b", text: title }),
+    h("span", { class: "meta", text: result.reason.message || U("error") }),
+  ]);
+}
+
+function stat(label, value, note) {
+  return h("div", { class: "stat" }, [
+    h("b", { text: String(value) }),
+    h("span", { text: label }),
+    note ? h("span", { text: note }) : null,
+  ]);
 }
 
 async function screenHome() {
   if (state.me.role !== "owner") return screenRequests([]);
   const results = await Promise.allSettled([
+    get("/stats"),
     get("/price/drafts?limit=25&offset=0"), get("/requests?scope=all&status=open&limit=100&offset=0"),
     get("/price/parser-status"), get("/dead-letters"),
   ]);
   const blocks = [];
-  const titles = [U("drafts"), U("needs_price"), U("parser"), L("dlq")];
+  const titles = [U("stats_title"), U("drafts"), U("needs_price"), U("parser"), L("dlq")];
   results.forEach((result, index) => {
     if (result.status === "rejected") { blocks.push(sectionError(titles[index], result)); return; }
     const data = result.value;
     if (index === 0) {
+      blocks.push(h("div", { class: "card stats" }, [sectionTitle(titles[index]),
+        h("div", { class: "stat-grid" }, [
+          stat(U("stat_chats"), data.chats_open), stat(U("stat_active"), data.requests_active),
+          stat(U("stat_closed"), data.requests_closed),
+          stat(U("stat_purchased"), moneyOf(data.purchase_amount), U("stat_deals") + ": " + data.deals_today),
+        ]),
+      ]));
+    } else if (index === 1) {
       const pending = (data.items || []).filter((item) => !["approved", "rejected", "published", "cancelled"].includes(item.status));
       blocks.push(h("div", { class: "card" }, [sectionTitle(titles[index]),
         h("p", { class: "meta", text: U("summary_window") }),
         listOrEmpty(pending.map((item) => row("#" + item.id, timeOf(item.created_at), () => go("/price/drafts/" + item.id))), U("empty")),
         button(U("all_drafts"), "chip", () => go("/price/drafts")),
       ]));
-    } else if (index === 1) {
+    } else if (index === 2) {
       const needing = (data.items || []).filter((item) => item.client_price === null || item.client_price === undefined);
       blocks.push(h("div", { class: "card" }, [sectionTitle(titles[index]),
         listOrEmpty(needing.slice(0, 8).map((item) => row(item.source_text, "#" + item.id, () => go("/requests/" + item.id))), U("empty")),
         button(U("nav_requests"), "chip", () => go("/requests")),
       ]));
-    } else if (index === 2) blocks.push(parserStatusCard(data));
+    } else if (index === 3) blocks.push(parserStatusCard(data));
     else blocks.push(h("div", { class: "card" }, [sectionTitle(titles[index]),
       row(U("queue_inbox"), String((data.inbox || []).length)), row(U("queue_outbox"), String((data.outbox || []).length)),
       button(U("open"), "chip", () => go("/dlq")),
@@ -860,13 +956,19 @@ function setPriceForm(request, suppliers) {
   const key = "/requests/" + request.id + "/setprice";
   const draft = draftFor(key, { price: "", supplier_id: "" });
   const options = suppliers.map((item) => ({ value: item.id, label: item.name }));
+  const price = input("text", draft.price, (value) => { draft.price = value; });
+  price.setAttribute("inputmode", "decimal");
+  price.setAttribute("aria-required", "true");
+  const supplier = picker(options, draft.supplier_id, (value) => { draft.supplier_id = value; });
   return formCard([
     sectionTitle(U("manual_price")),
-    field(U("purchase_price"), input("text", draft.price, (value) => { draft.price = value; })),
-    field(U("supplier"), picker(options, draft.supplier_id, (value) => { draft.supplier_id = value; })),
+    field(U("purchase_price"), price),
+    field(U("supplier"), supplier),
     !options.length ? h("p", { class: "error-text", text: U("no_suppliers") }) : null,
   ], U("apply"), async () => {
-    const data = await post("/requests/" + request.id + "/setprice", { price: decimalValue(draft.price), supplier_id: positiveId(draft.supplier_id) });
+    const data = await post("/requests/" + request.id + "/setprice", {
+      price: decimalValue(draft.price, price), supplier_id: positiveId(draft.supplier_id, supplier),
+    });
     markClean();
     dropDraft(key);
     await go("/requests/" + request.id, detailOf(data) || U("saved"));
@@ -883,22 +985,26 @@ function purchaseForm(request, data, suppliers) {
   });
   const purchasePrice = input("text", draft.final_price, (value) => { draft.final_price = value; });
   purchasePrice.setAttribute("inputmode", "decimal");
-  purchasePrice.setAttribute("required", "");
+  purchasePrice.setAttribute("aria-required", "true");
+  const qty = input("number", draft.purchased_qty, (value) => { draft.purchased_qty = value; });
+  const clientPrice = input("text", draft.client_unit_price, (value) => { draft.client_unit_price = value; });
+  clientPrice.setAttribute("inputmode", "decimal");
   const options = (suppliers || []).map((item) => ({ value: item.id, label: item.name }));
   if (context.supplier_id && !options.some((item) => String(item.value) === String(context.supplier_id))) options.unshift({ value: context.supplier_id, label: context.supplier_name || U("supplier") + " #" + context.supplier_id });
+  const supplier = picker([{ value: "", label: U("server_supplier") }, ...options], draft.supplier_id, (value) => { draft.supplier_id = value; });
   return formCard([
     sectionTitle(U("purchase_form")),
     h("p", { class: "meta", text: U("purchase_help") }),
     h("p", { class: "cardtext", text: U("client_snapshot") + ": " + (moneyOf(request.client_price) || U("not_set")) }),
-    field(U("supplier"), picker([{ value: "", label: U("server_supplier") }, ...options], draft.supplier_id, (value) => { draft.supplier_id = value; })),
-    field(U("purchased_qty_optional"), input("number", draft.purchased_qty, (value) => { draft.purchased_qty = value; })),
+    field(U("supplier"), supplier),
+    field(U("purchased_qty_optional"), qty),
     field(U("purchase_price_required"), purchasePrice),
-    field(U("client_price_optional"), input("text", draft.client_unit_price, (value) => { draft.client_unit_price = value; })),
+    field(U("client_price_optional"), clientPrice),
   ], U("record_purchase"), async () => {
-    const body = { final_price: decimalValue(draft.final_price) };
-    if (draft.client_unit_price.trim()) body.client_unit_price = decimalValue(draft.client_unit_price);
-    if (draft.purchased_qty.trim()) body.purchased_qty = positiveId(draft.purchased_qty);
-    if (draft.supplier_id) body.supplier_id = positiveId(draft.supplier_id);
+    const body = { final_price: decimalValue(draft.final_price, purchasePrice) };
+    if (draft.client_unit_price.trim()) body.client_unit_price = decimalValue(draft.client_unit_price, clientPrice);
+    if (draft.purchased_qty.trim()) body.purchased_qty = positiveId(draft.purchased_qty, qty);
+    if (draft.supplier_id) body.supplier_id = positiveId(draft.supplier_id, supplier);
     const summary = [U("confirm_deal"),
       U("qty") + ": " + (body.purchased_qty || U("from_request")),
       U("purchase_price") + ": " + (body.final_price ? moneyOf(body.final_price) : U("server_purchase_price")),
@@ -930,7 +1036,7 @@ async function requestAction(key, id) {
   if (key === "cancel") {
     dropDraft("/requests/" + id + "/setprice"); dropDraft("/requests/" + id + "/deal"); markClean();
   }
-  state.note = detailOf(data) || U("saved");
+  notify(detailOf(data) || U("saved"));
   await render();
 }
 
@@ -941,11 +1047,11 @@ async function screenNew() {
   const draft = draftFor("/new", { source_text: "", group_chat_id: "", employee_id: "" });
   const employees = owner ? activeItems(await get("/employees")) : [];
   if (owner && !employees.some((item) => String(item.id) === String(draft.employee_id))) draft.employee_id = employees.length ? String(employees[0].id) : "";
-  // Владелец выбирает группу из тех, что назначены выбранному сотруднику: иначе сотрудник не увидит переписку.
+  // Группы берутся из назначенных сотруднику: иначе он не увидит переписку.
   const groupData = owner ? (draft.employee_id ? await get("/employees/" + draft.employee_id + "/groups") : { items: [] }) : await get("/groups");
   const groups = activeItems(groupData).filter((item) => !owner || item.assigned);
   if (!groups.some((item) => String(item.chat_id) === String(draft.group_chat_id))) {
-    // Группу, открытую из беседы, не прячем молча: подсказываем, кому её назначить.
+    // Группу из беседы не прячем молча: подсказываем, кому её назначить.
     draft.group_unassigned = draft.group_chat_id ? String(draft.group_chat_id) : "";
     draft.group_chat_id = groups.length ? String(groups[0].chat_id) : "";
   } else {
@@ -955,15 +1061,19 @@ async function screenNew() {
   if (owner) blocks.push(field(U("employee"), picker(employees.map((item) => ({ value: item.id, label: item.name })), draft.employee_id, (value) => {
     draft.employee_id = value; draft.group_chat_id = ""; render();
   })));
-  blocks.push(field(U("client_group"), picker(groups.map((item) => ({ value: item.chat_id, label: item.title || String(item.chat_id) })), draft.group_chat_id, (value) => { draft.group_chat_id = value; })));
+  const group = picker(groups.map((item) => ({ value: item.chat_id, label: item.title || String(item.chat_id) })), draft.group_chat_id, (value) => { draft.group_chat_id = value; });
+  blocks.push(field(U("client_group"), group));
   if (!groups.length) blocks.push(h("p", { class: "error-text", text: U("no_groups") }));
   if (draft.group_unassigned) blocks.push(h("p", { class: "error-text", text: U("group_unassigned_hint") }));
   if (owner && !employees.length) blocks.push(h("p", { class: "error-text", text: U("no_employees") }));
-  blocks.push(field(U("source_text"), area(draft.source_text, (value) => { draft.source_text = value; })));
+  const source = area(draft.source_text, (value) => { draft.source_text = value; });
+  source.setAttribute("maxlength", "8000");
+  source.setAttribute("aria-required", "true");
+  blocks.push(field(U("source_text"), source));
   blocks.push(h("p", { class: "meta", text: U("new_request_help") }));
   show(screenNode(L("new_request"), formCard(blocks, U("create"), async () => {
-    if (!draft.source_text.trim()) throw new Error(U("required_field"));
-    if (!groups.some((item) => String(item.chat_id) === String(draft.group_chat_id))) throw new Error(U("group_required"));
+    if (!draft.source_text.trim()) return invalid(source, U("required_field"));
+    if (!groups.some((item) => String(item.chat_id) === String(draft.group_chat_id))) return invalid(group, U("group_required"));
     const body = { source_text: draft.source_text, group_chat_id: Number(draft.group_chat_id) };
     if (owner) body.employee_id = positiveId(draft.employee_id);
     body.idempotency_key = stableKey(draft, body);
@@ -981,13 +1091,19 @@ async function screenNew() {
 async function screenConversations(parts) {
   if (parts.length) return screenConversation(parts);
   const page = pageFor("conversations");
-  const data = await get("/conversations?limit=" + page.limit + "&offset=" + page.offset);
+  const shown = page.state === "closed" ? "closed" : "active";
+  const data = await get("/conversations?state=" + shown + "&limit=" + page.limit + "&offset=" + page.offset);
   state.unread = Number(data.unread_total) || 0;
   paintNavBadge();
+  const chips = h("div", { class: "pagination" }, [["active", U("chat_filter_active")], ["closed", U("chat_filter_closed")]].map((pair) => {
+    const chip = button(pair[1], "chip", () => { page.state = pair[0]; page.offset = 0; render(); });
+    chip.setAttribute("aria-pressed", shown === pair[0] ? "true" : "false");
+    return chip;
+  }));
   const rows = (data.items || []).map((item) => row(item.title || String(item.chat_id),
     metaLine([item.active === false ? U("inactive") : U("active"), item.message_count == null ? "" : U("messages") + ": " + item.message_count, timeOf(item.last_sent_at)]),
     () => go("/conversations/" + item.chat_id), undefined, Number(item.unread) > 0 ? badgeText(Number(item.unread)) : ""));
-  show(screenNode(L("conversations"), [listOrEmpty(rows, U("empty")), pager(page, data.has_more)], []));
+  show(screenNode(L("conversations"), [chips, listOrEmpty(rows, U("empty")), pager(page, data.has_more)], []));
 }
 
 function suggestedEmployeeOf(chat) {
@@ -995,20 +1111,13 @@ function suggestedEmployeeOf(chat) {
   return value === null || value === undefined ? "" : String(value);
 }
 
-/* «Заявка» из беседы: та же форма нового запроса, но группа и сотрудник уже выбраны. */
+/* «Заявка» из беседы: группа и сотрудник уже выбраны. */
 function newRequestFromChat(chat) {
   const draft = draftFor("/new", { source_text: "", group_chat_id: "", employee_id: "" });
   draft.group_chat_id = String(chat.chat_id);
   draft.employee_id = suggestedEmployeeOf(chat);
   draft.group_unassigned = "";
   go("/new");
-}
-
-function deliveryLabel(item) {
-  if (item.direction !== "outbound") return U("incoming");
-  const value = item.delivery_status || (item.delivered ? "delivered" : "uncertain");
-  const key = "delivery_" + value;
-  return U(key) === key ? U("delivery_uncertain") : U(key);
 }
 
 async function screenConversation(parts) {
@@ -1023,12 +1132,13 @@ async function screenConversation(parts) {
   const bubbles = messages.map((item) => h("article", { class: "bubble " + (item.direction === "outbound" ? "out" : "in") }, [
     h("strong", { class: "author", text: item.actor_name || item.author_name || (item.sender_telegram_id ? String(item.sender_telegram_id) : U("unknown_author")) }),
     h("p", { class: "cardtext", text: item.text }),
-    h("span", { class: "stamp", text: metaLine([timeOf(item.sent_at), deliveryLabel(item)]) }),
+    h("span", { class: "stamp", text: timeOf(item.sent_at) }),
   ]));
   const text = area(draft.text, (value) => { draft.text = value; });
+  text.setAttribute("maxlength", "4096");
   text.disabled = chat.active === false || draft.uncertain;
   async function sendMessage() {
-    if (!draft.text.trim()) throw new Error(U("required_field"));
+    if (!draft.text.trim()) return invalid(text, U("required_field"));
     if (draft.uncertain && !(await askConfirm(U("confirm_same_message_retry")))) return;
     const payload = { text: draft.text };
     payload.dedupe_key = stableKey(draft, payload);
@@ -1051,12 +1161,13 @@ async function screenConversation(parts) {
       throw err;
     }
   }
+  const feed = bubbles.length ? h("div", { class: "feed", "aria-label": U("messages") }, bubbles) : null;
   const blocks = [
     h("div", { class: "pagination" }, [
       button(U("older_messages"), "chip", () => { page.before = messages[0].id; render(); }, !data.has_more || !messages.length),
       button(U("latest_messages"), "chip", () => { page.before = null; render(); }, !page.before),
     ]),
-    bubbles.length ? h("div", { class: "feed", "aria-label": U("messages") }, bubbles) : stateNode(U("empty_conversation")),
+    feed || stateNode(U("empty_conversation")),
     chat.active === false ? h("p", { class: "banner error", text: U("chat_inactive") }) : null,
     draft.uncertain ? h("div", { class: "card warning" }, [h("p", { text: U("delivery_uncertain_help") }),
       button(U("check_delivery"), "chip", () => { page.before = null; render(); }),
@@ -1064,13 +1175,20 @@ async function screenConversation(parts) {
     ]) : null,
     formCard([field(U("message_text"), text)], U("send"), sendMessage, chat.active === false || draft.uncertain),
   ];
+  const closed = chat.closed === true;
   show(screenNode(chat.title || U("chat") + " " + chatId, blocks, [
     button(L("new_request"), "primary", () => newRequestFromChat(chat)),
+    button(closed ? U("chat_reopen") : U("chat_close"), "chip", () => run(async () => {
+      if (!closed && !(await askConfirm(U("confirm_chat_close")))) return;
+      await patch(key, { closed: !closed }); notify(closed ? U("chat_reopened_ok") : U("chat_closed_ok")); await render();
+    })),
     button(L("back"), "ghost", () => go("/conversations")),
-  ]));
+  ], "chat"));
+  /* Лента открывается у последнего сообщения. */
+  if (feed && !page.before && feed.scrollHeight) feed.scrollTop = feed.scrollHeight;
 }
 
-/* Метка прочтения личная: сбрасываем её только что открыли свежую страницу. */
+/* Метка прочтения личная: сбрасываем на свежей странице. */
 function markConversationRead(key) {
   post(key + "/read").then(refreshUnread).catch(() => {});
 }
@@ -1099,7 +1217,7 @@ async function screenPending() {
             const preview = await get("/requests/" + requestId);
             if (!(await askConfirm(U("confirm_bind") + "\n#" + requestId + " " + preview.request.source_text))) return;
             const payload = await post("/pending-items/" + item.id + "/bind", { request_id: requestId });
-            state.note = detailOf(payload) || U("saved");
+            notify(detailOf(payload) || U("saved"));
             await render();
           })
         ),
@@ -1107,7 +1225,7 @@ async function screenPending() {
           run(async () => {
             if (!(await askConfirm(U("confirm_ignore")))) return;
             const payload = await post("/pending-items/" + item.id + "/ignore");
-            state.note = detailOf(payload);
+            notify(detailOf(payload));
             await render();
           })
         ),
@@ -1290,7 +1408,7 @@ async function screenPriceSources() {
   const blocks = [];
   const titles = [U("parser"), U("publish_channels"), U("parser_channels"), U("supplier_bots")];
   const suppliers = results[4].status === "fulfilled" ? activeItems(results[4].value) : [];
-  /* «Собрать актуальный прайс» — одна кнопка, и относится она к каналам. */
+  /* «Собрать актуальный прайс» — одна кнопка. */
   function buildPriceButton() {
     return button(U("run_morning"), "primary", () => run(async () => {
       if (!(await askConfirm(U("confirm_build_price")))) return;
@@ -1300,7 +1418,7 @@ async function screenPriceSources() {
   }
   results.slice(0, 4).forEach((result, index) => {
     if (result.status === "rejected") {
-      // Список каналов мог упасть, а сбор прайса — нет: кнопка остаётся на месте.
+      // Список каналов мог упасть, а сбор — нет: кнопка остаётся.
       blocks.push(sectionError(titles[index], result));
       if (index === 2) blocks.push(buildPriceButton());
       return;
@@ -1351,7 +1469,7 @@ async function screenPriceSources() {
         await post("/price/channels", { channel: draft.channel.trim() });
         draft.channel = ""; syncSourceDirty(); notify(U("saved")); await render();
       }));
-      // Сбор прайса относится к каналам: кнопка живёт там, где список связанных каналов.
+      // Сбор прайса — про каналы: кнопка живёт рядом со списком каналов.
       blocks.push(buildPriceButton());
     } else if (index === 3) {
       if (data.disabled) blocks.push(h("p", { class: "banner warning", text: U(data.local_only ? "supplier_bots_ingest_off" : "supplier_bots_disabled") }));
@@ -1580,16 +1698,16 @@ async function screenDlq() {
           h("div", { class: "row" }, [
             h("span", {
               class: "main",
-              text: metaLine([item.id, item.kind, item.status, item.attempts]),
+              text: metaLine([item.id, kindOf(item.kind), humanStatus(item.status)]),
             }),
-            h("span", { class: "meta", text: metaLine([item.last_error, timeOf(item.created_at)]) }),
+            h("span", { class: "meta", text: metaLine([item.last_error, U("queue_attempts") + ": " + (item.attempts ?? 0), timeOf(item.created_at)]) }),
             button(L("retry"), "chip", () =>
               run(async () => {
                 if (queue === "outbox" && !(await askConfirm(U("confirm_replay")))) return;
                 const payload = await post("/dead-letters/" + queue + "/" + item.id + "/replay", {
                   confirmed: queue === "outbox",
                 });
-                state.note = detailOf(payload);
+                notify(detailOf(payload));
                 await render();
               })
             ),
@@ -1597,7 +1715,7 @@ async function screenDlq() {
               run(async () => {
                 if (!(await askConfirm(U("confirm_close_dlq")))) return;
                 const payload = await post("/dead-letters/" + queue + "/" + item.id + "/close", {});
-                state.note = detailOf(payload);
+                notify(detailOf(payload));
                 await render();
               })
             ),
@@ -1609,7 +1727,8 @@ async function screenDlq() {
   show(
     screenNode(
       L("dlq"),
-      [section(U("queue_inbox"), data.inbox, "inbox"), section(U("queue_outbox"), data.outbox, "outbox")],
+      [h("p", { class: "meta", text: U("dlq_help") }),
+        section(U("queue_inbox"), data.inbox, "inbox"), section(U("queue_outbox"), data.outbox, "outbox")],
       []
     )
   );
@@ -1617,13 +1736,14 @@ async function screenDlq() {
 
 async function screenBusiness() {
   const data = await get("/business");
-  const rows = data.items.map((item) =>
+  /* business_connection_id — технический id. */
+  const rows = (data.items || []).map((item) =>
     row(
       metaLine([item.tg_user_id, item.can_reply ? U("ready") : U("not_ready")]),
-      metaLine([item.business_connection_id, timeOf(item.created_at)])
+      timeOf(item.created_at)
     )
   );
-  show(screenNode(L("business"), listOrEmpty(rows, U("empty")), []));
+  show(screenNode(L("business"), [h("p", { class: "meta", text: U("business_help") }), listOrEmpty(rows, U("empty"))], []));
 }
 
 /* ------------------------------------------------------------------ boot */
@@ -1644,11 +1764,14 @@ async function boot() {
       state.me = await call("/session", { init_data: raw }, "POST");
     } else {
       // Повторный вход по cookie: подписанных данных в URL нет, но сессия жива.
-      // Фразу об отказе формулирует сервер: без валидной сессии показываем его же 403.
+      // Фразу об отказе формулирует сервер: без сессии показываем его 403.
       state.me = await get("/me");
     }
   } catch (err) {
-    renderDenied(err instanceof DeniedError ? err.message || U("access_denied") : U("error"));
+    await loadPublicLabels();
+    renderDenied(err instanceof DeniedError
+      ? err.message || U("access_denied")
+      : U(err.network ? "network_error" : "error"));
     return;
   }
   buildNav();

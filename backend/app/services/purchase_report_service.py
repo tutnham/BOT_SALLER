@@ -102,6 +102,30 @@ async def _load_deals_in_range(
     return list(result.scalars().all())
 
 
+async def purchase_totals_for_day(
+    session: AsyncSession,
+    *,
+    day: date | None = None,
+) -> tuple[int, Decimal]:
+    """Сделки выкупа и их сумма за конкретный локальный день.
+
+    Границы дня и формула суммы — те же, что у печатного отчёта: цифра на экране
+    и строка в группе обязаны сходиться, а не расходиться двумя разными SQL.
+    """
+    settings = get_settings()
+    target = day or datetime.now(UTC).astimezone(ZoneInfo(settings.tz)).date()
+    start, end = _day_bounds(target, settings.tz)
+    deals = await _load_deals_in_range(session, start=start, end=end)
+    total = sum(
+        (
+            (deal.final_price or Decimal("0")) * Decimal(deal.purchased_qty or 1)
+            for deal in deals
+        ),
+        Decimal("0"),
+    )
+    return len(deals), total
+
+
 def _margin_total(deal: Deal) -> Decimal | None:
     if deal.final_price is None or deal.client_unit_price is None:
         return None

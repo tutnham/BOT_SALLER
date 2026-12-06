@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -11,8 +12,9 @@ from app.db.unit_of_work import commit_or_flush
 from app.miniapp.deps import SessionDep, Staff
 from app.miniapp.principal import log_action
 from app.miniapp.readmodel import employee_group_chat_ids, suggested_employee_id
-from app.miniapp.schemas import ReplyIn
+from app.miniapp.schemas import ChatStateIn, ReplyIn
 from app.miniapp.serialize import stamp, transcript_row
+from app.services.audit_service import record_admin_mutation
 from app.services.client_transcript_service import (
     ConversationUnavailable,
     ReplyConflict,
@@ -42,6 +44,7 @@ async def _require_chat(
     chat_id: int,
     *,
     sending: bool = False,
+    lock: bool = False,
 ) -> ClientGroup:
     allowed = await _allowed_chats(principal, session)
     if allowed is not None and chat_id not in allowed:
@@ -54,7 +57,7 @@ async def _require_chat(
                 "Доступ выдаёт владелец в разделе «Сотрудники»."
             ),
         )
-    group = await get_client_group(session, chat_id)
+    group = await get_client_group(session, chat_id, lock=lock)
     if group is None:
         raise HTTPException(status_code=404, detail="Клиентская беседа не найдена.")
     if sending and not group.active:
@@ -70,6 +73,7 @@ async def conversations(
     session: SessionDep,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    state: str = Query(default="all", pattern="^(active|closed|all)$"),
 ) -> dict[str, Any]:
     allowed = await _allowed_chats(principal, session)
     rows = await list_conversations(
@@ -77,6 +81,9 @@ async def conversations(
         limit=limit + 1,
         offset=offset,
         allowed_chat_ids=allowed,
+        # Фильтр только для ленты: бейдж ниже считает только активные беседы,
+        # чтобы завершённая не крутила счётчик вкладки.
+        closed=None if state == "all" else state == "closed",
     )
     has_more = len(rows) > limit
     rows = rows[:limit]
@@ -97,6 +104,7 @@ async def conversations(
                 "chat_id": row.chat_id,
                 "title": row.title,
                 "active": row.active,
+                "closed": row.closed,
                 "message_count": row.message_count,
                 "unread": int(unread_map.get(row.chat_id, 0)),
                 "last_text": row.last_text,
@@ -137,6 +145,42 @@ async def conversations_unread(
     }
 
 
+@router.patch("/conversations/{chat_id}")
+async def set_chat_state(
+    chat_id: int,
+    payload: ChatStateIn,
+    principal: Staff,
+    session: SessionDep,
+) -> dict[str, Any]:
+    """Завершить беседу или вернуть её в активные.
+
+    Пишет ``closed_at`` — признак ленты мини-аппа: беседа уходит из активных,
+    бейдж вкладки её не считает. Клиентская группа остаётся активной для бота:
+    чтение и отправка работают, входящее сообщение клиента возвращает беседу,
+    а ``active`` (выключатель группы для бота) здесь не меняется.
+    """
+    group = await _require_chat(principal, session, chat_id, lock=True)
+    was_closed = group.closed_at is not None
+    if was_closed == payload.closed:
+        return {"chat_id": int(group.chat_id), "closed": bool(payload.closed)}
+    group.closed_at = datetime.now(UTC) if payload.closed else None
+    await record_admin_mutation(
+        session,
+        action="miniapp_chat_state",
+        entity_type="client_group",
+        entity_id=str(chat_id),
+        actor_telegram_id=int(principal.tg_id),
+        previous_state={"closed": was_closed},
+        new_state={"closed": bool(payload.closed)},
+    )
+    await commit_or_flush(session)
+    log_action(
+        principal,
+        f"{'chat_close' if payload.closed else 'chat_reopen'} chat_id={chat_id}",
+    )
+    return {"chat_id": int(group.chat_id), "closed": bool(payload.closed)}
+
+
 @router.get("/conversations/{chat_id}/messages")
 async def conversation_messages(
     chat_id: int,
@@ -160,6 +204,7 @@ async def conversation_messages(
             "chat_id": group.chat_id,
             "title": group.title or "",
             "active": group.active,
+            "closed": group.closed_at is not None,
             "suggested_employee_id": chat_employee_id,
         },
     }

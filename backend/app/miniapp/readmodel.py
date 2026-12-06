@@ -41,7 +41,7 @@ async def employee_group_chat_ids(session: AsyncSession, employee_id: int) -> se
 
 async def suggested_employee_id(session: AsyncSession, chat_id: int) -> int | None:
     """Активный сотрудник, которому назначена беседа: заявка открывается предвыбранной."""
-    return await session.scalar(
+    assigned = await session.scalar(
         select(ClientGroupAssignment.employee_id)
         .join(Employee, Employee.id == ClientGroupAssignment.employee_id)
         .join(ClientGroup, ClientGroup.id == ClientGroupAssignment.client_group_id)
@@ -49,6 +49,7 @@ async def suggested_employee_id(session: AsyncSession, chat_id: int) -> int | No
         .order_by(ClientGroupAssignment.employee_id)
         .limit(1)
     )
+    return int(assigned) if assigned is not None else None
 
 
 async def request_quotes(session: AsyncSession, request_id: int) -> list[Quote]:

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, and_, func, select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +50,7 @@ class ClientGroupConversation:
     chat_id: int
     title: str
     active: bool
+    closed: bool
     message_count: int
     last_text: str | None
     last_sent_at: datetime | None
@@ -85,11 +86,16 @@ def client_groups_query() -> Select[tuple[ClientGroup]]:
     return select(ClientGroup).where(*client_group_scope_conditions())
 
 
-async def get_client_group(session: AsyncSession, chat_id: int) -> ClientGroup | None:
-    return await session.scalar(
+async def get_client_group(
+    session: AsyncSession, chat_id: int, *, lock: bool = False
+) -> ClientGroup | None:
+    stmt = (
         client_groups_query().where(ClientGroup.chat_id == chat_id)
         .execution_options(populate_existing=True)
     )
+    if lock:
+        stmt = stmt.with_for_update()
+    return await session.scalar(stmt)
 
 
 def _sent_at(message: dict[str, Any]) -> datetime:
@@ -144,6 +150,19 @@ async def record_client_group_message(
             group = await get_client_group(session, chat_id)
             if group is None:
                 return
+            # Живое сообщение клиента возвращает беседу в активные: архив ленты
+            # не должен прятать реальную активность. Условный UPDATE, а не чтение
+            # с последующей записью: PostgreSQL переоценивает условие после взятия
+            # блокировки строки, поэтому закрытие, закоммиченное в этом окне, не
+            # теряет возврат беседы.
+            await session.execute(
+                update(ClientGroup)
+                .where(
+                    ClientGroup.chat_id == chat_id,
+                    ClientGroup.closed_at.is_not(None),
+                )
+                .values(closed_at=None)
+            )
             from_user = message.get("from") or message.get("sender_chat") or {}
             from_id = from_user.get("id")
             stmt = insert(ClientGroupMessage).values(
@@ -446,14 +465,30 @@ async def list_conversations(
     limit: int = 50,
     offset: int = 0,
     allowed_chat_ids: set[int] | None = None,
+    closed: bool | None = None,
 ) -> list[ClientGroupConversation]:
+    """``closed`` фильтрует ленту по завершённости; ``None`` — и те и другие.
+
+    Завершённость — ``closed_at`` (признак ленты мини-аппа), а не ``active``
+    (kill-switch владельца для бота). По умолчанию ``None``: счётчики и старые
+    вызовы обязаны видеть все беседы, иначе фильтр случайно спрячет строки там,
+    где его не просили.
+    """
     stmt = client_groups_query()
     if allowed_chat_ids is not None:
         stmt = stmt.where(ClientGroup.chat_id.in_(allowed_chat_ids))
+    if closed is not None:
+        stmt = stmt.where(
+            ClientGroup.closed_at.is_not(None)
+            if closed
+            else ClientGroup.closed_at.is_(None)
+        )
     groups = list(
         (
             await session.scalars(
-                stmt.order_by(ClientGroup.active.desc(), ClientGroup.id.desc())
+                stmt.order_by(
+                    ClientGroup.closed_at.is_(None).desc(), ClientGroup.id.desc()
+                )
                 .offset(max(0, offset))
                 .limit(max(1, min(limit, 201)))
             )
@@ -504,6 +539,7 @@ async def list_conversations(
                 chat_id=int(group.chat_id),
                 title=group.title or "",
                 active=bool(group.active),
+                closed=group.closed_at is not None,
                 message_count=int(stat.message_count) if stat is not None else 0,
                 last_text=last.text if last is not None else None,
                 last_sent_at=last.sent_at if last is not None else None,
@@ -522,12 +558,15 @@ async def unread_by_chat(
     """Личные непрочитанные: входящие с id больше метки этого актора.
 
     Отдельный запрос, а не расширение ``list_conversations``: тот считает сводку
-    страницы, и его порядок с пагинацией покрыты тестами.
+    страницы, и его порядок с пагинацией покрыты тестами. Итог (второй элемент)
+    не считает завершённые беседы — бейдж вкладки показывает активную работу;
+    per-chat счётчик завершённой остаётся для строки под чипом «Завершённые».
     """
     marker = func.coalesce(ClientGroupRead.last_read_message_id, 0)
     stmt = (
         select(
             ClientGroupMessage.chat_id,
+            ClientGroup.closed_at,
             func.count()
             .filter(
                 ClientGroupMessage.direction == DIRECTION_INBOUND,
@@ -545,16 +584,22 @@ async def unread_by_chat(
             ),
         )
         .where(*client_group_scope_conditions())
-        .group_by(ClientGroupMessage.chat_id)
+        .group_by(ClientGroupMessage.chat_id, ClientGroup.closed_at)
     )
     if allowed_chat_ids is not None:
         stmt = stmt.where(ClientGroupMessage.chat_id.in_(allowed_chat_ids))
+    rows = (await session.execute(stmt)).all()
     counts = {
         int(row.chat_id): int(row.unread)
-        for row in (await session.execute(stmt)).all()
+        for row in rows
         if int(row.unread) > 0
     }
-    return counts, sum(counts.values())
+    total = sum(
+        int(row.unread)
+        for row in rows
+        if row.closed_at is None and int(row.unread) > 0
+    )
+    return counts, total
 
 
 async def mark_chat_read(

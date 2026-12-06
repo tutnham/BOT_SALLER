@@ -123,6 +123,10 @@ class ReplyIn(BaseModel):
     dedupe_key: str = Field(min_length=1, max_length=128)
 
 
+class ChatStateIn(BaseModel):
+    closed: bool
+
+
 class EmployeeIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     telegram_id: int

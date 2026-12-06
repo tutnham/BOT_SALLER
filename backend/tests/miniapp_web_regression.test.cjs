@@ -486,3 +486,124 @@ test("build price button survives a failed parser-channels list", async () => {
   await turn();
   assert.ok(f.requests.some((request) => request.url === "/miniapp/price/morning-price" && request.method === "POST"));
 });
+
+test("conversation screen pins its header and action row above the feed", async () => {
+  const f = fixture();
+  f.mockApi((url) => (url.endsWith("/read")
+    ? { last_read_message_id: 1 }
+    : { items: [], has_more: false, chat: { chat_id: -1, title: "Client", active: true } }));
+  f.evaluate("render = async () => {};");
+  await f.app.screenConversation(["-1"]);
+  const section = f.nodes.view.querySelectorAll("section")[0];
+  assert.match(section.className, /(^|\s)chat(\s|$)/);
+  const top = section.children[0];
+  assert.equal(top.className, "screen-top");
+  assert.deepEqual(top.children.map((node) => node.className), ["screen-header", "actions"]);
+  assert.equal(section.children[1].className, "body");
+});
+
+test("transcript stamps carry the send time and nothing else", async () => {
+  const f = fixture();
+  const items = [
+    { id: 1, direction: "outbound", text: "a", sent_at: "2026-12-03T06:36:00Z", delivery_status: "delivered" },
+    { id: 2, direction: "outbound", text: "b", sent_at: "2026-12-03T06:37:00Z", delivery_status: "uncertain" },
+    { id: 3, direction: "inbound", text: "c", sent_at: "2026-12-03T06:38:00Z" },
+  ];
+  f.mockApi((url) => (url.endsWith("/read")
+    ? { last_read_message_id: 3 }
+    : { items, has_more: false, chat: { chat_id: -1, title: "Client", active: true } }));
+  f.evaluate("render = async () => {};");
+  await f.app.screenConversation(["-1"]);
+  const stamps = f.nodes.view.querySelectorAll("span").filter((node) => node.className === "stamp");
+  assert.equal(stamps.length, 3);
+  stamps.forEach((node) => assert.match(node.textContent, /^\d{2}\.\d{2}, \d{2}:\d{2}$/));
+});
+
+const overviewApi = (stats) => (url) => {
+  if (url === "/stats") { if (!stats) throw new Error("stats offline"); return stats; }
+  if (url.startsWith("/price/drafts")) return { items: [] };
+  if (url.startsWith("/requests")) return { items: [] };
+  if (url === "/price/parser-status") return { ready: true, stale: false, details: {} };
+  if (url === "/dead-letters") return { inbox: [], outbox: [] };
+  throw new Error("unexpected " + url);
+};
+
+test("owner overview opens with the day summary taken from /stats", async () => {
+  const f = fixture();
+  f.app.state.me.role = "owner";
+  f.mockApi(overviewApi({
+    chats_open: 3, requests_active: 4, requests_closed: 5, deals_today: 2, purchase_amount: "12500.50",
+  }));
+  await f.app.SCREENS.home();
+  const grid = f.nodes.view.querySelector(".summary-grid");
+  const card = f.nodes.view.querySelector(".stats");
+  assert.equal(grid.children[0], card);
+  const tiles = card.querySelectorAll(".stat");
+  assert.equal(tiles.length, 4);
+  assert.deepEqual(tiles.map((tile) => tile.children[0].textContent), ["3", "4", "5", "12 500,50 ₽"]);
+  assert.deepEqual(tiles.map((tile) => tile.children[1].textContent),
+    [labels.stat_chats, labels.stat_active, labels.stat_closed, labels.stat_purchased]);
+  assert.equal(tiles[3].children[2].textContent, labels.stat_deals + ": 2");
+});
+
+test("a failed day summary isolates its error and keeps the other cards", async () => {
+  const f = fixture();
+  f.app.state.me.role = "owner";
+  f.mockApi(overviewApi(null));
+  await f.app.SCREENS.home();
+  const errors = f.nodes.view.querySelectorAll(".section-error");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].children[0].textContent, labels.stats_title);
+  assert.equal(f.nodes.view.querySelectorAll(".card").length, 4);
+});
+
+const chatRow = (chatId) => ({
+  chat_id: chatId, title: "Клиент", message_count: 1, unread: 0, last_sent_at: null,
+});
+
+test("conversation list opens on active chats and the closed chip changes the query", async () => {
+  const f = fixture();
+  f.mockApi((url) => ({
+    items: [chatRow(-1001)],
+    has_more: false, unread_total: 0,
+  }));
+  f.evaluate("render = async () => {};");
+  await f.app.screenConversations([]);
+  assert.match(f.requests[0].url, /\/conversations\?state=active/);
+  assert.deepEqual(f.nodes.view.querySelectorAll("button")
+    .filter((node) => node.getAttribute("aria-pressed") === "true").map((node) => node.textContent),
+  [labels.chat_filter_active]);
+  const chip = f.nodes.view.querySelectorAll("button").find((node) => node.textContent === labels.chat_filter_closed);
+  await chip.dispatch("click");
+  await turn();
+  f.requests.length = 0;
+  await f.app.screenConversations([]);
+  assert.match(f.requests[0].url, /\/conversations\?state=closed/);
+  assert.match(f.nodes.view.textContent, /Клиент/);
+});
+
+test("closing a conversation PATCHes the chat and a closed one offers a return", async () => {
+  const f = fixture();
+  let isClosed = false;
+  f.mockApi((url, body, method) => {
+    if (method === "PATCH") { isClosed = body.closed; return { chat_id: -1001, closed: isClosed }; }
+    if (url.endsWith("/read")) return { last_read_message_id: 1 };
+    return { items: [], has_more: false, chat: { chat_id: -1001, title: "Клиент", active: true, closed: isClosed } };
+  });
+  f.evaluate("render = async () => {}; popup = (title, withInput, initial, resolve) => resolve(true);");
+  await f.app.screenConversation(["-1001"]);
+  const buttons = () => f.nodes.view.querySelectorAll("button");
+  await buttons().find((node) => node.textContent === labels.chat_close).dispatch("click");
+  await turn();
+  const closed = f.requests.find((request) => request.method === "PATCH");
+  assert.equal(closed.url, "/miniapp/conversations/-1001");
+  assert.deepEqual(closed.body, { closed: true });
+  assert.match(f.nodes.notice.textContent, new RegExp(labels.chat_closed_ok));
+  f.requests.length = 0;
+  await f.app.screenConversation(["-1001"]);
+  assert.equal(buttons().some((node) => node.textContent === labels.chat_close), false);
+  await buttons().find((node) => node.textContent === labels.chat_reopen).dispatch("click");
+  await turn();
+  assert.deepEqual(f.requests.find((request) => request.method === "PATCH").body, { closed: false });
+  assert.equal(isClosed, false);
+});

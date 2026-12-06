@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.models import (
     ChannelSkuPrice,
+    ClientGroup,
     MarkupRule,
     MessageKind,
     MessageOut,
@@ -300,6 +301,34 @@ async def test_latest_approval_wins_and_publication_is_idempotent(
     ).all()
     assert len(rows) == 1
     assert "99900" in rows[0].text
+
+
+@pytest.mark.asyncio
+async def test_publishing_price_reopens_a_closed_conversation(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    instant_answer_on: None,
+) -> None:
+    """Цена клиенту возвращает завершённую беседу в активные, а не пропадает в архиве."""
+    await _approved_draft(db_session, approved_at=datetime.now(UTC))
+    request = await _request(db_session, seed_employee.id, seed_group_chat_id)
+    group = ClientGroup(chat_id=seed_group_chat_id, title="Клиент", active=True)
+    db_session.add(group)
+    await db_session.flush()
+    group.closed_at = datetime.now(UTC)
+    await db_session.flush()
+
+    assert await publish_price_list_price(db_session, request=request) is True
+
+    await db_session.refresh(group)
+    assert group.closed_at is None
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
+    assert len(rows) == 1
 
 
 async def _seed_channel(

@@ -149,7 +149,12 @@ async def test_owner_grant_and_revoke_apply_to_existing_employee_cookie(
     ]
     assert list(await db_session.scalars(select(ClientGroupMessage.id))) == [reply_id]
     assert await db_session.scalar(select(func.count()).select_from(TelegramOutbox)) == 1
-    assert mock_telegram.sent == []
+    # Мини-апп зовёт тот же сервис, что и бот: группа клиента получает принятие и
+    # промах. Поставщику при выключенном RFQ не уходит ничего.
+    assert mock_telegram.sent == [
+        (chat_id, "Запрос принят", None),
+        (chat_id, "Цены в прайсе нет", None),
+    ]
     audits = await _assignment_audits(db_session, employee_id)
     assert len(audits) == 2
     assert [row.actor_telegram_id for row in audits] == [OWNER_TG_ID, OWNER_TG_ID]
@@ -357,7 +362,12 @@ async def test_owner_create_requires_selected_employee_but_not_group_assignment(
     assert submission.actor_telegram_id == OWNER_TG_ID
     assert submission.response_json["request_id"] == request_id
     assert (await miniapp_client.get("/miniapp/me")).json()["employee_id"] is None
-    assert mock_telegram.sent == []
+    # Принятие и промах уходят в группу клиента (то же правило, что у бота);
+    # ни одного сообщения поставщику при выключенном RFQ.
+    assert mock_telegram.sent == [
+        (chat_id, "Запрос принят", None),
+        (chat_id, "Цены в прайсе нет", None),
+    ]
 
 
 async def test_employee_supplier_picker_is_active_only_and_minimal_owner_keeps_details(
