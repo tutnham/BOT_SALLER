@@ -582,6 +582,18 @@ test("conversation list opens on active chats and the closed chip changes the qu
   assert.match(f.nodes.view.textContent, /Клиент/);
 });
 
+test("desktop window is fluid from 700px and the phone column stays fixed", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../app/miniapp/web/styles.css"), "utf8");
+  assert.equal(css.includes("68ch"), false);
+  assert.equal(css.includes("78ch"), false);
+  assert.equal(css.includes("min-width: 1024px"), false);
+  const desktop = css.slice(css.indexOf("@media (min-width: 700px)"));
+  assert.match(desktop, /\.view\s*\{[^}]*max-width:\s*none/);
+  assert.match(css, /@media \(max-width:\s*420px\)/);
+  const base = css.slice(0, css.indexOf("@media"));
+  assert.match(base, /\.nav\s*\{[^}]*position:\s*fixed/);
+});
+
 test("closing a conversation PATCHes the chat and a closed one offers a return", async () => {
   const f = fixture();
   let isClosed = false;
