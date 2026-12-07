@@ -2164,42 +2164,63 @@ async def rebuild_today_draft(
     )
 
 
-def format_regex_fallback_alert(posts: int, rows: int) -> str:
-    """Короткий алерт: посты с числами, строки резерва и что с ними стало."""
-    if rows:
-        tail = f"Строк резерва: {rows} — проверьте черновик до утверждения."
-    else:
-        tail = "Строк резерва: 0 — в черновик не попали."
-    return (
-        "[ALERT] LLM не отдал цены\n"
-        f"Постов с числами как цены: {posts}\n"
-        f"{tail}"
-    )
+def _draft_notified_key(draft_id: int) -> str:
+    return f"price_draft_notified:{draft_id}"
 
 
 async def report_parse_fallback(
     session: AsyncSession,
-    telegram: TelegramClientProtocol,
     parse_stats: ParseStats,
 ) -> None:
-    """Счётчики «в тексте цены есть, LLM молчит» + алерт (no silent failure)."""
+    """Счётчики «в тексте цены есть, LLM молчит». В чат это не пишем."""
     if not parse_stats.llm_empty_with_tokens:
         return
     await record_price_sanity_counters(session, parse_stats)
-    await alert_reasons(
-        session,
-        telegram,
-        [
-            Reason(
-                "llm_skipped_price_like_posts",
-                text=format_regex_fallback_alert(
-                    parse_stats.llm_empty_with_tokens,
-                    parse_stats.regex_fallback_rows,
-                ),
+
+
+async def remind_unapproved_price_draft(
+    session: AsyncSession,
+    telegram: TelegramClientProtocol,
+    *,
+    draft_id: int | None = None,
+) -> bool:
+    """Один раз сообщить, что черновик прайса ещё не утверждён."""
+    from app.services import app_settings_service
+
+    if draft_id is None:
+        draft_id = await session.scalar(
+            select(PriceListDraft.id)
+            .where(PriceListDraft.status == "pending")
+            .order_by(PriceListDraft.id.desc())
+            .limit(1)
+        )
+    if draft_id is None:
+        return False
+    key = _draft_notified_key(int(draft_id))
+    if await app_settings_service.get_setting(session, key) is not None:
+        return False
+    approval_chats = await resolve_price_draft_destinations(session)
+    if not approval_chats:
+        return False
+    message = render_template("price_draft_pending", draft_id=int(draft_id))
+    markup = _price_draft_keyboard(int(draft_id))
+    sent = 0
+    for chat_id in approval_chats:
+        try:
+            await telegram.send_message(int(chat_id), message, reply_markup=markup)
+            sent += 1
+        except TelegramSendError as exc:
+            logger.warning(
+                "Failed to remind pending draft_id={} chat_id={}: {}",
+                draft_id,
+                chat_id,
+                exc,
             )
-        ],
-        template="alert_regex_fallback",
-    )
+    if sent == 0:
+        return False
+    await app_settings_service.set_setting(session, key, datetime.now(UTC).isoformat())
+    await session.flush()
+    return True
 
 
 async def build_morning_price(
@@ -2210,7 +2231,7 @@ async def build_morning_price(
     settings = get_settings()
     stats = await ingest_channel_prices(session)
     parse_stats = await parse_pending_raw_prices(session)
-    await report_parse_fallback(session, telegram, parse_stats)
+    await report_parse_fallback(session, parse_stats)
     aggregated = await aggregate_today(session)
     rules = await load_rules(session)
     unknown_rules = await collect_unknown_markup_products(session, aggregated, rules)
@@ -2254,7 +2275,7 @@ async def build_full_history_price(
     ingest = await ingest_latest_channel_prices(session, latest=MANUAL_PRICE_LATEST_POSTS)
     stats = ingest.stats
     parse_stats = await parse_raw_prices_for_ids(session, ingest.raw_price_ids)
-    await report_parse_fallback(session, telegram, parse_stats)
+    await report_parse_fallback(session, parse_stats)
     with_markup = settings.manual_price_use_markup
     aggregated = await aggregate_from_raw_price_ids(
         session,
@@ -2332,9 +2353,11 @@ async def notify_morning_price_draft(
         items_block=items_block,
     )
     markup = _price_draft_keyboard(draft_id)
+    sent = 0
     for chat_id in approval_chats:
         try:
             await telegram.send_message(int(chat_id), message, reply_markup=markup)
+            sent += 1
         except TelegramSendError as exc:
             logger.warning(
                 "Failed to notify approval chat_id={} for draft_id={}: {}",
@@ -2342,6 +2365,13 @@ async def notify_morning_price_draft(
                 draft_id,
                 exc,
             )
+    if sent:
+        from app.services import app_settings_service
+
+        await app_settings_service.set_setting(
+            session, _draft_notified_key(draft_id), datetime.now(UTC).isoformat()
+        )
+        await session.flush()
 
 
 async def approve_price_draft(

@@ -24,6 +24,7 @@ from app.services.price_service import (
     ingest_channel_prices,
     load_rules,
     parse_pending_raw_prices,
+    remind_unapproved_price_draft,
     report_parse_fallback,
     resolve_price_draft_destinations,
 )
@@ -144,7 +145,8 @@ async def run_price_sync(
 
     stats = await ingest_channel_prices(session)
     parse_stats = await parse_pending_raw_prices(session)
-    await report_parse_fallback(session, telegram, parse_stats)
+    await report_parse_fallback(session, parse_stats)
+    await remind_unapproved_price_draft(session, telegram)
     aggregated = await aggregate_today(session)
     rules = await load_rules(session)
     draft_items = build_draft_items(aggregated, rules, settings.default_markup)

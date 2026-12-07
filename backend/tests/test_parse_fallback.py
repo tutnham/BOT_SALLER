@@ -21,10 +21,10 @@ from app.services.price_service import (
     build_draft_items,
     build_morning_price,
     build_review_sources,
-    format_regex_fallback_alert,
     format_review_sources_lines,
     insert_raw_price,
     parse_pending_raw_prices,
+    remind_unapproved_price_draft,
     report_parse_fallback,
 )
 
@@ -153,34 +153,21 @@ async def test_fallback_row_aggregates_with_regex_flag(
     assert "⚠ без LLM" in lines
 
 
-def test_regex_fallback_alert_zero_rows_says_draft_missed() -> None:
-    text = format_regex_fallback_alert(2, 0)
-    assert text == (
-        "[ALERT] LLM не отдал цены\n"
-        "Постов с числами как цены: 2\n"
-        "Строк резерва: 0 — в черновик не попали."
-    )
-
-
 @pytest.mark.asyncio
-async def test_report_parse_fallback_alerts_and_counts(
+async def test_report_parse_fallback_counts_without_chat_alert(
     db_session: AsyncSession,
     mock_telegram,
 ) -> None:
     stats = ParseStats(inserted=2, llm_empty_with_tokens=3, regex_fallback_rows=2)
 
-    await report_parse_fallback(db_session, mock_telegram, stats)
+    await report_parse_fallback(db_session, stats)
 
-    texts = [text for _chat_id, text, _markup in mock_telegram.sent]
-    assert any(text == format_regex_fallback_alert(3, 2) for text in texts)
-    assert any("проверьте черновик" in text for text in texts)
-
+    assert mock_telegram.sent == []
     counts = await price_sanity_counts(db_session)
     assert counts["llm_skipped_price_like_posts"] == 3
     assert counts["regex_fallback_rows"] == 2
 
-    mock_telegram.sent.clear()
-    await report_parse_fallback(db_session, mock_telegram, stats)
+    await report_parse_fallback(db_session, stats)
     assert mock_telegram.sent == []
     counts = await price_sanity_counts(db_session)
     assert counts["llm_skipped_price_like_posts"] == 6
@@ -194,7 +181,6 @@ async def test_no_alert_without_fallback(
 ) -> None:
     await report_parse_fallback(
         db_session,
-        mock_telegram,
         ParseStats(inserted=5, llm_empty_with_tokens=0, regex_fallback_rows=0),
     )
     assert mock_telegram.sent == []
@@ -233,5 +219,22 @@ async def test_morning_price_builds_draft_from_fallback(
     assert draft is not None
     assert draft.review_sources[0]["source"] == "regex"
     texts = [text for _chat_id, text, _markup in mock_telegram.sent]
-    assert any("Постов с числами как цены: 1" in text for text in texts)
-    assert any("проверьте черновик" in text for text in texts)
+    assert not any("LLM не отдал цены" in text for text in texts)
+
+
+@pytest.mark.asyncio
+async def test_unapproved_draft_is_reminded_once(
+    db_session: AsyncSession,
+    mock_telegram,
+) -> None:
+    draft = PriceListDraft(items=[{"title": "iPhone", "our_price": "1"}], status="pending")
+    db_session.add(draft)
+    await db_session.flush()
+
+    assert await remind_unapproved_price_draft(db_session, mock_telegram) is True
+    texts = [text for _chat_id, text, _markup in mock_telegram.sent]
+    assert any(f"неутверждённый прайс #{draft.id}" in text for text in texts)
+
+    mock_telegram.sent.clear()
+    assert await remind_unapproved_price_draft(db_session, mock_telegram) is False
+    assert mock_telegram.sent == []

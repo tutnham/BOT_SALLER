@@ -336,6 +336,11 @@ TEMPLATES: dict[str, str] = {
         "стало {new_price} ₽"
     ),
     "price_received": "Прайс получен, обработаем при ближайшем утреннем прогоне",
+    "price_draft_pending": (
+        "Есть неутверждённый прайс #{draft_id}.\n"
+        "/approve_price {draft_id}\n"
+        "/reject_price {draft_id}"
+    ),
     "price_draft": (
         "Черновик прайса #{draft_id}\n\n"
         "{items_block}\n\n"
