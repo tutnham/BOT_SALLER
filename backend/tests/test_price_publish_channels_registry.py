@@ -35,7 +35,12 @@ async def test_add_rejects_chat_bot_cannot_see(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,
     seed_owner,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def _deny(ref: str) -> tuple[int, str]:
+        raise publish_channel_service.PublishChannelError("not_admin")
+
+    monkeypatch.setattr(publish_channel_service, "confirm_mtproto_admin", _deny)
     with pytest.raises(publish_channel_service.PublishChannelError):
         await publish_channel_service.add_publish_channel(
             db_session,
@@ -46,15 +51,18 @@ async def test_add_rejects_chat_bot_cannot_see(
     assert await _rows(db_session) == []
 
 
+async def _allow(ref: str) -> tuple[int, str]:
+    return int(ref), "Прайс клиента"
+
+
 @pytest.mark.asyncio
 async def test_add_rejects_duplicate(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,
     seed_owner,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mock_telegram.set_chat(
-        MANUAL_CHAT_ID, {"title": "Прайс клиента", "type": "channel"}
-    )
+    monkeypatch.setattr(publish_channel_service, "confirm_mtproto_admin", _allow)
     await publish_channel_service.add_publish_channel(
         db_session,
         telegram=mock_telegram,
@@ -73,10 +81,9 @@ async def test_toggle_and_delete_change_targets(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,
     seed_owner,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mock_telegram.set_chat(
-        MANUAL_CHAT_ID, {"title": "Прайс клиента", "type": "channel"}
-    )
+    monkeypatch.setattr(publish_channel_service, "confirm_mtproto_admin", _allow)
     row = await publish_channel_service.add_publish_channel(
         db_session,
         telegram=mock_telegram,
@@ -112,3 +119,15 @@ async def test_toggle_and_delete_change_targets(
         ).all()
     ]
     assert actions == ["publish_channel_add", "publish_channel_toggle", "publish_channel_delete"]
+
+
+def test_publish_add_button_fits_callback_limit() -> None:
+    """action ≤ 24 символов: иначе экран «Публикация прайса» падает до ответа."""
+    from pydantic import ValidationError
+
+    from app.telegram.keyboards import CallbackData, menu_button
+
+    button = menu_button("➕ Добавить канал", "pub_ch_add")
+    assert CallbackData.decode(button["callback_data"]) is not None
+    with pytest.raises(ValidationError):
+        menu_button("➕ Добавить канал", "publish_channel_add_start")

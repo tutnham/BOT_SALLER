@@ -15,7 +15,6 @@ from app.services.price_service import (
     ingest_channel_prices,
     reject_price_draft,
 )
-from app.telegram.client import TelegramSendError
 from tests.conftest import MockTelegramClient
 
 pytestmark = pytest.mark.acceptance
@@ -98,7 +97,14 @@ async def test_approve_is_idempotent_and_reject_does_not_publish(
 ) -> None:
     from app.config import get_settings
 
+    published: list[int] = []
+
+    async def _publish(chat_id: int, text: str, *, dedupe_key: str | None = None) -> int:
+        published.append(chat_id)
+        return 1
+
     monkeypatch.setattr(get_settings(), "price_publish_chat_ids", "424242")
+    monkeypatch.setattr("app.services.parser_client.send_price_as_userbot", _publish)
     draft = PriceListDraft(
         items=[{"title": "iPhone", "our_price": "1000.00", "sku_key": "iphone"}],
         status="pending",
@@ -120,7 +126,7 @@ async def test_approve_is_idempotent_and_reject_does_not_publish(
     )
     assert first == "approved"
     assert second == "already_processed"
-    assert len(mock_telegram.sent) == 1
+    assert published == [424242]
 
     rejected = PriceListDraft(
         items=[{"title": "iPhone", "our_price": "1000.00", "sku_key": "iphone"}],
@@ -145,14 +151,16 @@ async def test_one_failed_publish_chat_is_partial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.config import get_settings
+    from app.services.parser_client import ParserClientError
 
     monkeypatch.setattr(get_settings(), "price_publish_chat_ids", "1,2")
 
-    class _PartialTelegram:
-        async def send_message(self, chat_id: int, text: str, **_kwargs: object) -> int:
-            if chat_id == 2:
-                raise TelegramSendError("boom")
-            return 1
+    async def _publish(chat_id: int, text: str, *, dedupe_key: str | None = None) -> int:
+        if chat_id == 2:
+            raise ParserClientError("boom")
+        return 1
+
+    monkeypatch.setattr("app.services.parser_client.send_price_as_userbot", _publish)
 
     draft = PriceListDraft(
         items=[{"title": "iPhone", "our_price": "1000.00", "sku_key": "iphone"}],
@@ -164,7 +172,7 @@ async def test_one_failed_publish_chat_is_partial(
         db_session,
         draft_id=draft.id,
         employee_id=seed_employee.id,
-        telegram=_PartialTelegram(),  # type: ignore[arg-type]
+        telegram=None,  # type: ignore[arg-type]
     )
     assert outcome == "approved_partial"
 

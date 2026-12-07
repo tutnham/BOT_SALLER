@@ -8,7 +8,7 @@
 
 «Собранные цены» (Меню → Прайс; у сотрудника пункт внутри кнопки «Меню») открывает последний утверждённый прайс кнопками категорий. В категории только клиентская цена. Покупателю цена уходит только после «Утвердить» на черновике.
 
-Приём живых сообщений: `SUPPLIER_BOT_INGEST_ENABLED=true` на backend. `SUPPLIER_BOT_BUSINESS_CHANNEL_ENABLED` по умолчанию true. `SUPPLIER_BOT_AUTO_PUBLISH_ENABLED` остаётся false. Пассивный цикл парсера по-прежнему требует `SUPPLIER_BOT_FEED_ENABLED=true` на `tg-runtime`. Пока приём выключен, экран пишет, что лента не читается. Отдельную строку согласия вводить не нужно. Уникальность поставщика среди неархивных ботов — миграция парсера `0011_supplier_bot_active_supplier`.
+Приём живых сообщений: `SUPPLIER_BOT_INGEST_ENABLED=true` на backend. `SUPPLIER_BOT_BUSINESS_CHANNEL_ENABLED` по умолчанию true. `SUPPLIER_BOT_AUTO_PUBLISH_ENABLED` остаётся false. Пассивный цикл парсера по-прежнему требует `SUPPLIER_BOT_FEED_ENABLED=true` на `tg-runtime`. Пока приём выключен, экран пишет, что лента не читается. Отдельную строку согласия вводить не нужно. Уникальность поставщика среди неархивных ботов — миграция парсера `0011_supplier_bot_active_supplier`. Публикация прайса от этого же аккаунта — `0012_channel_publish` (`POST /publish/checks`, `POST /publish/messages`, исполняет `tg-runtime`).
 
 ## Когда источник можно включить
 

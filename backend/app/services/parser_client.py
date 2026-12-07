@@ -681,6 +681,44 @@ async def get_bot_collect(
     return payload
 
 
+async def _wait_publish_task(task_id: int, *, timeout_s: float) -> dict[str, Any]:
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        payload = await _request("GET", f"/publish/tasks/{task_id}")
+        if not isinstance(payload, dict):
+            raise ParserClientError("parser_invalid_json")
+        if payload.get("status") in {"processed", "failed"}:
+            return payload
+        if asyncio.get_running_loop().time() >= deadline:
+            raise ParserClientError("parser_publish_timeout")
+        await asyncio.sleep(0.4)
+
+
+async def wait_publish_check(ref: str) -> dict[str, Any]:
+    """Поставить проверку прав аккаунта парсера и дождаться результата."""
+    created = await _request("POST", "/publish/checks", json_body={"ref": ref})
+    if not isinstance(created, dict) or created.get("task_id") is None:
+        raise ParserClientError("parser_invalid_json")
+    return await _wait_publish_task(int(created["task_id"]), timeout_s=20)
+
+
+async def send_price_as_userbot(
+    chat_id: int, text: str, *, dedupe_key: str | None = None
+) -> int:
+    """Отправить HTML прайса от MTProto-аккаунта. Повтор с тем же ключом не дублирует пост."""
+    created = await _request(
+        "POST",
+        "/publish/messages",
+        json_body={"chat_id": chat_id, "text": text, "dedupe_key": dedupe_key},
+    )
+    if not isinstance(created, dict) or created.get("task_id") is None:
+        raise ParserClientError("parser_invalid_json")
+    result = await _wait_publish_task(int(created["task_id"]), timeout_s=40)
+    if result.get("status") != "processed" or not result.get("message_id"):
+        raise ParserClientError(str(result.get("error") or "publish_failed"))
+    return int(result["message_id"])
+
+
 async def cancel_bot_collect(
     collect_request_id: str,
     *,

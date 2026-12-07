@@ -57,6 +57,7 @@ class ParserTaskType(str, enum.Enum):
     resolve_channel = "resolve_channel"
     # B4: повторный backfill истории после сбоя при resolve канала
     backfill_channel = "backfill_channel"
+    channel_publish = "channel_publish"
 
 
 class ParserChannelStatus(str, enum.Enum):
@@ -269,6 +270,12 @@ class ParserTask(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+    target_ref: Mapped[str | None] = mapped_column(Text)
+    payload_text: Mapped[str | None] = mapped_column(Text)
+    dedupe_key: Mapped[str | None] = mapped_column(Text)
+    result_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    result_title: Mapped[str | None] = mapped_column(Text)
+    result_message_id: Mapped[int | None] = mapped_column(BigInteger)
 
     post: Mapped[ParserPost] = relationship(back_populates="tasks")
 

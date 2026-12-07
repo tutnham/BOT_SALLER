@@ -86,6 +86,26 @@ async def claim_next_task(session: AsyncSession) -> ParserTask | None:
         await session.flush()
         return task
 
+    publish_stmt = (
+        select(ParserTask)
+        .where(
+            ParserTask.status == ParserStatus.new,
+            ParserTask.task_type == ParserTaskType.channel_publish,
+            ParserTask.scheduled_at <= now,
+        )
+        .order_by(ParserTask.scheduled_at.asc())
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    result = await session.execute(publish_stmt)
+    task = result.scalar_one_or_none()
+    if task is not None:
+        task.status = ParserStatus.processing
+        task.last_attempt_at = now
+        task.attempts = (task.attempts or 0) + 1
+        await session.flush()
+        return task
+
     download_stmt = (
         select(ParserTask)
         .join(ParserPost, ParserPost.id == ParserTask.post_id)
@@ -499,6 +519,28 @@ async def process_download_media(
         await _fail_or_retry(session, task, post, f"{type(exc).__name__}:{exc}")
 
 
+async def process_channel_publish(session: AsyncSession, task: ParserTask, client: Any) -> None:
+    from app.mtproto.channel_publish import ChannelPublishError, run_channel_publish
+
+    try:
+        outcome = await run_channel_publish(
+            client, ref=task.target_ref or "", text=task.payload_text
+        )
+    except ChannelPublishError as exc:
+        task.status = ParserStatus.failed
+        task.error_text = exc.code
+        return
+    except Exception as exc:
+        await _fail_or_retry(session, task, None, f"{type(exc).__name__}:{exc}")
+        return
+    task.status = ParserStatus.processed
+    task.error_text = None
+    task.result_chat_id = int(outcome["chat_id"])
+    task.result_title = str(outcome["title"])
+    message_id = outcome.get("message_id")
+    task.result_message_id = int(message_id) if message_id else None
+
+
 async def _claim_next_task_id() -> int | None:
     factory = get_session_factory()
     async with factory() as session:
@@ -522,6 +564,8 @@ async def _process_claimed_task(task_id: int, client: Any) -> None:
             await process_backfill_channel(session, task, client)
         elif task.task_type == ParserTaskType.download_media:
             await process_download_media(session, task, client)
+        elif task.task_type == ParserTaskType.channel_publish:
+            await process_channel_publish(session, task, client)
         else:
             task.status = ParserStatus.failed
             task.error_text = f"unsupported_task_type:{task.task_type}"

@@ -1238,7 +1238,7 @@ async def _dispatch_callback(
         await _send_publish_channels(session, telegram, chat_id, message_id=message_id)
         return
 
-    if action == "publish_channel_add_start":
+    if action == "pub_ch_add":
         await admin_service.set_dialog(
             session,
             telegram_id=owner_id,
@@ -2324,7 +2324,7 @@ async def _send_publish_channels(
                 menu_button("Удалить", "publish_channel_delete", row.id),
             ]
         )
-    rows.append([menu_button("➕ Добавить канал", "publish_channel_add_start")])
+    rows.append([menu_button("➕ Добавить канал", "pub_ch_add")])
     rows.append(_back_row("price_hub"))
     text = render_template("admin_publish_channels", channels_block="\n".join(lines))
     if notice:
@@ -2989,18 +2989,16 @@ async def _handle_dialog_text(
         return "ok"
 
     if state == "await_publish_channel":
-        raw = text.strip().replace(" ", "")
+        raw = text.strip()
         await admin_service.clear_dialog(session, owner_id)
         detail = ""
-        channel_chat_id = int(raw) if raw.startswith("-") and raw[1:].isdigit() else 0
-        if channel_chat_id == 0:
-            detail = "нужен числовой ID канала вида -1001234567890"
+        if not raw:
+            detail = "нужен @username или числовой ID канала"
         else:
             try:
                 added = await publish_channel_service.add_publish_channel(
                     session,
-                    telegram=telegram,
-                    chat_id=channel_chat_id,
+                    ref=raw,
                     created_by_telegram_id=owner_id,
                 )
             except publish_channel_service.PublishChannelError as exc:

@@ -21,7 +21,33 @@ from app.telegram.client import TelegramClientProtocol
 
 
 class PublishChannelError(Exception):
-    """Канал нельзя добавить: бот его не видит или дубликат."""
+    """Канал нельзя добавить: аккаунт парсера не админ или дубликат."""
+
+
+def _publish_error_text(code: str) -> str:
+    if code == "not_admin":
+        return "Аккаунт парсера не администратор этого канала или не может писать."
+    if code == "not_channel":
+        return "Нужен канал или супергруппа, не личный чат."
+    if code == "parser_publish_timeout":
+        return "Аккаунт парсера не ответил. Проверьте, что tg-runtime запущен."
+    if code.startswith("parser_"):
+        return "Сервис парсера недоступен. Проверьте PARSER_API_URL и tg-runtime."
+    return code or "Не удалось проверить канал."
+
+
+async def confirm_mtproto_admin(ref: str) -> tuple[int, str]:
+    """Дождаться, пока tg-runtime подтвердит права аккаунта на канал."""
+    from app.services.parser_client import ParserClientError, wait_publish_check
+
+    try:
+        result = await wait_publish_check(ref.strip())
+    except ParserClientError as exc:
+        raise PublishChannelError(_publish_error_text(str(exc).split(":", 1)[0])) from exc
+    if result.get("status") != "processed" or result.get("chat_id") is None:
+        raise PublishChannelError(_publish_error_text(str(result.get("error") or "")))
+    title = str(result.get("title") or result["chat_id"])
+    return int(result["chat_id"]), title
 
 
 async def list_publish_channels(
@@ -62,27 +88,26 @@ async def resolve_publish_targets(session: AsyncSession) -> list[int]:
 async def add_publish_channel(
     session: AsyncSession,
     *,
-    telegram: TelegramClientProtocol,
-    chat_id: int,
+    telegram: TelegramClientProtocol | None = None,
+    chat_id: int | None = None,
+    ref: str | None = None,
     title: str | None = None,
     created_by_telegram_id: int | None = None,
 ) -> PricePublishChannel:
-    """Проверить доступ бота до записи: битый chat_id не должен попасть в реестр."""
+    """Проверить, что аккаунт парсера — админ канала, и записать цель."""
+    del telegram
+    handle = (ref or "").strip() or (str(chat_id) if chat_id is not None else "")
+    if not handle:
+        raise PublishChannelError("Укажите @username или числовой ID канала.")
+    resolved_id, resolved_title = await confirm_mtproto_admin(handle)
     existing = await session.scalar(
-        select(PricePublishChannel.id).where(PricePublishChannel.chat_id == int(chat_id))
+        select(PricePublishChannel.id).where(PricePublishChannel.chat_id == int(resolved_id))
     )
     if existing is not None:
         raise PublishChannelError("Этот канал уже в списке.")
-    info = await telegram.get_chat(int(chat_id))
-    if info is None:
-        raise PublishChannelError(
-            f"Бот не видит чат {chat_id}. Добавьте бота администратором канала."
-        )
-    if info.get("type") not in {"channel", "supergroup"}:
-        raise PublishChannelError("Нужен канал или супергруппа, не личный чат.")
     row = PricePublishChannel(
-        chat_id=int(chat_id),
-        title=title or str(info.get("title") or info.get("username") or chat_id),
+        chat_id=int(resolved_id),
+        title=title or resolved_title,
         source="manual",
         active=True,
         created_by_telegram_id=created_by_telegram_id,

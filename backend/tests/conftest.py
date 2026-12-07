@@ -330,6 +330,16 @@ def job_webhook_headers() -> dict[str, str]:
     return {"X-Webhook-Secret": WEBHOOK_SECRET}
 
 
+@pytest.fixture(autouse=True)
+def _stub_userbot_price_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Утверждение прайса в тестах не ходит в tg-runtime."""
+
+    async def _send(chat_id: int, text: str, *, dedupe_key: str | None = None) -> int:
+        return 1
+
+    monkeypatch.setattr("app.services.parser_client.send_price_as_userbot", _send)
+
+
 @pytest.fixture
 def mock_telegram() -> MockTelegramClient:
     return MockTelegramClient()

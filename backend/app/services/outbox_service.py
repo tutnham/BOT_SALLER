@@ -285,13 +285,28 @@ async def _deliver_outbox_row(
     )
     try:
         with outbox_delivery_context():
-            message_id = await telegram.send_message(
-                int(row.chat_id),
-                row.text,
-                parse_mode=row.parse_mode,
-                reply_markup=row.reply_markup,
-                business_connection_id=row.business_connection_id,
-            )
+            if row.kind == "price_publish":
+                from app.services.parser_client import (
+                    ParserClientError,
+                    send_price_as_userbot,
+                )
+
+                try:
+                    message_id = await send_price_as_userbot(
+                        int(row.chat_id),
+                        row.text,
+                        dedupe_key=row.dedupe_key,
+                    )
+                except ParserClientError as exc:
+                    raise TelegramSendError(str(exc)) from exc
+            else:
+                message_id = await telegram.send_message(
+                    int(row.chat_id),
+                    row.text,
+                    parse_mode=row.parse_mode,
+                    reply_markup=row.reply_markup,
+                    business_connection_id=row.business_connection_id,
+                )
         if protected and message_id <= 0:
             raise TelegramSendError("telegram_empty_send_result")
         if on_after_send is not None:

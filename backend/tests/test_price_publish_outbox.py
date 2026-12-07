@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import PriceListDraft, TelegramOutbox
+from app.db.models import PriceListDraft, PricePublishChannel, TelegramOutbox
 from app.services import publish_channel_service
 from app.services.price_service import approve_price_draft, price_publish_dedupe_key
 from tests.conftest import PRICE_PUBLISH_CHAT_ID, MockTelegramClient
@@ -24,12 +24,16 @@ ITEMS = [
 
 
 async def _add_channel(db_session: AsyncSession, mock_telegram: MockTelegramClient) -> None:
-    mock_telegram.set_chat(
-        MANUAL_CHAT_ID, {"title": "Прайс клиента", "type": "channel"}
+    del mock_telegram
+    db_session.add(
+        PricePublishChannel(
+            chat_id=MANUAL_CHAT_ID,
+            title="Прайс клиента",
+            source="manual",
+            active=True,
+        )
     )
-    await publish_channel_service.add_publish_channel(
-        db_session, telegram=mock_telegram, chat_id=MANUAL_CHAT_ID
-    )
+    await db_session.flush()
 
 
 async def _publish_rows(db_session: AsyncSession) -> list[TelegramOutbox]:
@@ -142,5 +146,9 @@ async def test_flag_off_keeps_direct_send_without_outbox(
 
     assert outcome == "approved"
     assert await _publish_rows(db_session) == []
-    published = [chat_id for chat_id, _, _ in mock_telegram.sent if chat_id in {PRICE_PUBLISH_CHAT_ID, MANUAL_CHAT_ID}]
-    assert sorted(published) == sorted([PRICE_PUBLISH_CHAT_ID, MANUAL_CHAT_ID])
+    published = [
+        chat_id
+        for chat_id, _, _ in mock_telegram.sent
+        if chat_id in {PRICE_PUBLISH_CHAT_ID, MANUAL_CHAT_ID}
+    ]
+    assert published == []
