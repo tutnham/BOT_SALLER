@@ -133,6 +133,55 @@ async def test_stale_approved_price_has_no_items(db_session: AsyncSession) -> No
 
 
 @pytest.mark.asyncio
+async def test_employee_collected_prices_show_markup(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+    seed_markup_rules,
+) -> None:
+    db_session.add(
+        PriceListDraft(
+            items=[
+                {
+                    "sku_key": "plain",
+                    "title": "iPhone 15 128",
+                    "our_price": "70000.00",
+                },
+                {
+                    "sku_key": "marked",
+                    "title": "iPhone 15 256",
+                    "our_price": "70500.00",
+                },
+            ],
+            review_sources=[
+                {"sku_key": "plain", "purchase": "70000.00", "markup": "0.00"},
+                {"sku_key": "marked", "purchase": "70000.00", "markup": "500.00"},
+            ],
+            status="approved",
+            approved_at=datetime.now(UTC),
+        )
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    await handle_employee_callback(
+        db_session,
+        {
+            "id": "cb-emp-markup",
+            "from": {"id": seed_employee.telegram_id},
+            "message": {
+                "message_id": 30,
+                "chat": {"id": seed_employee.telegram_id},
+            },
+            "data": CallbackData(namespace="emp", action="price_cat", arg=1).encode(),
+        },
+        telegram=telegram,
+    )
+    text = telegram.edited[0][2]
+    assert "iPhone 15 128 — 70 500 ₽" in text
+    assert "iPhone 15 256 — 70 500 ₽" in text
+    assert "71 000" not in text
+
+
+@pytest.mark.asyncio
 async def test_owner_and_employee_callbacks_use_own_namespace(
     db_session: AsyncSession,
     seed_owner: Owner,

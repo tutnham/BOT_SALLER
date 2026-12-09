@@ -1733,6 +1733,40 @@ def _category_code(arg: int) -> str | None:
     return None
 
 
+def _money(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value)).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None
+
+
+def collected_client_price(
+    item: dict[str, Any],
+    review: dict[str, Any] | None,
+    rules: list[Any],
+    default_markup: Decimal,
+) -> Decimal | None:
+    """Цена кнопки «Собранные цены»: с наценкой, если в прайсе её ещё нет."""
+    our = _money(item.get("our_price"))
+    if our is None:
+        return None
+    purchase = _money((review or {}).get("purchase"))
+    if purchase is None:
+        purchase = _money(item.get("purchase"))
+    stored = _money(review.get("markup")) if review else None
+    if (stored is not None and stored > 0) or (purchase is not None and our > purchase):
+        return our
+    base = purchase if purchase is not None else our
+    product = str(item.get("title") or "").strip() or {
+        "model": item.get("model"),
+        "storage": item.get("storage"),
+    }
+    markup = get_markup(product, rules, default=default_markup)
+    return (base + markup.markup).quantize(Decimal("0.01"))
+
+
 def client_price_lines_by_category(items: list[dict[str, Any]]) -> dict[str, list[str]]:
     """Клиентская цена по категории. Закуп и поставщик в строку не входят."""
     grouped: dict[str, list[str]] = {}
@@ -1906,7 +1940,24 @@ async def _present_collected_prices(
             message_id,
         )
         return
-    items = draft.items if isinstance(draft.items, list) else []
+    raw_items = draft.items if isinstance(draft.items, list) else []
+    review = draft.review_sources if isinstance(draft.review_sources, list) else []
+    review_by_sku = _rows_by_sku(review)
+    rules = await load_rules(session)
+    default_markup = get_settings().default_markup
+    items = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        price = collected_client_price(
+            item,
+            review_by_sku.get(str(item.get("sku_key") or "")),
+            rules,
+            default_markup,
+        )
+        if price is None:
+            continue
+        items.append({**item, "our_price": str(price)})
     grouped = client_price_lines_by_category(items)
     if not grouped:
         await _deliver_collected_view(
