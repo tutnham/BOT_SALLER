@@ -315,7 +315,7 @@ async def test_manual_full_history_job_draft_with_markup(
 
 
 @pytest.mark.asyncio
-async def test_manual_full_history_flag_off_keeps_price_without_markup(
+async def test_manual_full_history_keeps_markup_when_flag_off(
     db_session: AsyncSession,
     mock_telegram,
     mock_llm: MockLLMClient,
@@ -323,7 +323,7 @@ async def test_manual_full_history_flag_off_keeps_price_without_markup(
     seed_markup_rules,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """MANUAL_PRICE_USE_MARKUP=false — прежняя ручная кнопка (аварийный откат)."""
+    """Кнопка прайса всегда пишет закуп плюс наценку, даже если флаг выключен."""
     from app.config import get_settings
 
     monkeypatch.setenv("MANUAL_PRICE_USE_MARKUP", "false")
@@ -350,8 +350,9 @@ async def test_manual_full_history_flag_off_keeps_price_without_markup(
 
         draft = await db_session.get(PriceListDraft, result["draft_id"])
         assert draft is not None
-        assert draft.items[0]["our_price"] == "70000.00"
-        assert not draft.review_sources
+        assert draft.items[0]["our_price"] == "70500.00"
+        assert draft.review_sources[0]["purchase"] == "70000.00"
+        assert draft.review_sources[0]["markup"] == "500.00"
         set_llm_client(None)
     finally:
         get_settings.cache_clear()

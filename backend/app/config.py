@@ -105,8 +105,8 @@ class Settings(BaseSettings):
     channel_sku_price_projection_enabled: bool = False
     channel_price_offer_enabled: bool = False
     channel_price_max_age_minutes: int = 1440
-    # Instant client answer from the latest approved morning price list.
-    price_list_instant_answer_enabled: bool = False
+    # Новый запрос в чате заказчика берёт цену из последнего утверждённого прайса.
+    price_list_instant_answer_enabled: bool = True
     # Запросы поставщикам в личке (RFQ/баргейн/перепроверка) выключены по умолчанию:
     # цены берутся только из утверждённого прайса. true = прежний режим рассылки.
     supplier_rfq_enabled: bool = False

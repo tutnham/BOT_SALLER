@@ -2269,31 +2269,25 @@ async def build_full_history_price(
 
     Минимум берётся между каналами; внутри канала пост уже склеен в один
     raw_price, поэтому старая цена не перекрывает исправленную.
-    MANUAL_PRICE_USE_MARKUP=false даёт прежний вид: новейший пост и цена без наценки.
+    ``our_price`` в черновике — закуп плюс наценка. «Собранные цены» и новый
+    запрос в чате заказчика читают именно это поле после утверждения.
     """
     settings = get_settings()
     ingest = await ingest_latest_channel_prices(session, latest=MANUAL_PRICE_LATEST_POSTS)
     stats = ingest.stats
     parse_stats = await parse_raw_prices_for_ids(session, ingest.raw_price_ids)
     await report_parse_fallback(session, parse_stats)
-    with_markup = settings.manual_price_use_markup
     aggregated = await aggregate_from_raw_price_ids(
         session,
         ingest.raw_price_ids,
-        mode="cheapest" if with_markup else "newest",
+        mode="cheapest",
     )
-    unknown_rules: list[MarkupRule] = []
-    review_sources: list[dict[str, Any]] = []
-    if with_markup:
-        rules = await load_rules(session)
-        unknown_rules = await collect_unknown_markup_products(session, aggregated, rules)
-        rules = await load_rules(session)
-        draft_items = build_draft_items(aggregated, rules, settings.default_markup)
-        review_sources = build_review_sources(aggregated, draft_items)
-        # mode="cheapest": снимок совпадает с тем, что видит утренний прогон.
-        await _project_channel_prices(session, aggregated)
-    else:
-        draft_items = build_full_history_draft_items(aggregated)
+    rules = await load_rules(session)
+    unknown_rules = await collect_unknown_markup_products(session, aggregated, rules)
+    rules = await load_rules(session)
+    draft_items = build_draft_items(aggregated, rules, settings.default_markup)
+    review_sources = build_review_sources(aggregated, draft_items)
+    await _project_channel_prices(session, aggregated)
 
     result: dict[str, Any] = {
         "status": "ok",

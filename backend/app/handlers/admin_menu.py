@@ -2757,10 +2757,7 @@ async def _run_parser_morning_price(
         new_state={"chat_id": chat_id},
     )
 
-    if get_settings().manual_price_use_markup:
-        how = "минимум между каналами и наценку"
-    else:
-        how = "прайс без наценки"
+    how = "минимум между каналами и наценку"
     await _send_parser_screen(
         session,
         telegram,
