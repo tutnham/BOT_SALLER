@@ -49,6 +49,15 @@ def test_explicit_iphone_prefix_builds_key() -> None:
     assert cyr == "v1|apple|iphone|17-pro|256|*|*|*"
 
 
+def test_bare_storage_without_unit_matches_gb() -> None:
+    bare = build_canonical_sku_key(parse_batch_line("iphone 17 pro 512"))
+    with_unit = build_canonical_sku_key(parse_batch_line("iphone 17 pro 512GB"))
+    colored = build_canonical_sku_key(parse_batch_line("iphone 17 pro 512 black"))
+    assert bare == "v1|apple|iphone|17-pro|512|*|*|*"
+    assert bare == with_unit
+    assert colored == "v1|apple|iphone|17-pro|512|black|*|*"
+
+
 def test_non_iphone_line_has_no_canonical_key() -> None:
     assert build_canonical_sku_key(parse_batch_line("25 ultra 512 black")) is None
     assert build_canonical_sku_key(parse_batch_line("13 air 256")) is None

@@ -185,8 +185,18 @@ def _parse_iphone_batch_line(source_text: str) -> CanonicalSkuAttrs:
         unit = storage_match.group(0).lower()
         storage_raw = f"{storage_match.group(1)}{'TB' if 'tb' in unit or 'тб' in unit else 'GB'}"
         work = work.replace(storage_match.group(0), " ").strip()
-
-    storage_gb = storage_to_key_gb(storage_raw)
+        storage_gb = storage_to_key_gb(storage_raw)
+    else:
+        # «512» без единицы — та же ступень, что storage_to_gb принимает в прайсе.
+        storage_gb = storage_to_gb(work)
+        if storage_gb:
+            storage_raw = f"{storage_gb}GB"
+            work = re.sub(
+                rf"(?<![\w.]){re.escape(storage_gb)}(?![\w.])",
+                " ",
+                work,
+                count=1,
+            ).strip()
     color = _extract_batch_color(raw)
 
     confidence = 0.5
