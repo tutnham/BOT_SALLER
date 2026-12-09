@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 
 class NormalizedRequest(BaseModel):
@@ -68,6 +68,10 @@ class ParsedPriceItem(BaseModel):
     """Single SKU row from TECH DOC §8.2."""
 
     model: str
+    brand: str | None = None
+    family: str | None = None
+    generation: str | None = None
+    variant: str | None = None
     storage: str | None = None
     color: str | None = None
     region: str | None = None
@@ -76,6 +80,14 @@ class ParsedPriceItem(BaseModel):
     price: Decimal = Field(gt=0)
     currency: str = "RUB"
     confidence: float = Field(ge=0.0, le=1.0)
+
+    @field_validator("brand", "family", "generation", "variant", mode="before")
+    @classmethod
+    def _optional_text(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
 
 
 class ParsedPriceList(BaseModel):

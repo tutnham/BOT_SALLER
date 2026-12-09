@@ -105,12 +105,20 @@ async def test_category_screen_hides_other_family_and_purchase(
     assert telegram.sent == []
     _chat, message_id, text, markup = telegram.edited[0]
     assert message_id == 15
-    assert "AirPods Pro — 5 000 ₽" in text
+    assert "AirPods" in text
     assert "iPhone" not in text
     assert "4 000" not in text
     assert "100 000" not in text
-    assert _labels(markup) == ["К категориям"]
+    assert "5 000" not in text
+    assert _labels(markup) == ["Pro", "К категориям"]
     assert _namespaces(markup) == {"emp"}
+    await send_collected_prices(
+        db_session, telegram, 7, namespace="emp", path="airpods~Pro"
+    )
+    leaf = telegram.sent[-1][1]
+    assert "AirPods Pro — 5 000 ₽" in leaf
+    assert "iPhone" not in leaf
+    assert "4 000" not in leaf
 
 
 @pytest.mark.asyncio
@@ -175,7 +183,22 @@ async def test_employee_collected_prices_show_markup(
         },
         telegram=telegram,
     )
-    text = telegram.edited[0][2]
+    assert "15" in _labels(telegram.edited[0][3])
+    assert "70 500" not in telegram.edited[0][2]
+    await handle_employee_callback(
+        db_session,
+        {
+            "id": "cb-emp-markup-leaf",
+            "from": {"id": seed_employee.telegram_id},
+            "message": {
+                "message_id": 31,
+                "chat": {"id": seed_employee.telegram_id},
+            },
+            "data": "emp:price_step:iphone~15:0",
+        },
+        telegram=telegram,
+    )
+    text = telegram.edited[-1][2]
     assert "iPhone 15 128 — 70 500 ₽" in text
     assert "iPhone 15 256 — 70 500 ₽" in text
     assert "71 000" not in text
@@ -224,7 +247,8 @@ async def test_owner_and_employee_callbacks_use_own_namespace(
         },
         telegram=employee_telegram,
     )
-    assert "iPhone 15" in employee_telegram.edited[0][2]
+    assert "15" in _labels(employee_telegram.edited[0][3])
+    assert "iPhone" in employee_telegram.edited[0][2]
     assert "AirPods" not in employee_telegram.edited[0][2]
     assert _namespaces(employee_telegram.edited[0][3]) == {"emp"}
 

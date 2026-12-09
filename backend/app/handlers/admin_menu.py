@@ -1329,9 +1329,16 @@ async def _dispatch_callback(
         )
         return
 
-    if action in {"collected_prices", "price_cat"}:
+    if action in {"collected_prices", "price_cat", "price_step"}:
+        from app.services.catalog_service import resolve_catalog_token
         from app.services.price_service import send_collected_prices
 
+        step = cd.path
+        if action == "price_step" and not step:
+            step = await resolve_catalog_token(session, owner_id, cd.arg)
+            if not step:
+                await telegram.send_message(chat_id, render_template("button_stale"))
+                return
         await send_collected_prices(
             session,
             telegram,
@@ -1339,7 +1346,9 @@ async def _dispatch_callback(
             namespace="admin",
             message_id=int(message_id) if message_id else None,
             category_arg=cd.arg if action == "price_cat" else None,
-            page=cd.page if action == "price_cat" else 0,
+            page=cd.page if action in {"price_cat", "price_step"} else 0,
+            path=step if action == "price_step" else None,
+            actor_telegram_id=owner_id,
         )
         return
 

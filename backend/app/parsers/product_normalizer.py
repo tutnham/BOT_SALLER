@@ -58,6 +58,7 @@ _COLOR_ALIASES: dict[str, str] = {
     "ultramarine": "Ultramarine",
     "teal": "Teal",
     "cosmic orange": "Cosmic Orange",
+    "orange": "Orange",
     "титан": "титан",
     "titanium": "Titanium",
     "glacier": "Glacier",
@@ -94,6 +95,7 @@ _COLOR_KEY_SLUG: dict[str, str] = {
     "Ultramarine": "ultramarine",
     "Teal": "teal",
     "Cosmic Orange": "cosmic orange",
+    "Orange": "orange",
     "Glacier": "glacier",
 }
 
@@ -779,3 +781,123 @@ def attrs_compatible_for_single_candidate(
     request_normalized: dict[str, Any] | None,
 ) -> bool:
     return len(detect_product_contradictions(message_attrs, request_normalized)) == 0
+
+
+_APPLE_FAMILIES = frozenset({"iphone", "ipad", "macbook", "airpods", "apple_watch"})
+_FAMILY_CODES = _APPLE_FAMILIES | {"samsung", "other"}
+_VARIANT_LABELS = {
+    "pro max": "Pro Max",
+    "pro": "Pro",
+    "max": "Max",
+    "plus": "Plus",
+    "air": "Air",
+    "ultra": "Ultra",
+    "mini": "mini",
+    "se": "SE",
+    "duo": "Duo",
+    "e": "e",
+}
+_COUNTRY_LABELS: tuple[tuple[str, str], ...] = (
+    ("hong kong", "Hong Kong"),
+    ("гонконг", "Hong Kong"),
+    ("japan", "Japan"),
+    ("япония", "Japan"),
+    ("china", "China"),
+    ("китай", "China"),
+    ("dubai", "Dubai"),
+    ("дубай", "Dubai"),
+    ("india", "India"),
+    ("индия", "India"),
+    ("korea", "Korea"),
+    ("корея", "Korea"),
+    ("europe", "Europe"),
+    ("европа", "Europe"),
+    ("global", "Global"),
+    ("usa", "USA"),
+    ("сша", "USA"),
+    ("uae", "UAE"),
+)
+
+
+@dataclass(frozen=True)
+class ModelHierarchy:
+    brand: str | None
+    family: str | None
+    generation: str | None
+    variant: str | None
+
+
+def family_code(raw: str | None) -> str:
+    code = (raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if code == "applewatch":
+        code = "apple_watch"
+    if code in _FAMILY_CODES:
+        return code
+    return "other"
+
+
+def normalize_variant_label(value: str | None) -> str:
+    text = " ".join((value or "").replace("-", " ").split()).casefold()
+    if not text or text in {"base", "обычная"}:
+        return ""
+    return _VARIANT_LABELS.get(text, (value or "").strip())
+
+
+def _country_name(title: str) -> str:
+    lowered = (title or "").casefold()
+    for needle, label in _COUNTRY_LABELS:
+        if re.search(rf"(?<![\w]){re.escape(needle)}(?![\w])", lowered):
+            return label
+    return ""
+
+
+def split_model_hierarchy(model: str | None) -> ModelHierarchy:
+    """brand / family / generation / variant из названия. Пустое имя — пустой результат."""
+    attrs = extract_product_attrs(model or "")
+    family = (attrs.family or "").lower().replace(" ", "_")
+    if family == "applewatch":
+        family = "apple_watch"
+    if not family:
+        return ModelHierarchy(None, None, None, None)
+    if family in _APPLE_FAMILIES:
+        brand = "Apple"
+    elif family == "samsung":
+        brand = "Samsung"
+    else:
+        brand = attrs.brand
+    generation = attrs.number
+    if family == "samsung" and not generation:
+        samsung_number = re.search(r"\bS(\d{1,2})\b", model or "", re.IGNORECASE)
+        if samsung_number:
+            generation = samsung_number.group(1)
+    if family == "samsung" and generation and generation.isdigit():
+        generation = f"S{generation}"
+    variant = normalize_variant_label(attrs.variant) or None
+    return ModelHierarchy(
+        brand=brand,
+        family=family,
+        generation=generation,
+        variant=variant,
+    )
+
+
+def fields_from_title(title: str) -> dict[str, str]:
+    """Поля каталога из строки прайса. Пустые слоты — пустая строка, не None."""
+    hier = split_model_hierarchy(title)
+    attrs = extract_product_attrs(title)
+    family = family_code(hier.family) if hier.family else "other"
+    brand = hier.brand or ""
+    if family in _APPLE_FAMILIES:
+        brand = "Apple"
+    elif family == "samsung":
+        brand = brand or "Samsung"
+    return {
+        "brand": brand,
+        "family": family,
+        "generation": hier.generation or "",
+        "variant": hier.variant or "",
+        "storage": attrs.storage or "",
+        "color": attrs.color or "",
+        "region": attrs.region or _country_name(title),
+        "sim": attrs.sim or "",
+    }

@@ -1179,6 +1179,10 @@ class ParsedItem(Base):
     )
     sku_key: Mapped[str] = mapped_column(Text, nullable=False)
     model: Mapped[str | None] = mapped_column(Text)
+    brand: Mapped[str | None] = mapped_column(Text)
+    family: Mapped[str | None] = mapped_column(Text)
+    generation: Mapped[str | None] = mapped_column(Text)
+    variant: Mapped[str | None] = mapped_column(Text)
     storage: Mapped[str | None] = mapped_column(Text)
     color: Mapped[str | None] = mapped_column(Text)
     region: Mapped[str | None] = mapped_column(Text)
@@ -1234,6 +1238,52 @@ class PriceListDraft(Base):
     )
     approved_by_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PriceListItem(Base):
+    """Одна клиентская позиция утверждённого или чернового прайса.
+
+    Пустой слот хранится пустой строкой, чтобы уникальность не разъезжалась на NULL.
+    ``price`` — цена для клиента, уже с наценкой.
+    """
+
+    __tablename__ = "price_list_items"
+    __table_args__ = (
+        UniqueConstraint(
+            "draft_id",
+            "brand",
+            "family",
+            "generation",
+            "variant",
+            "storage",
+            "color",
+            "region",
+            "sim",
+            "sku_key",
+            name="uq_price_list_items_position",
+        ),
+        Index("ix_price_list_items_tree", "draft_id", "family", "generation"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    draft_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("price_list_drafts.id", ondelete="CASCADE"), nullable=False
+    )
+    brand: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    family: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    generation: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    variant: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    storage: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    color: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    region: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    sim: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    title: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'RUB'"))
+    sku_key: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
 
 class PricePublishChannel(Base):

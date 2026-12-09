@@ -29,6 +29,10 @@ def _join(parts: list[str]) -> str:
     return data
 
 
+# Действия каталога: arg может быть путём ``iphone~17~Pro Max``, не числом.
+_PATH_ACTIONS = frozenset({"price_step", "req_step"})
+
+
 class CallbackData(BaseModel):
     """Typed callback data extracted from Telegram inline button."""
 
@@ -36,6 +40,7 @@ class CallbackData(BaseModel):
     action: str = Field(..., pattern=r"^[a-z0-9_]{1,24}$")
     arg: int = Field(default=0)
     page: int = Field(default=0)
+    path: str | None = None
 
     @field_validator("namespace", "action")
     @classmethod
@@ -55,12 +60,25 @@ class CallbackData(BaseModel):
         if len(parts) != 4:
             return None
         try:
-            arg = int(parts[2])
             page = int(parts[3])
         except ValueError:
             return None
+        arg_raw = parts[2]
+        path: str | None = None
+        if "~" in arg_raw or (parts[1] in _PATH_ACTIONS and not arg_raw.isdigit()):
+            if ":" in arg_raw:
+                return None
+            path = arg_raw
+            arg = 0
+        else:
+            try:
+                arg = int(arg_raw)
+            except ValueError:
+                return None
         try:
-            return cls(namespace=parts[0], action=parts[1], arg=arg, page=page)
+            return cls(
+                namespace=parts[0], action=parts[1], arg=arg, page=page, path=path
+            )
         except ValidationError:
             return None
 
@@ -124,6 +142,48 @@ def menu_button(text: str, action: str, arg: int = 0, page: int = 0) -> dict[str
 def cancel_row(namespace: str) -> list[dict[str, Any]]:
     """Одна кнопка «Отмена»: callback ``namespace:dialog_cancel:0:0``."""
     return [button("Отмена", cd=CallbackData(namespace=namespace, action="dialog_cancel"))]
+
+
+def catalog_keyboard(
+    options: list[tuple[str, str]],
+    *,
+    page: int = 0,
+    page_size: int = 8,
+    page_data,
+    back_data: str | None = None,
+    home_data: str | None = None,
+    extra: list[list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Кнопки уровня каталога. ``options`` — (текст, callback_data) уже уложенные в 64 байта."""
+    start = max(page, 0) * page_size
+    chunk = options[start : start + page_size]
+    rows: list[list[dict[str, Any]]] = [
+        [_catalog_button(label, data)] for label, data in chunk
+    ]
+    nav: list[dict[str, Any]] = []
+    if page > 0:
+        nav.append(_catalog_button("◀", page_data(page - 1)))
+    if start + page_size < len(options):
+        nav.append(_catalog_button("Ещё", page_data(page + 1)))
+    if nav:
+        rows.append(nav)
+    tail: list[dict[str, Any]] = []
+    if back_data:
+        tail.append(_catalog_button("Назад", back_data))
+    if home_data:
+        tail.append(_catalog_button("К категориям", home_data))
+    if tail:
+        rows.append(tail)
+    if extra:
+        rows.extend(extra)
+    return inline_keyboard(rows)
+
+
+def _catalog_button(text: str, data: str) -> dict[str, Any]:
+    if len(data.encode("utf-8")) > _MAX_CB:
+        raise ValueError(f"callback_data too long: {data}")
+    label = (text or "—").strip()[:64] or "—"
+    return {"text": label, "callback_data": data}
 
 
 def reply_keyboard(rows: list[list[str]]) -> dict[str, Any]:

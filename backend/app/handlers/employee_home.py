@@ -266,9 +266,16 @@ async def handle_employee_callback(
         )
         return "ok"
 
-    if data.action in {"menu_prices", "collected_prices", "price_cat"}:
+    if data.action in {"menu_prices", "collected_prices", "price_cat", "price_step"}:
+        from app.services.catalog_service import resolve_catalog_token
         from app.services.price_service import send_collected_prices
 
+        step = data.path
+        if data.action == "price_step" and not step:
+            step = await resolve_catalog_token(session, telegram_id, data.arg)
+            if not step:
+                await telegram.send_message(chat_id, render_template("button_stale"))
+                return "ok"
         await send_collected_prices(
             session,
             telegram,
@@ -276,7 +283,21 @@ async def handle_employee_callback(
             namespace="emp",
             message_id=message_id,
             category_arg=data.arg if data.action == "price_cat" else None,
-            page=data.page if data.action == "price_cat" else 0,
+            page=data.page if data.action in {"price_cat", "price_step"} else 0,
+            path=step if data.action == "price_step" else None,
+            actor_telegram_id=telegram_id,
+        )
+        return "ok"
+
+    if data.action in {"req_root", "req_cat", "req_step", "req_leaf", "req_manual"}:
+        await _handle_request_catalog(
+            session,
+            employee_id=employee.id,
+            telegram_id=telegram_id,
+            chat_id=chat_id,
+            message_id=message_id,
+            data=data,
+            telegram=telegram,
         )
         return "ok"
 
@@ -285,14 +306,12 @@ async def handle_employee_callback(
         if group is None or not group.active:
             await telegram.send_message(chat_id, render_template("employee_no_client_group"))
             return "ok"
-        await admin_service.set_dialog(
+        await _open_request_constructor(
             session,
             telegram_id=telegram_id,
-            state=_AWAIT_ASK,
-            payload={"group_chat_id": group.chat_id},
-        )
-        await telegram.send_message(
-            chat_id, render_template("employee_ask_prompt"), reply_markup=_prompt_markup()
+            chat_id=chat_id,
+            group_chat_id=int(group.chat_id),
+            telegram=telegram,
         )
         return "ok"
 
@@ -507,14 +526,12 @@ async def _begin_new_request(
     telegram: TelegramClientProtocol,
 ) -> None:
     if not is_private_chat:
-        await admin_service.set_dialog(
+        await _open_request_constructor(
             session,
             telegram_id=telegram_id,
-            state=_AWAIT_ASK,
-            payload={"group_chat_id": chat_id},
-        )
-        await telegram.send_message(
-            chat_id, render_template("employee_ask_prompt"), reply_markup=_prompt_markup()
+            chat_id=chat_id,
+            group_chat_id=chat_id,
+            telegram=telegram,
         )
         return
 
@@ -527,14 +544,12 @@ async def _begin_new_request(
         await telegram.send_message(chat_id, render_template("employee_no_client_group"))
         return
     if len(groups) == 1:
-        await admin_service.set_dialog(
+        await _open_request_constructor(
             session,
             telegram_id=telegram_id,
-            state=_AWAIT_ASK,
-            payload={"group_chat_id": groups[0].chat_id},
-        )
-        await telegram.send_message(
-            chat_id, render_template("employee_ask_prompt"), reply_markup=_prompt_markup()
+            chat_id=chat_id,
+            group_chat_id=int(groups[0].chat_id),
+            telegram=telegram,
         )
         return
     rows = [
@@ -547,6 +562,170 @@ async def _begin_new_request(
         render_template("employee_ask_pick_group"),
         reply_markup=inline_keyboard(rows),
     )
+
+
+async def _open_request_constructor(
+    session: AsyncSession,
+    *,
+    telegram_id: int,
+    chat_id: int,
+    group_chat_id: int,
+    telegram: TelegramClientProtocol,
+    message_id: int | None = None,
+) -> None:
+    await admin_service.set_dialog(
+        session,
+        telegram_id=telegram_id,
+        state="catalog_request",
+        payload={"group_chat_id": group_chat_id},
+    )
+    await _render_request_tree(
+        session,
+        telegram_id=telegram_id,
+        chat_id=chat_id,
+        group_chat_id=group_chat_id,
+        telegram=telegram,
+        message_id=message_id,
+    )
+
+
+async def _render_request_tree(
+    session: AsyncSession,
+    *,
+    telegram_id: int,
+    chat_id: int,
+    group_chat_id: int,
+    telegram: TelegramClientProtocol,
+    message_id: int | None = None,
+    path: str | None = None,
+    page: int = 0,
+) -> None:
+    from app.services.catalog_service import load_screen
+
+    screen = await load_screen(
+        session,
+        mode="request",
+        namespace="emp",
+        path=path,
+        page=page,
+        actor_telegram_id=telegram_id,
+        group_chat_id=group_chat_id,
+    )
+    if screen.submit_id is not None:
+        await _submit_catalog_request(
+            session,
+            item_id=screen.submit_id,
+            employee_id=await _employee_id(session, telegram_id),
+            telegram_id=telegram_id,
+            chat_id=chat_id,
+            telegram=telegram,
+        )
+        return
+    await _show(telegram, chat_id, screen.text, screen.markup, message_id)
+
+
+async def _employee_id(session: AsyncSession, telegram_id: int) -> int:
+    from app.utils.whitelist import get_employee_by_telegram_id
+
+    employee = await get_employee_by_telegram_id(session, telegram_id, require_active=True)
+    return int(employee.id) if employee is not None else 0
+
+
+async def _handle_request_catalog(
+    session: AsyncSession,
+    *,
+    employee_id: int,
+    telegram_id: int,
+    chat_id: int,
+    message_id: int | None,
+    data: CallbackData,
+    telegram: TelegramClientProtocol,
+) -> None:
+    from app.services.catalog_service import resolve_catalog_token
+    from app.services.markup_service import MARKUP_CATEGORIES
+
+    dialog = await admin_service.get_dialog(session, telegram_id)
+    group_chat_id = int((dialog.payload or {}).get("group_chat_id") or 0) if dialog else 0
+    if group_chat_id == 0 and chat_id < 0:
+        group_chat_id = chat_id
+    if data.action == "req_manual":
+        await admin_service.set_dialog(
+            session,
+            telegram_id=telegram_id,
+            state=_AWAIT_ASK,
+            payload={"group_chat_id": group_chat_id},
+        )
+        await telegram.send_message(
+            chat_id, render_template("employee_ask_prompt"), reply_markup=_prompt_markup()
+        )
+        return
+    if data.action == "req_leaf":
+        await _submit_catalog_request(
+            session,
+            item_id=data.arg,
+            employee_id=employee_id,
+            telegram_id=telegram_id,
+            chat_id=chat_id,
+            telegram=telegram,
+        )
+        return
+    path: str | None = None
+    if data.action == "req_cat":
+        path = next((code for arg, _label, code in MARKUP_CATEGORIES if arg == data.arg), None)
+    elif data.action == "req_step":
+        path = data.path or await resolve_catalog_token(session, telegram_id, data.arg)
+        if not path:
+            await telegram.send_message(chat_id, render_template("button_stale"))
+            return
+    await _render_request_tree(
+        session,
+        telegram_id=telegram_id,
+        chat_id=chat_id,
+        group_chat_id=group_chat_id,
+        telegram=telegram,
+        message_id=message_id,
+        path=path,
+        page=data.page,
+    )
+
+
+async def _submit_catalog_request(
+    session: AsyncSession,
+    *,
+    item_id: int,
+    employee_id: int,
+    telegram_id: int,
+    chat_id: int,
+    telegram: TelegramClientProtocol,
+) -> None:
+    from app.db.models import PriceListDraft, PriceListItem
+    from app.services.catalog_service import rows_of, source_text_for
+
+    item = await session.get(PriceListItem, item_id)
+    if item is None or employee_id == 0:
+        await telegram.send_message(chat_id, "Позиция не найдена. Откройте «Новый запрос» ещё раз.")
+        return
+    draft = await session.get(PriceListDraft, item.draft_id)
+    if draft is None or draft.status not in {"approved", "approved_partial", "approved_queued"}:
+        await telegram.send_message(chat_id, "Прайс обновился. Откройте «Новый запрос» ещё раз.")
+        return
+    dialog = await admin_service.get_dialog(session, telegram_id)
+    group_chat_id = int((dialog.payload or {}).get("group_chat_id") or 0) if dialog else 0
+    if group_chat_id == 0 and chat_id < 0:
+        group_chat_id = chat_id
+    if group_chat_id == 0:
+        await telegram.send_message(chat_id, render_template("employee_no_client_group"))
+        return
+    row = rows_of([item])[0]
+    await create_request(
+        session,
+        group_chat_id=group_chat_id,
+        employee_id=employee_id,
+        source_text=source_text_for(row),
+        telegram=telegram,
+        reply_chat_id=chat_id,
+    )
+    await admin_service.clear_dialog(session, telegram_id)
 
 
 async def _send_my_requests(

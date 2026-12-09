@@ -41,6 +41,9 @@ from app.parsers.price_parse import count_price_like_tokens, regex_fallback_line
 from app.parsers.product_normalizer import (
     canonicalize_catalog_fields,
     extract_product_attrs,
+    family_code,
+    fields_from_title,
+    normalize_variant_label,
     sku_key_fields_strict,
 )
 from app.services.audit_service import record_audit
@@ -162,6 +165,38 @@ def build_sku_key(item: ParsedPriceItem | dict[str, Any]) -> str:
         region = item.get("region") or ""
         sim = item.get("sim") or ""
     return f"{model}|{storage}|{color}|{region}|{sim}"
+
+
+def _hierarchy_columns(
+    item: ParsedPriceItem, *, model: str | None, storage: str | None
+) -> dict[str, str | None]:
+    text = " ".join(
+        part
+        for part in (model, storage, item.color, item.region, item.sim)
+        if part
+    )
+    fields = fields_from_title(text)
+
+    def pick(key: str) -> str | None:
+        raw = getattr(item, key, None)
+        if raw:
+            if key == "variant":
+                return normalize_variant_label(str(raw)) or None
+            if key == "family":
+                return family_code(str(raw))
+            return str(raw).strip() or None
+        return fields[key] or None
+
+    family = pick("family")
+    brand = pick("brand")
+    if family in {"iphone", "ipad", "macbook", "airpods", "apple_watch"}:
+        brand = "Apple"
+    return {
+        "brand": brand,
+        "family": family,
+        "generation": pick("generation"),
+        "variant": pick("variant"),
+    }
 
 
 def canonical_sku_key(
@@ -553,6 +588,7 @@ async def _materialize_parsed_items(
         if condition_tag:
             condition = f"{condition_tag}|{condition}" if condition else condition_tag
         model, storage = canonicalize_catalog_fields(item.model, item.storage)
+        hierarchy = _hierarchy_columns(item, model=model, storage=storage)
         session.add(
             ParsedItem(
                 raw_price_id=raw.id,
@@ -565,6 +601,10 @@ async def _materialize_parsed_items(
                     strict=True,
                 ),
                 model=model,
+                brand=hierarchy["brand"],
+                family=hierarchy["family"],
+                generation=hierarchy["generation"],
+                variant=hierarchy["variant"],
                 storage=storage,
                 color=item.color,
                 region=item.region,
@@ -798,6 +838,10 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
                 pi.id,
                 pi.sku_key,
                 pi.model,
+                pi.brand,
+                pi.family,
+                pi.generation,
+                pi.variant,
                 pi.storage,
                 pi.color,
                 pi.region,
@@ -829,6 +873,10 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
             w.sku_key,
             w.id AS parsed_item_id,
             w.model,
+            w.brand,
+            w.family,
+            w.generation,
+            w.variant,
             w.storage,
             w.color,
             w.region,
@@ -1655,8 +1703,10 @@ async def send_collected_prices(
     message_id: int | None = None,
     category_arg: int | None = None,
     page: int = 0,
+    path: str | None = None,
+    actor_telegram_id: int | None = None,
 ) -> None:
-    """Последний утверждённый прайс: кнопки категорий, затем строки категории."""
+    """Последний утверждённый прайс: категории, затем дерево кнопок до страны и цены."""
     await _present_collected_prices(
         session,
         telegram,
@@ -1665,6 +1715,8 @@ async def send_collected_prices(
         message_id=message_id,
         category_arg=category_arg,
         page=page,
+        path=path,
+        actor_telegram_id=actor_telegram_id,
     )
 
 
@@ -1921,75 +1973,23 @@ async def _present_collected_prices(
     message_id: int | None,
     category_arg: int | None,
     page: int,
+    path: str | None = None,
+    actor_telegram_id: int | None = None,
 ) -> None:
-    loaded = await _latest_approved_for_browse(session)
-    if loaded is None:
-        await _deliver_collected_view(
-            telegram, chat_id, COLLECTED_PRICES_EMPTY, None, message_id
-        )
-        return
-    draft, stale = loaded
-    stamp = draft.approved_at or draft.generated_at or datetime.now(UTC)
-    date_label = _publish_date_label(stamp, get_settings().tz)
-    if stale:
-        await _deliver_collected_view(
-            telegram,
-            chat_id,
-            f"Прайс от {date_label} устарел. Клиенту этот прайс уже нельзя отдавать.",
-            None,
-            message_id,
-        )
-        return
-    raw_items = draft.items if isinstance(draft.items, list) else []
-    review = draft.review_sources if isinstance(draft.review_sources, list) else []
-    review_by_sku = _rows_by_sku(review)
-    rules = await load_rules(session)
-    default_markup = get_settings().default_markup
-    items = []
-    for item in raw_items:
-        if not isinstance(item, dict):
-            continue
-        price = collected_client_price(
-            item,
-            review_by_sku.get(str(item.get("sku_key") or "")),
-            rules,
-            default_markup,
-        )
-        if price is None:
-            continue
-        items.append({**item, "our_price": str(price)})
-    grouped = client_price_lines_by_category(items)
-    if not grouped:
-        await _deliver_collected_view(
-            telegram, chat_id, COLLECTED_PRICES_EMPTY, None, message_id
-        )
-        return
-    code = _category_code(category_arg) if category_arg else None
-    if code is None:
-        await _deliver_collected_view(
-            telegram,
-            chat_id,
-            f"Прайс от {date_label}. Выберите категорию.",
-            collected_price_keyboard(namespace, grouped),
-            message_id,
-        )
-        return
-    lines = grouped.get(code) or []
-    body, index, page_count = paginate_collected_lines(lines, page)
-    label = markup_category_label(category_arg or 0)
-    text = f"{label}\n\n{body}" if body else f"{label}\n\nВ этой категории цен нет."
+    from app.services.catalog_service import load_screen
+
+    step = path if path is not None else (_category_code(category_arg) if category_arg else None)
+    screen = await load_screen(
+        session,
+        mode="browse",
+        namespace=namespace,
+        path=step,
+        page=page,
+        actor_telegram_id=actor_telegram_id,
+        group_chat_id=None,
+    )
     await _deliver_collected_view(
-        telegram,
-        chat_id,
-        text[:4000],
-        collected_price_keyboard(
-            namespace,
-            grouped,
-            category_arg=category_arg,
-            page=index,
-            page_count=page_count,
-        ),
-        message_id,
+        telegram, chat_id, screen.text, screen.markup, message_id
     )
 
 
@@ -2096,6 +2096,7 @@ async def _draft_or_alert(
     unparsed_raw: int,
     low_confidence: int,
     raw_price_ids: list[int] | tuple[int, ...] | None = None,
+    aggregated: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Один финал для крона и ручной кнопки: черновик либо алерт с причиной.
 
@@ -2155,6 +2156,11 @@ async def _draft_or_alert(
         )
         session.add(draft)
         await session.flush()
+        from app.services.catalog_service import insert_draft_items
+
+        await insert_draft_items(
+            session, int(draft.id), aggregated or [], draft_items
+        )
         result["draft_id"] = draft.id
         result["reused"] = False
         result["notify_draft"] = True
@@ -2212,6 +2218,7 @@ async def rebuild_today_draft(
         aggregated_items=len(aggregated),
         unparsed_raw=await count_unparsed_raw_prices_today(session),
         low_confidence=await count_low_confidence_items_today(session),
+        aggregated=aggregated,
     )
 
 
@@ -2309,6 +2316,7 @@ async def build_morning_price(
         aggregated_items=len(aggregated),
         unparsed_raw=await count_unparsed_raw_prices_today(session),
         low_confidence=await count_low_confidence_items_today(session),
+        aggregated=aggregated,
     )
 
 
@@ -2360,6 +2368,7 @@ async def build_full_history_price(
         unparsed_raw=await count_unparsed_raw_prices_all(session),
         low_confidence=await count_low_confidence_items_all(session),
         raw_price_ids=ingest.raw_price_ids,
+        aggregated=aggregated,
     )
 
 
