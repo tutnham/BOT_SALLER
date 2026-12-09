@@ -1,4 +1,8 @@
-from app.parsers.canonical_sku import build_canonical_sku_key, parse_batch_line
+from app.parsers.canonical_sku import (
+    build_canonical_sku_key,
+    parse_batch_line,
+    request_covers_price_key,
+)
 
 
 def test_iphone_14_yellow_key() -> None:
@@ -47,6 +51,19 @@ def test_explicit_iphone_prefix_builds_key() -> None:
     assert key == "v1|apple|iphone|15|256|black|*|*"
     cyr = build_canonical_sku_key(parse_batch_line("айфон 17 про 256GB"))
     assert cyr == "v1|apple|iphone|17-pro|256|*|*|*"
+
+
+def test_request_without_color_covers_priced_color() -> None:
+    request_key = build_canonical_sku_key(parse_batch_line("iphone 17 pro 512"))
+    priced = build_canonical_sku_key(parse_batch_line("iphone 17 pro 512 black"))
+    other_color = build_canonical_sku_key(parse_batch_line("iphone 17 pro 512 white"))
+    other_storage = build_canonical_sku_key(parse_batch_line("iphone 17 pro 256 black"))
+    assert request_key is not None and priced is not None
+    assert other_color is not None and other_storage is not None
+    assert request_covers_price_key(request_key, priced)
+    assert request_covers_price_key(priced, priced)
+    assert not request_covers_price_key(other_color, priced)
+    assert not request_covers_price_key(request_key, other_storage)
 
 
 def test_bare_storage_without_unit_matches_gb() -> None:

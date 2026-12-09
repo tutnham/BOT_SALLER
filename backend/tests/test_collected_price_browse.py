@@ -227,3 +227,31 @@ async def test_owner_and_employee_callbacks_use_own_namespace(
     assert "iPhone 15" in employee_telegram.edited[0][2]
     assert "AirPods" not in employee_telegram.edited[0][2]
     assert _namespaces(employee_telegram.edited[0][3]) == {"emp"}
+
+
+@pytest.mark.asyncio
+async def test_employee_back_to_categories_reopens_category_list(
+    db_session: AsyncSession,
+    seed_employee: Employee,
+) -> None:
+    db_session.add(
+        PriceListDraft(items=_ITEMS, status="approved", approved_at=datetime.now(UTC))
+    )
+    await db_session.flush()
+    telegram = MockTelegramClient()
+    await handle_employee_callback(
+        db_session,
+        {
+            "id": "cb-back",
+            "from": {"id": seed_employee.telegram_id},
+            "message": {
+                "message_id": 40,
+                "chat": {"id": seed_employee.telegram_id},
+            },
+            "data": CallbackData(namespace="emp", action="collected_prices").encode(),
+        },
+        telegram=telegram,
+    )
+    text = telegram.edited[0][2]
+    assert "Выберите категорию" in text
+    assert _labels(telegram.edited[0][3]) == ["iPhone", "AirPods"]

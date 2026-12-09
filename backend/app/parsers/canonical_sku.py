@@ -102,6 +102,29 @@ def _slug_token(value: str | None) -> str:
     return value.strip().lower().replace(" ", "-")
 
 
+# Цвет, SIM и регион. Модель и память в этих слотах не лежат.
+_OPEN_KEY_SLOTS = frozenset({5, 6, 7})
+
+
+def request_covers_price_key(request_key: str, price_key: str) -> bool:
+    """Заявка без цвета, SIM или региона подходит к строке прайса с этими полями.
+
+    Модель и память сравниваются точно: «17 pro» не получает цену «17 pro 512».
+    """
+    request_parts = request_key.split("|")
+    price_parts = price_key.split("|")
+    if len(request_parts) != 8 or len(price_parts) != 8:
+        return False
+    for index, (requested, priced) in enumerate(zip(request_parts, price_parts)):
+        if index in _OPEN_KEY_SLOTS and (
+            requested == _WILDCARD or priced == _WILDCARD
+        ):
+            continue
+        if requested != priced:
+            return False
+    return True
+
+
 def build_canonical_sku_key(attrs: CanonicalSkuAttrs) -> str | None:
     if not attrs.model_segment:
         return None

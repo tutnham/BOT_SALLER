@@ -36,7 +36,7 @@ from app.llm.schemas import (
     validate_price_list_payload,
 )
 from app.parsers.cache import get_cached, normalize_input_text, set_cached
-from app.parsers.canonical_sku import bridge_parsed_to_canonical
+from app.parsers.canonical_sku import bridge_parsed_to_canonical, request_covers_price_key
 from app.parsers.price_parse import count_price_like_tokens, regex_fallback_line_items
 from app.parsers.product_normalizer import (
     canonicalize_catalog_fields,
@@ -1046,7 +1046,7 @@ async def lookup_approved_price_list(
             region=parts[3] or None,
             sim=parts[4] or None,
         )
-        if canonical != canonical_sku_key:
+        if canonical is None or not request_covers_price_key(canonical_sku_key, canonical):
             continue
         sku_in_draft = True
         try:
@@ -1175,7 +1175,7 @@ async def find_today_parser_price(
             region=row.get("region"),
             sim=row.get("sim"),
         )
-        if canonical != canonical_sku_key:
+        if canonical is None or not request_covers_price_key(canonical_sku_key, canonical):
             continue
         try:
             purchase = Decimal(str(row["price"]))

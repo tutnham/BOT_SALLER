@@ -266,7 +266,7 @@ async def handle_employee_callback(
         )
         return "ok"
 
-    if data.action in {"menu_prices", "price_cat"}:
+    if data.action in {"menu_prices", "collected_prices", "price_cat"}:
         from app.services.price_service import send_collected_prices
 
         await send_collected_prices(

@@ -725,6 +725,17 @@ async def test_lookup_returns_supplier_id_from_review_sources(
 
 
 @pytest.mark.asyncio
+async def test_lookup_without_color_finds_colored_price(db_session: AsyncSession) -> None:
+    await _approved_draft(db_session)
+    plain = "v1|apple|iphone|15|256|*|*|*"
+
+    lookup = await lookup_approved_price_list(db_session, canonical_sku_key=plain)
+
+    assert lookup.match is not None
+    assert lookup.match.client_price == Decimal("100500.00")
+
+
+@pytest.mark.asyncio
 async def test_lookup_without_supplier_id_still_matches(db_session: AsyncSession) -> None:
     await _approved_draft(db_session)
 
