@@ -104,6 +104,19 @@ async def _prepare(url: str) -> None:
         assert product.published is False
         product.image_file_id = "file-1"
         product.published = True
+        session.add(
+            ShopProduct(
+                product_key="manual:test",
+                family="other",
+                title="Чехол",
+                price_min=Decimal("1500.00"),
+                sku_keys=["manual"],
+                variants=[{"sku_key": "manual", "price": "1500.00", "label": "Базовая"}],
+                image_file_id="file-manual",
+                active=True,
+                published=True,
+            )
+        )
         await session.commit()
     await engine.dispose()
 
@@ -161,6 +174,10 @@ def test_catalog_and_idempotent_order(client) -> None:
     item = catalog["items"][0]
     assert item["title"] == "iPhone 16 Pro"
     assert item["price_min"] == "100000.00"
+    assert "Чехол" in catalog["families"]
+    assert "other" not in catalog["families"]
+    manual = next(row for row in catalog["items"] if row["title"] == "Чехол")
+    assert manual["family"] == "Чехол"
     body = {
         "idempotency_key": "order-key-1",
         "name": "Анна",
@@ -173,8 +190,9 @@ def test_catalog_and_idempotent_order(client) -> None:
     assert first.status_code == 200
     assert first.json()["created"] is True
     assert first.json()["total"] == "200000.00"
-    assert fake.sent[-1]["chat_id"] == -1001
-    assert "Анна" in fake.sent[-1]["text"]
+    staff = [row for row in fake.sent if row["chat_id"] == -1001]
+    assert len(staff) == 1
+    assert "Анна" in staff[0]["text"]
     second = test_client.post("/api/orders", json=body, headers=headers)
     assert second.json()["id"] == first.json()["id"]
     assert second.json()["created"] is False

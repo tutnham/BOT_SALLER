@@ -65,12 +65,21 @@ def _cover(row: ShopProduct) -> tuple[str, str] | None:
     return None
 
 
+def catalog_family(row: ShopProduct) -> str:
+    """Ручной товар — кнопка с написанным названием, не пункт «Ещё»."""
+    if str(row.product_key).startswith("manual:"):
+        title = (row.title or "").strip()
+        if title:
+            return title
+    return (row.family or "").strip()
+
+
 def _catalog_row(row: ShopProduct) -> dict[str, object]:
     variants = row.variants if isinstance(row.variants, list) else []
     return {
         "id": int(row.id),
         "title": row.title,
-        "family": row.family,
+        "family": catalog_family(row),
         "image_url": _image_url(row, color=cover[0], file_id=cover[1]) if (cover := _cover(row)) else _image_url(row),
         "price_min": _money(row.price_min),
         "variant_count": len(variants),
@@ -89,18 +98,20 @@ async def catalog(
     family: str | None = None,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    visible = select(ShopProduct).where(
-        ShopProduct.active.is_(True), ShopProduct.published.is_(True)
+    rows = list(
+        (
+            await session.scalars(
+                select(ShopProduct)
+                .where(ShopProduct.active.is_(True), ShopProduct.published.is_(True))
+                .order_by(ShopProduct.family.asc(), ShopProduct.title.asc())
+            )
+        ).all()
     )
-    family_values = list((await session.scalars(select(ShopProduct.family).where(
-        ShopProduct.active.is_(True), ShopProduct.published.is_(True)
-    ))).all())
-    stmt = visible.order_by(ShopProduct.family.asc(), ShopProduct.title.asc())
+    families = sorted({catalog_family(row) for row in rows if catalog_family(row)})
     if family:
-        stmt = stmt.where(ShopProduct.family == family)
-    rows = list((await session.scalars(stmt)).all())
+        rows = [row for row in rows if catalog_family(row) == family]
     return {
-        "families": sorted({value for value in family_values if value}),
+        "families": families,
         "items": [_catalog_row(row) for row in rows],
     }
 
