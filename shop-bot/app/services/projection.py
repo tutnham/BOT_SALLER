@@ -1,6 +1,6 @@
 """Группировка строк утверждённого прайса в карточки витрины.
 
-Одна карточка — модель и цвет. Память, регион и SIM остаются вариантами с одной фотографией.
+Одна карточка — модель. Цвет и память остаются вариантами. У каждого цвета своё фото.
 """
 
 from __future__ import annotations
@@ -84,8 +84,8 @@ class ProductDraft:
     variants: tuple[VariantDraft, ...]
 
 
-def product_key(family: str, generation: str, variant: str, color: str) -> str:
-    raw = "|".join((family, generation, variant, color))
+def product_key(family: str, generation: str, variant: str) -> str:
+    raw = "|".join((family, generation, variant))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -94,7 +94,6 @@ def display_title(
     family: str,
     generation: str,
     variant: str,
-    color: str,
     brand: str,
 ) -> str:
     if family == "other":
@@ -102,9 +101,9 @@ def display_title(
     else:
         label = FAMILY_LABELS.get(family, brand or "Товар")
     if family in _MODEL_FIRST:
-        parts = [label, variant, generation, color]
+        parts = [label, variant, generation]
     else:
-        parts = [label, generation, variant, color]
+        parts = [label, generation, variant]
     return " ".join(part for part in parts if part)
 
 
@@ -132,7 +131,7 @@ def _variant_sku(row: PriceRow, seen: set[str]) -> str:
 def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
     buckets: dict[str, list[PriceRow]] = {}
     for row in rows:
-        key = product_key(row.family, row.generation, row.variant, row.color)
+        key = product_key(row.family, row.generation, row.variant)
         buckets.setdefault(key, []).append(row)
     drafts: list[ProductDraft] = []
     for key, grouped in buckets.items():
@@ -150,7 +149,9 @@ def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
                 supplier_id=row.supplier_id,
                 supplier_name=row.supplier_name,
             )
-            for row in sorted(grouped, key=lambda item: (item.storage, item.region, item.sim, item.sku_key))
+            for row in sorted(
+                grouped, key=lambda item: (item.color, item.storage, item.region, item.sim, item.sku_key)
+            )
         )
         storages = tuple(dict.fromkeys(item.storage for item in variants if item.storage))
         drafts.append(
@@ -164,7 +165,6 @@ def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
                     family=sample.family,
                     generation=sample.generation,
                     variant=sample.variant,
-                    color=sample.color,
                     brand=sample.brand,
                 ),
                 price_min=min(item.price for item in variants),

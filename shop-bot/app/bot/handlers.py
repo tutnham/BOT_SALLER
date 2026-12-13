@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from loguru import logger
@@ -10,17 +11,21 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import ShopOrder, ShopProduct
+from app.db.models import ShopManualDraft, ShopOrder, ShopProduct
 from app.services.order_flow import deliver_staff_card
 from app.services.orders import order_card
 from app.services.photos import (
     button_label,
     category_keyboard,
+    color_at,
     edit_category_keyboard,
+    image_map,
     largest_file_id,
     parse_callback,
+    photo_slots,
     product_keyboard,
 )
+from app.services.projection import parse_price
 from app.services.sync_service import missing_photo_products, photographed_products
 from app.telegram.client import TelegramClient, TelegramSendError
 
@@ -58,6 +63,9 @@ async def handle_update(
     message_text = message.get("text")
     if isinstance(message_text, str) and message_text.startswith("/start"):
         await _on_start(session, telegram, message, settings)
+        return
+    if isinstance(message_text, str):
+        await _on_manual_text(session, telegram, message, message_text, settings)
 
 
 def _user_id(payload: dict) -> int | None:
@@ -131,12 +139,12 @@ async def _paint_photo_menu(
     if shown_family:
         visible = [row for row in rows if _family_of(row) == shown_family]
         if visible:
-            caption, markup = product_keyboard(
-                [(int(row.id), button_label(row.title, row.variants)) for row in visible],
-                shown_family,
-                page,
-                replace=edit_mode,
-            )
+            slots = [
+                (int(row.id), label, index)
+                for row in visible
+                for index, label in photo_slots(row, filled=edit_mode)
+            ]
+            caption, markup = product_keyboard(slots, shown_family, page, replace=edit_mode)
             shown_family = f"edit:{shown_family}" if edit_mode else shown_family
         else:
             shown_family = "edit" if edit_mode else ""
@@ -210,12 +218,16 @@ async def _on_callback(
         await _answer(telegram, callback_id)
         return
     kind = parsed[0]
-    if kind in {"img", "page", "cat", "back", "edit", "editcat", "editpage", "replace"}:
+    if kind in {"img", "page", "cat", "back", "edit", "editcat", "editpage", "replace", "add"}:
         if not await _can_add_photo(session, telegram, settings, chat_id, user_id):
             await _answer(telegram, callback_id, "Только в чате владельцев")
             return
         raw_id = message.get("message_id")
         message_id = int(raw_id) if raw_id is not None else None
+        if kind == "add":
+            await _start_manual(session, telegram, chat_id, user_id)
+            await _answer(telegram, callback_id)
+            return
         if kind == "edit":
             await _paint_photo_menu(
                 session,
@@ -287,6 +299,7 @@ async def _on_callback(
             session,
             telegram,
             int(parsed[1]),
+            int(parsed[2]),
             chat_id,
             user_id,
             settings,
@@ -324,6 +337,7 @@ async def _arm_photo(
     session: AsyncSession,
     telegram: TelegramClient,
     product_id: int,
+    color_index: int,
     chat_id: int,
     user_id: int | None,
     settings: Settings,
@@ -335,19 +349,22 @@ async def _arm_photo(
     product = await session.get(ShopProduct, product_id)
     if product is None or not product.active:
         return
-    if product.image_file_id and not replace:
-        await telegram.send_message(chat_id, f"Фото уже есть: {button_label(product.title, product.variants)}")
+    color = color_at(product.variants, color_index)
+    images = image_map(product)
+    if images.get(color) and not replace:
+        await telegram.send_message(chat_id, f"Фото уже есть: {button_label(product.title, [{'color': color}])}")
         return
     until = datetime.now(UTC) + timedelta(minutes=settings.photo_wait_minutes)
     await session.execute(
         update(ShopProduct)
         .where(ShopProduct.awaiting_photo_user_id == user_id)
-        .values(awaiting_photo_user_id=None, awaiting_photo_until=None)
+        .values(awaiting_photo_user_id=None, awaiting_photo_until=None, awaiting_photo_color=None)
     )
     product.awaiting_photo_user_id = user_id
     product.awaiting_photo_until = until
+    product.awaiting_photo_color = color
     await session.commit()
-    label = button_label(product.title, product.variants)
+    label = button_label(product.title, [{"color": color}] if color else [])
     verb = "Жду новое фото" if replace else "Жду фото"
     await telegram.send_message(
         chat_id,
@@ -384,17 +401,24 @@ async def _on_photo(
         if _as_utc(row.awaiting_photo_until) is not None and _as_utc(row.awaiting_photo_until) > now
     ]
     if not fresh:
+        if await _finish_manual(session, telegram, chat_id, user_id, file_id):
+            return
         await telegram.send_message(chat_id, "Сначала нажмите кнопку позиции.")
         return
     product = max(fresh, key=lambda row: _as_utc(row.awaiting_photo_until) or now)
-    replaced = bool(product.image_file_id)
-    product.image_file_id = file_id
-    product.published = bool(product.active)
+    color = product.awaiting_photo_color or ""
+    images = image_map(product)
+    replaced = bool(images.get(color))
+    images[color] = file_id
+    product.color_images = images
+    product.image_file_id = next(iter(images.values()))
+    product.published = bool(product.active and product.color_images)
     product.awaiting_photo_user_id = None
     product.awaiting_photo_until = None
+    product.awaiting_photo_color = None
     product.updated_at = now
     await session.commit()
-    label = button_label(product.title, product.variants)
+    label = button_label(product.title, [{"color": color}] if color else [])
     done = "Фото обновлено" if replaced else "Опубликовано"
     await telegram.send_message(chat_id, f"{done}: {label}")
     target = _list_target.get(user_id)
@@ -411,6 +435,107 @@ async def _on_photo(
         edit_message_id=edit_id,
         user_id=user_id,
     )
+
+
+async def _start_manual(
+    session: AsyncSession, telegram: TelegramClient, chat_id: int, user_id: int | None
+) -> None:
+    if user_id is None:
+        return
+    draft = await session.get(ShopManualDraft, user_id)
+    if draft is None:
+        draft = ShopManualDraft(user_id=user_id, step="title", title="")
+        session.add(draft)
+    draft.step = "title"
+    draft.title = ""
+    draft.price = None
+    draft.updated_at = datetime.now(UTC)
+    await session.commit()
+    await telegram.send_message(chat_id, "Добавить товар. Напишите название одним сообщением.")
+
+
+async def _on_manual_text(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    message: dict,
+    message_text: str,
+    settings: Settings,
+) -> None:
+    chat_id = _chat_id(message)
+    user_id = _user_id(message)
+    if chat_id is None or user_id is None:
+        return
+    if not await _can_add_photo(session, telegram, settings, chat_id, user_id):
+        return
+    draft = await session.get(ShopManualDraft, user_id)
+    if draft is None:
+        return
+    if draft.step == "title":
+        title = " ".join(message_text.split())
+        if len(title) < 2 or len(title) > 80:
+            await telegram.send_message(chat_id, "Название от 2 до 80 символов.")
+            return
+        draft.title = title
+        draft.step = "price"
+        draft.updated_at = datetime.now(UTC)
+        await session.commit()
+        await telegram.send_message(chat_id, "Напишите цену в рублях, например 70000.")
+        return
+    if draft.step == "price":
+        price = parse_price(message_text.replace(" ", "").replace(",", "."))
+        if price is None:
+            await telegram.send_message(chat_id, "Не разобрал цену. Пример: 70000.")
+            return
+        draft.price = price
+        draft.step = "photo"
+        draft.updated_at = datetime.now(UTC)
+        await session.commit()
+        await telegram.send_message(chat_id, f"Жду фото для «{draft.title}». Пришлите одним сообщением.")
+
+
+async def _finish_manual(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    chat_id: int,
+    user_id: int,
+    file_id: str,
+) -> bool:
+    draft = await session.get(ShopManualDraft, user_id)
+    if draft is None or draft.step != "photo" or draft.price is None or not draft.title:
+        return False
+    product = ShopProduct(
+        product_key=f"manual:{uuid.uuid4().hex}",
+        family="other",
+        generation="",
+        variant="",
+        storage="",
+        title=draft.title,
+        price_min=draft.price,
+        sku_keys=["manual"],
+        variants=[
+            {
+                "sku_key": "manual",
+                "color": "",
+                "storage": "",
+                "region": "",
+                "sim": "",
+                "title": draft.title,
+                "price": format(draft.price, "f"),
+                "label": "Базовая",
+                "supplier_id": "",
+                "supplier_name": "Вручную",
+            }
+        ],
+        image_file_id=file_id,
+        color_images={"": file_id},
+        active=True,
+        published=True,
+    )
+    session.add(product)
+    await session.delete(draft)
+    await session.commit()
+    await telegram.send_message(chat_id, f"Товар добавлен: {product.title}")
+    return True
 
 
 async def _set_order_status(

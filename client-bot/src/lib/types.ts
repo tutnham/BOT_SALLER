@@ -18,7 +18,9 @@ export type Variant = {
   title?: string
 }
 
-export type Product = CatalogItem & { variants: Variant[] }
+export type ProductImage = { color: string; image_url: string }
+
+export type Product = CatalogItem & { variants: Variant[]; images?: ProductImage[] }
 
 export type Catalog = { families: string[]; items: CatalogItem[] }
 

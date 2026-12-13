@@ -88,14 +88,16 @@ def test_photo_keyboard_and_largest_file() -> None:
     text, markup = photo_keyboard([(1, "iPhone 16 Pro 256"), (2, "iPad Air")], 0)
     assert "Прочее" in text
     assert markup["inline_keyboard"][0][0]["text"] == "iPhone 16 Pro 256"
-    assert markup["inline_keyboard"][0][0]["callback_data"] == "img:1:0"
+    assert markup["inline_keyboard"][0][0]["callback_data"] == "img:1:0:0"
     assert parse_callback("imgc:iphone") == ("cat", "iphone")
+    assert parse_callback("addp") == ("add",)
     assert parse_callback("imge") == ("edit",)
     assert parse_callback("imge:iphone") == ("editcat", "iphone")
-    assert parse_callback("imgr:15:0") == ("replace", "15", "0")
+    assert parse_callback("imgr:15:0") == ("replace", "15", "0", "0")
     assert button_label("iPhone 16 Pro 256", [{"color": "Black"}]) == "Black · iPhone 16 Pro 256"
     assert button_label("iPhone 15 Black", [{"color": "Black"}]) == "iPhone 15 Black"
-    assert parse_callback("img:15:2") == ("img", "15", "2")
+    assert parse_callback("img:15:2") == ("img", "15", "0", "2")
+    assert parse_callback("img:15:1:0") == ("img", "15", "1", "0")
     assert parse_callback("ord:ok:9") == ("ord", "ok", "9")
     assert parse_callback("ord:retry:9") == ("ord", "retry", "9")
     assert parse_callback("nope") is None

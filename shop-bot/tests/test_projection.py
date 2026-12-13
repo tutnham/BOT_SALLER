@@ -29,13 +29,13 @@ def test_same_color_storages_share_one_card() -> None:
             _row(generation="15", variant="", storage="256", color="White", sku_key="white", price=Decimal("71000.00")),
         ]
     )
-    assert len(drafts) == 2
-    black = next(item for item in drafts if item.title == "iPhone 15 Black")
-    assert black.price_min == Decimal("70000.00")
-    assert black.storage == ""
-    assert [item.storage for item in black.variants] == ["256", "512"]
-    assert [item.label() for item in black.variants] == ["256 EU eSIM", "512 EU eSIM"]
-    assert product_key("iphone", "15", "", "Black") == black.product_key
+    assert len(drafts) == 1
+    card = drafts[0]
+    assert card.title == "iPhone 15"
+    assert card.price_min == Decimal("70000.00")
+    assert [item.color for item in card.variants] == ["Black", "Black", "White"]
+    assert [item.storage for item in card.variants] == ["256", "512", "256"]
+    assert product_key("iphone", "15", "") == card.product_key
 
 
 def test_variant_keeps_supplier_from_price_source() -> None:

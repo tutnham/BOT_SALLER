@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ShopProduct, ShopSyncState
-from app.services.photos import category_keyboard, needs_photo_request
+from app.services.photos import category_keyboard, image_map, needs_photo_request, variant_colors
 from app.services.projection import ProductDraft, group_rows, rows_from_records
 
 _DRAFT_SQL = text(
@@ -132,7 +132,13 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
     for draft in drafts:
         row = by_key.get(draft.product_key)
         if row is None:
-            row = ShopProduct(product_key=draft.product_key, price_min=draft.price_min, sku_keys=[], variants=[])
+            row = ShopProduct(
+                product_key=draft.product_key,
+                price_min=draft.price_min,
+                sku_keys=[],
+                variants=[],
+                color_images={},
+            )
             session.add(row)
             by_key[draft.product_key] = row
         row.family = draft.family
@@ -143,10 +149,23 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
         row.price_min = draft.price_min
         row.sku_keys = list(draft.sku_keys)
         row.variants = [item.as_dict() for item in draft.variants]
+        kept = image_map(row)
+        for old in rows:
+            if str(old.product_key).startswith("manual:"):
+                continue
+            if (old.family, old.generation, old.variant) != (draft.family, draft.generation, draft.variant):
+                continue
+            for color, file_id in image_map(old).items():
+                kept.setdefault(color, file_id)
+        colors_now = {item.color for item in draft.variants}
+        row.color_images = {color: file_id for color, file_id in kept.items() if color in colors_now}
+        row.image_file_id = next(iter(row.color_images.values()), None)
         row.active = True
-        row.published = bool(row.image_file_id)
+        row.published = bool(row.color_images)
         row.updated_at = now
     for row in rows:
+        if str(row.product_key).startswith("manual:"):
+            continue
         if row.product_key not in incoming:
             row.active = False
             row.published = False
@@ -154,34 +173,32 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
     await session.flush()
 
 
+def _active_rows(rows: list[ShopProduct]) -> list[ShopProduct]:
+    return sorted(rows, key=lambda row: (row.title, row.id))
+
+
 async def photographed_products(session: AsyncSession) -> list[ShopProduct]:
     from sqlalchemy import select
 
     rows = list(
-        (
-            await session.scalars(
-                select(ShopProduct)
-                .where(ShopProduct.active.is_(True), ShopProduct.image_file_id.is_not(None))
-                .order_by(ShopProduct.title.asc(), ShopProduct.id.asc())
-            )
-        ).all()
+        (await session.scalars(select(ShopProduct).where(ShopProduct.active.is_(True)))).all()
     )
-    return rows
+    return [row for row in _active_rows(rows) if image_map(row)]
 
 
 async def missing_photo_products(session: AsyncSession) -> list[ShopProduct]:
     from sqlalchemy import select
 
     rows = list(
-        (
-            await session.scalars(
-                select(ShopProduct)
-                .where(ShopProduct.active.is_(True), ShopProduct.image_file_id.is_(None))
-                .order_by(ShopProduct.title.asc(), ShopProduct.id.asc())
-            )
-        ).all()
+        (await session.scalars(select(ShopProduct).where(ShopProduct.active.is_(True)))).all()
     )
-    return rows
+    ready = []
+    for row in _active_rows(rows):
+        images = image_map(row)
+        colors = variant_colors(row.variants) or [""]
+        if any(not images.get(color) for color in colors):
+            ready.append(row)
+    return ready
 
 
 async def notify_missing_photos(
@@ -200,7 +217,7 @@ async def notify_missing_photos(
         for row in rows
         if needs_photo_request(
             active=row.active,
-            image_file_id=row.image_file_id,
+            image_file_id=None,
             image_requested_at=_as_utc(row.image_requested_at),
             now=now,
             cooldown=cooldown,

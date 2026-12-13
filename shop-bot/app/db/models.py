@@ -34,6 +34,8 @@ class ShopProduct(Base):
     sku_keys: Mapped[list[Any]] = mapped_column(_json_doc(), nullable=False)
     variants: Mapped[list[Any]] = mapped_column(_json_doc(), nullable=False)
     image_file_id: Mapped[str | None] = mapped_column(Text)
+    color_images: Mapped[dict[str, Any]] = mapped_column(_json_doc(), nullable=False, default=dict)
+    awaiting_photo_color: Mapped[str | None] = mapped_column(Text)
     published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     image_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -42,6 +44,20 @@ class ShopProduct(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ShopManualDraft(Base):
+    """Черновик ручного товара: название, цена, затем фото."""
+
+    __tablename__ = "shop_manual_drafts"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    step: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

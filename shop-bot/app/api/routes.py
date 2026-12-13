@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
@@ -18,6 +19,7 @@ from app.db.models import ShopProduct
 from app.db.session import get_db
 from app.api.rate_limit import allow_order
 from app.services.order_flow import place_order
+from app.services.photos import image_map
 from app.services.orders import OrderError, OrderLineIn
 from app.telegram.client import TelegramClient, TelegramSendError
 
@@ -42,12 +44,25 @@ def _money(value: object) -> str:
     return format(Decimal(str(value)).quantize(Decimal("0.01")), "f")
 
 
-def _image_url(row: ShopProduct) -> str:
+def _image_url(row: ShopProduct, *, color: str = "", file_id: str | None = None) -> str:
+    chosen = file_id or row.image_file_id or ""
     url = f"/api/media/{int(row.id)}.jpg"
-    if not row.image_file_id:
+    if not chosen:
         return url
-    stamp = hashlib.sha256(row.image_file_id.encode("utf-8")).hexdigest()[:8]
+    stamp = hashlib.sha256(chosen.encode("utf-8")).hexdigest()[:8]
+    if color:
+        return f"{url}?c={quote(color)}&v={stamp}"
     return f"{url}?v={stamp}"
+
+
+def _cover(row: ShopProduct) -> tuple[str, str] | None:
+    images = image_map(row)
+    if images:
+        color = next(iter(images))
+        return color, images[color]
+    if row.image_file_id:
+        return "", row.image_file_id
+    return None
 
 
 def _catalog_row(row: ShopProduct) -> dict[str, object]:
@@ -56,7 +71,7 @@ def _catalog_row(row: ShopProduct) -> dict[str, object]:
         "id": int(row.id),
         "title": row.title,
         "family": row.family,
-        "image_url": _image_url(row),
+        "image_url": _image_url(row, color=cover[0], file_id=cover[1]) if (cover := _cover(row)) else _image_url(row),
         "price_min": _money(row.price_min),
         "variant_count": len(variants),
     }
@@ -96,7 +111,15 @@ async def product_detail(product_id: int, session: AsyncSession = Depends(get_db
     if row is None or not row.active or not row.published:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
     variants = row.variants if isinstance(row.variants, list) else []
-    return {**_catalog_row(row), "variants": [_public_variant(item) for item in variants]}
+    images = image_map(row)
+    return {
+        **_catalog_row(row),
+        "variants": [_public_variant(item) for item in variants],
+        "images": [
+            {"color": color, "image_url": _image_url(row, color=color, file_id=file_id)}
+            for color, file_id in images.items()
+        ],
+    }
 
 
 _PUBLIC_VARIANT_KEYS = ("sku_key", "color", "storage", "region", "sim", "title", "price", "label")
@@ -154,16 +177,21 @@ def _media_path(product_id: int, file_id: str) -> Path:
 @router.get("/media/{product_id}.jpg")
 async def media(
     product_id: int,
+    c: str | None = None,
     session: AsyncSession = Depends(get_db),
     telegram: TelegramClient = Depends(get_telegram_client),
 ) -> FileResponse:
     row = await session.get(ShopProduct, product_id)
-    if row is None or not row.published or not row.image_file_id:
+    images = image_map(row) if row is not None else {}
+    file_id = images.get(c) if c is not None else None
+    if not file_id and row is not None and c in (None, ""):
+        file_id = row.image_file_id
+    if row is None or not row.published or not file_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
-    path = _media_path(product_id, row.image_file_id)
+    path = _media_path(product_id, file_id)
     if not path.is_file():
         try:
-            file_path = await telegram.get_file_path(row.image_file_id)
+            file_path = await telegram.get_file_path(file_id)
             payload = await telegram.download_file(file_path)
         except TelegramSendError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="media_unavailable") from exc

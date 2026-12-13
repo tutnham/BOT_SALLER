@@ -115,6 +115,9 @@ def price_lines(
         if variant is None or price is None:
             raise OrderError("price_changed")
         label = str(variant.get("label") or "")
+        color = str(variant.get("color") or "").strip()
+        if color and color.casefold() not in label.casefold():
+            label = f"{color} {label}".strip()
         lines.append(
             PricedLine(
                 product_id=line.product_id,

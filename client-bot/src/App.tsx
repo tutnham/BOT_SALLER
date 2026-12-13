@@ -12,7 +12,7 @@ import { createOrder, errorText, loadCatalog, loadProduct } from "@/lib/api"
 import { addLine, changeQty, readCart, writeCart } from "@/lib/cart"
 import { formatRub, sum } from "@/lib/money"
 import { bootTelegram, closeBot } from "@/lib/telegram"
-import type { CartLine, CatalogItem, Product } from "@/lib/types"
+import type { CartLine, CatalogItem, Product, Variant } from "@/lib/types"
 
 const FAMILY: Record<string, string> = {
   iphone: "iPhone",
@@ -25,6 +25,112 @@ const FAMILY: Record<string, string> = {
 }
 
 type Screen = "catalog" | "product" | "cart" | "checkout" | "done"
+
+function uniqueColors(variants: Variant[]): string[] {
+  const colors: string[] = []
+  for (const variant of variants) {
+    const color = variant.color ?? ""
+    if (color && !colors.includes(color)) colors.push(color)
+  }
+  return colors
+}
+
+function ProductScreen({
+  product,
+  sku,
+  setSku,
+  lineFull,
+  onBack,
+  onAdd,
+}: {
+  product: Product
+  sku: string
+  setSku: (sku: string) => void
+  lineFull: boolean
+  onBack: () => void
+  onAdd: (line: CartLine) => void
+}) {
+  const colors = uniqueColors(product.variants)
+  const [color, setColor] = useState(colors[0] ?? "")
+  const storages = product.variants.filter((variant) => (variant.color ?? "") === color)
+  const chosen = storages.find((variant) => variant.sku_key === sku) ?? storages[0] ?? product.variants.find((variant) => variant.sku_key === sku)
+  const image = product.images?.find((item) => item.color === color)?.image_url ?? product.image_url
+  const showStorage = storages.some((variant) => variant.storage)
+  if (!chosen) {
+    return (
+      <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+        <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={onBack}>
+          Назад
+        </GlassButton>
+        <p className="text-sm text-white/80">У этой карточки нет вариантов.</p>
+      </div>
+    )
+  }
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+      <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={onBack}>
+        Назад
+      </GlassButton>
+      <img src={image} alt="" className="h-auto w-full rounded-[28px]" />
+      <h1 className="text-2xl font-semibold">{product.title}</h1>
+      {colors.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {colors.map((item) => (
+            <GlassButton
+              key={item}
+              size="md"
+              material={item === color ? "tinted" : "clear"}
+              className={item === color ? "bg-neutral-900 text-white" : undefined}
+              onClick={() => {
+                setColor(item)
+                const next = product.variants.find((variant) => (variant.color ?? "") === item)
+                if (next) setSku(next.sku_key)
+              }}
+            >
+              {item}
+            </GlassButton>
+          ))}
+        </div>
+      )}
+      {showStorage && (
+        <div className="flex flex-wrap gap-2">
+          {storages.map((variant) => (
+            <GlassButton
+              key={variant.sku_key}
+              size="md"
+              material={variant.sku_key === chosen.sku_key ? "tinted" : "clear"}
+              className={variant.sku_key === chosen.sku_key ? "bg-neutral-900 text-white" : undefined}
+              onClick={() => setSku(variant.sku_key)}
+            >
+              {variantLabel(variant)}
+            </GlassButton>
+          ))}
+        </div>
+      )}
+      <p className="text-xl tabular-nums">{formatRub(chosen.price)}</p>
+      <GlassActionButton
+        material="tinted"
+        size="lg"
+        className="bg-neutral-900 text-white"
+        pendingLabel="Добавляю"
+        successLabel="В корзине"
+        onAction={() => {
+          if (lineFull) return
+          onAdd({
+            productId: product.id,
+            skuKey: chosen.sku_key,
+            title: product.title,
+            label: [color, variantLabel(chosen)].filter(Boolean).join(" "),
+            price: chosen.price,
+            qty: 1,
+          })
+        }}
+      >
+        {lineFull ? "Не больше 20 позиций" : "В корзину"}
+      </GlassActionButton>
+    </div>
+  )
+}
 
 function variantLabel(variant: Product["variants"][number]): string {
   if (variant.label) return variant.label
@@ -176,49 +282,14 @@ export default function App() {
       )}
 
       {screen === "product" && product && selected && (
-        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
-          <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
-            Назад
-          </GlassButton>
-          <img src={product.image_url} alt="" className="h-auto w-full rounded-[28px]" />
-          <h1 className="text-2xl font-semibold">{product.title}</h1>
-          <div className="flex flex-wrap gap-2">
-            {product.variants.map((variant) => (
-              <GlassButton
-                key={variant.sku_key}
-                size="md"
-                material={variant.sku_key === selected.sku_key ? "tinted" : "clear"}
-                className={variant.sku_key === selected.sku_key ? "bg-neutral-900 text-white" : undefined}
-                onClick={() => setSku(variant.sku_key)}
-              >
-                {variantLabel(variant)}
-              </GlassButton>
-            ))}
-          </div>
-          <p className="text-xl tabular-nums">{formatRub(selected.price)}</p>
-          <GlassActionButton
-            material="tinted"
-            size="lg"
-            className="bg-neutral-900 text-white"
-            pendingLabel="Добавляю"
-            successLabel="В корзине"
-            onAction={() => {
-              if (lineFull) return
-              setCart((current) =>
-                addLine(current, {
-                  productId: product.id,
-                  skuKey: selected.sku_key,
-                  title: product.title,
-                  label: variantLabel(selected),
-                  price: selected.price,
-                  qty: 1,
-                }),
-              )
-            }}
-          >
-            {lineFull ? "Не больше 20 позиций" : "В корзину"}
-          </GlassActionButton>
-        </div>
+        <ProductScreen
+          product={product}
+          sku={sku}
+          setSku={setSku}
+          lineFull={lineFull}
+          onBack={() => setScreen("catalog")}
+          onAdd={(line) => setCart((current) => addLine(current, line))}
+        />
       )}
 
       {screen === "cart" && (
