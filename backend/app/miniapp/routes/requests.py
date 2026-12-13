@@ -783,6 +783,7 @@ async def lookup(
     telegram: TelegramDep,
 ) -> dict[str, Any]:
     """Поиск цены в утверждённом прайсе — тот же путь, что у кнопки карточки бота."""
+    from app.parsers.canonical_sku import price_list_sku_key_from_normalized
     from app.services.first_price_publication_service import (
         publish_price_list_price_safe,
     )
@@ -808,7 +809,9 @@ async def lookup(
                 "bot_text": render_template("price_lookup_done", request_id=request_id)
             }
         result = await lookup_approved_price_list(
-            session, canonical_sku_key=request.canonical_sku_key or ""
+            session,
+            canonical_sku_key=request.canonical_sku_key or "",
+            price_list_sku_key=price_list_sku_key_from_normalized(request.normalized_json),
         )
         if result.reason is None:
             return {

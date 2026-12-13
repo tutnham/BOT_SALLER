@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from loguru import logger
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import and_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,10 @@ from app.db.models import (
     RequestStatus,
     TelegramOutbox,
     TelegramOutboxStatus,
+)
+from app.parsers.canonical_sku import (
+    PRICE_LIST_SKU_KEY_FIELD,
+    price_list_sku_key_from_normalized,
 )
 from app.services.best_quote_service import select_best_quote_for_request
 from app.telegram.client import TelegramClientProtocol
@@ -141,7 +145,8 @@ async def publish_price_list_price(
     settings = get_settings()
     # Флаг гасит мгновенный ответ и при выключенном RFQ.
     lookup_enabled = settings.price_list_instant_answer_enabled
-    if not lookup_enabled or not request.canonical_sku_key:
+    exact_sku_key = price_list_sku_key_from_normalized(request.normalized_json)
+    if not lookup_enabled or (not request.canonical_sku_key and not exact_sku_key):
         return False
     if request.status in (RequestStatus.closed, RequestStatus.cancelled):
         return False
@@ -151,7 +156,9 @@ async def publish_price_list_price(
     from app.services.price_service import find_approved_price_list_price
 
     match = await find_approved_price_list_price(
-        session, canonical_sku_key=request.canonical_sku_key
+        session,
+        canonical_sku_key=request.canonical_sku_key or "",
+        price_list_sku_key=exact_sku_key,
     )
     if match is None:
         return False
@@ -334,8 +341,13 @@ async def replay_unresolved_price_list_requests(
         await session.scalars(
             select(Request).where(
                 Request.status.notin_((RequestStatus.closed, RequestStatus.cancelled)),
-                Request.canonical_sku_key.is_not(None),
-                Request.canonical_sku_key != "",
+                or_(
+                    and_(
+                        Request.canonical_sku_key.is_not(None),
+                        Request.canonical_sku_key != "",
+                    ),
+                    Request.normalized_json[PRICE_LIST_SKU_KEY_FIELD].astext != "",
+                ),
                 or_(
                     Request.price_state.is_(None),
                     Request.price_state != RequestPriceState.published.value,

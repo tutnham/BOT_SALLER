@@ -448,6 +448,7 @@ async def handle_employee_callback(
         return "ok"
 
     if data.action == "req_lookup":
+        from app.parsers.canonical_sku import price_list_sku_key_from_normalized
         from app.services.first_price_publication_service import (
             publish_price_list_price_safe,
         )
@@ -473,7 +474,9 @@ async def handle_employee_callback(
             )
             return "ok"
         lookup = await lookup_approved_price_list(
-            session, canonical_sku_key=request.canonical_sku_key or ""
+            session,
+            canonical_sku_key=request.canonical_sku_key or "",
+            price_list_sku_key=price_list_sku_key_from_normalized(request.normalized_json),
         )
         if lookup.reason is None:
             await _send_request_actions(
@@ -724,6 +727,7 @@ async def _submit_catalog_request(
         source_text=source_text_for(row),
         telegram=telegram,
         reply_chat_id=chat_id,
+        price_list_sku_key=row.sku_key or None,
     )
     await admin_service.clear_dialog(session, telegram_id)
 

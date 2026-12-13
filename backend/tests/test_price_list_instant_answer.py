@@ -856,3 +856,120 @@ async def test_parser_button_sends_marked_up_price_to_client_chat(
     again, again_note = await publish_parser_price(db_session, request=request)
     assert again == "already"
     assert again_note == ""
+
+
+MB_SKU = "MacBook Neo A18|512GB|Indigo||"
+_MB_ITEM = {
+    "sku_key": MB_SKU,
+    "title": "MacBook Neo A18 512GB Indigo",
+    "our_price": "180000.00",
+    "currency": "RUB",
+}
+
+
+@pytest.mark.asyncio
+async def test_lookup_exact_key_finds_non_iphone_row(db_session: AsyncSession) -> None:
+    draft = await _approved_draft(db_session, items=[_MB_ITEM])
+    draft.review_sources = [{"sku_key": MB_SKU, "purchase": "170000.00"}]
+    await db_session.flush()
+
+    lookup = await lookup_approved_price_list(
+        db_session, canonical_sku_key="", price_list_sku_key=MB_SKU
+    )
+
+    assert lookup.reason is None
+    assert lookup.match is not None
+    assert lookup.match.sku_key == MB_SKU
+    assert lookup.match.client_price == Decimal("180000.00")
+    assert lookup.match.purchase_price == Decimal("170000.00")
+    assert lookup.draft_id == draft.id
+
+
+@pytest.mark.asyncio
+async def test_lookup_exact_key_absent_from_draft(db_session: AsyncSession) -> None:
+    await _approved_draft(db_session)
+
+    lookup = await lookup_approved_price_list(
+        db_session, canonical_sku_key="", price_list_sku_key=MB_SKU
+    )
+
+    assert lookup.match is None
+    assert lookup.reason is not None
+    assert lookup.reason.code == "sku_not_in_price_list"
+
+
+@pytest.mark.asyncio
+async def test_lookup_exact_key_without_purchase_source(db_session: AsyncSession) -> None:
+    draft = await _approved_draft(db_session, items=[_MB_ITEM])
+    draft.review_sources = [{"sku_key": "other|sku|key|here|*", "purchase": "1.00"}]
+    await db_session.flush()
+
+    lookup = await lookup_approved_price_list(
+        db_session, canonical_sku_key="", price_list_sku_key=MB_SKU
+    )
+
+    assert lookup.match is None
+    assert lookup.reason is not None
+    assert lookup.reason.code == "sku_no_purchase_source"
+    assert lookup.draft_id == draft.id
+
+
+@pytest.mark.asyncio
+async def test_lookup_exact_key_finds_iphone_row(db_session: AsyncSession) -> None:
+    """Точный ключ строки прайса находит iPhone без канонического моста."""
+    await _approved_draft(db_session)
+
+    lookup = await lookup_approved_price_list(
+        db_session, canonical_sku_key="", price_list_sku_key=DRAFT_SKU
+    )
+
+    assert lookup.reason is None
+    assert lookup.match is not None
+    assert lookup.match.sku_key == DRAFT_SKU
+    assert lookup.match.client_price == Decimal("100500.00")
+
+
+@pytest.mark.asyncio
+async def test_lookup_exact_key_wins_over_canonical_match(db_session: AsyncSession) -> None:
+    """Точный ключ берёт только выбранную строку: canonical-совпадение не фолбэк."""
+    await _approved_draft(db_session)
+
+    lookup = await lookup_approved_price_list(
+        db_session, canonical_sku_key=KEY_15, price_list_sku_key=MB_SKU
+    )
+
+    assert lookup.match is None
+    assert lookup.reason is not None
+    assert lookup.reason.code == "sku_not_in_price_list"
+
+
+@pytest.mark.asyncio
+async def test_lookup_exact_key_matches_chosen_row_among_several(
+    db_session: AsyncSession,
+) -> None:
+    draft = await _approved_draft(
+        db_session,
+        items=[
+            _MB_ITEM,
+            {
+                "sku_key": "MacBook Neo A18|256GB|Indigo||",
+                "title": "MacBook Neo A18 256GB Indigo",
+                "our_price": "150000.00",
+                "currency": "RUB",
+            },
+        ],
+    )
+    draft.review_sources = [
+        {"sku_key": MB_SKU, "purchase": "170000.00"},
+        {"sku_key": "MacBook Neo A18|256GB|Indigo||", "purchase": "140000.00"},
+    ]
+    await db_session.flush()
+
+    lookup = await lookup_approved_price_list(
+        db_session, canonical_sku_key="", price_list_sku_key=MB_SKU
+    )
+
+    assert lookup.reason is None
+    assert lookup.match is not None
+    assert lookup.match.sku_key == MB_SKU
+    assert lookup.match.client_price == Decimal("180000.00")

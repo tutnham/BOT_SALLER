@@ -9,18 +9,25 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    PriceListDraft,
     RequestPriceState,
     TelegramOutbox,
 )
 from app.handlers.request_status_callbacks import handle_request_status_callback
 from app.llm.client import set_llm_client
+from app.parsers.canonical_sku import PRICE_LIST_SKU_KEY_FIELD
+from app.services.first_price_publication_service import (
+    replay_unresolved_price_list_requests,
+)
 from app.services.parser_diagnostics import price_lookup_miss_counts
 from app.services.request_service import create_request
 from tests.conftest import MockLLMClient, MockTelegramClient
 from tests.test_channel_sku_price_projection import KEY_15
-from tests.test_price_list_instant_answer import _approved_draft
+from tests.test_price_list_instant_answer import DRAFT_SKU, _approved_draft
 
 EMPLOYEE_DM = 100100100
+MB_SKU = "MacBook Neo A18|512GB|Indigo||"
+MB_SOURCE = "MacBook Neo A18 512GB Indigo"
 
 
 @pytest.mark.asyncio
@@ -382,3 +389,268 @@ async def test_instant_flag_off_does_not_publish_or_alert(
     ).all() == []
     assert await price_lookup_miss_counts(db_session) == {}
     assert not any("отправлена клиенту" in text for _c, text, _m in mock_telegram.sent)
+
+
+@pytest.mark.asyncio
+async def test_rfq_off_macbook_exact_key_publishes(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    draft = await _approved_draft(
+        db_session,
+        items=[
+            {
+                "sku_key": MB_SKU,
+                "title": "MacBook Neo A18 512GB Indigo",
+                "our_price": "180000.00",
+                "currency": "RUB",
+            }
+        ],
+    )
+    draft.review_sources = [{"sku_key": MB_SKU, "purchase": "170000.00"}]
+    await db_session.flush()
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text=MB_SOURCE,
+            telegram=mock_telegram,
+            price_list_sku_key=MB_SKU,
+        )
+    finally:
+        set_llm_client(None)
+
+    request = outcome.requests[0]
+    assert outcome.sent_count == 0
+    assert request.canonical_sku_key is None
+    assert request.normalized_json.get(PRICE_LIST_SKU_KEY_FIELD) == MB_SKU
+    assert request.price_state == RequestPriceState.published
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
+    assert len(rows) == 1
+    assert "180000" in rows[0].text
+
+
+@pytest.mark.asyncio
+async def test_rfq_off_free_text_non_iphone_reports_neutral_reason(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text=MB_SOURCE,
+            telegram=mock_telegram,
+        )
+    finally:
+        set_llm_client(None)
+
+    request = outcome.requests[0]
+    assert request.price_state == RequestPriceState.unresolved
+    assert request.normalized_json.get(PRICE_LIST_SKU_KEY_FIELD) is None
+    assert await price_lookup_miss_counts(db_session) == {"sku_unparsable": 1}
+    staff = [item for item in mock_telegram.sent if item[0] == seed_employee_telegram_id]
+    assert len(staff) == 1
+    text = staff[0][1]
+    assert "позиция не распознана" in text
+    assert "«Новый запрос»" in text
+    assert "товар не распознан как iPhone" not in text
+
+
+@pytest.mark.asyncio
+async def test_rfq_off_multi_position_drops_exact_key(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    draft = await _approved_draft(
+        db_session,
+        items=[
+            {
+                "sku_key": MB_SKU,
+                "title": "MacBook Neo A18 512GB Indigo",
+                "our_price": "180000.00",
+                "currency": "RUB",
+            },
+            {
+                "sku_key": DRAFT_SKU,
+                "title": "iPhone 15 256GB Black",
+                "our_price": "100500.00",
+                "currency": "RUB",
+            },
+        ],
+    )
+    draft.review_sources = [
+        {"sku_key": MB_SKU, "purchase": "170000.00"},
+        {"sku_key": DRAFT_SKU, "purchase": "100000.00"},
+    ]
+    await db_session.flush()
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text=f"{MB_SOURCE}\niPhone 15 256GB Black",
+            telegram=mock_telegram,
+            price_list_sku_key=MB_SKU,
+        )
+    finally:
+        set_llm_client(None)
+
+    assert len(outcome.requests) == 2
+    by_source = {row.source_text: row for row in outcome.requests}
+    macbook = by_source[MB_SOURCE]
+    iphone = by_source["iPhone 15 256GB Black"]
+    assert macbook.normalized_json.get(PRICE_LIST_SKU_KEY_FIELD) is None
+    assert iphone.normalized_json.get(PRICE_LIST_SKU_KEY_FIELD) is None
+    assert macbook.price_state != RequestPriceState.published
+    assert iphone.price_state == RequestPriceState.published
+    outbox = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == iphone.id)
+        )
+    ).all()
+    assert len(outbox) == 1
+    assert "100500" in outbox[0].text
+
+
+@pytest.mark.asyncio
+async def test_replay_publishes_request_with_exact_key_only(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text=MB_SOURCE,
+            telegram=mock_telegram,
+            price_list_sku_key=MB_SKU,
+        )
+    finally:
+        set_llm_client(None)
+    request = outcome.requests[0]
+    assert request.price_state == RequestPriceState.unresolved
+
+    db_session.add(
+        PriceListDraft(
+            items=[
+                {
+                    "sku_key": MB_SKU,
+                    "title": "MacBook Neo A18 512GB Indigo",
+                    "our_price": "180000.00",
+                    "currency": "RUB",
+                }
+            ],
+            review_sources=[{"sku_key": MB_SKU, "purchase": "170000.00"}],
+            status="approved",
+            approved_at=datetime.now(UTC),
+        )
+    )
+    await db_session.flush()
+
+    published = await replay_unresolved_price_list_requests(db_session, mock_telegram)
+
+    assert published == 1
+    await db_session.refresh(request)
+    assert request.price_state == RequestPriceState.published
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
+    assert len(rows) == 1
+    assert "180000" in rows[0].text
+
+
+@pytest.mark.asyncio
+async def test_lookup_retry_button_publishes_macbook_request(
+    db_session: AsyncSession,
+    seed_employee,
+    seed_employee_telegram_id: int,
+    seed_group_chat_id: int,
+    mock_telegram: MockTelegramClient,
+    mock_llm: MockLLMClient,
+    rfq_off: None,
+) -> None:
+    set_llm_client(mock_llm)
+    try:
+        outcome = await create_request(
+            db_session,
+            group_chat_id=seed_group_chat_id,
+            employee_id=seed_employee.id,
+            source_text=MB_SOURCE,
+            telegram=mock_telegram,
+            price_list_sku_key=MB_SKU,
+        )
+    finally:
+        set_llm_client(None)
+    request = outcome.requests[0]
+    assert request.price_state == RequestPriceState.unresolved
+
+    db_session.add(
+        PriceListDraft(
+            items=[
+                {
+                    "sku_key": MB_SKU,
+                    "title": "MacBook Neo A18 512GB Indigo",
+                    "our_price": "180000.00",
+                    "currency": "RUB",
+                }
+            ],
+            review_sources=[{"sku_key": MB_SKU, "purchase": "170000.00"}],
+            status="approved",
+            approved_at=datetime.now(UTC),
+        )
+    )
+    await db_session.flush()
+
+    await handle_request_status_callback(
+        db_session,
+        {
+            "id": "cb-mb-lookup",
+            "from": {"id": seed_employee_telegram_id},
+            "data": f"reqstatus:lookup:{request.id}:0",
+            "message": {"chat": {"id": seed_employee_telegram_id, "type": "private"}},
+        },
+        telegram=mock_telegram,
+    )
+
+    await db_session.refresh(request)
+    assert request.price_state == RequestPriceState.published
+    rows = (
+        await db_session.scalars(
+            select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
+        )
+    ).all()
+    assert len(rows) == 1
+    assert "180000" in rows[0].text

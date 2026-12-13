@@ -10,6 +10,9 @@ from app.parsers.product_normalizer import normalize_product_text, storage_to_gb
 
 NORMALIZER_VERSION = "v1"
 
+# Поле requests.normalized_json с точным sku_key строки прайса, выбранной в дереве «Новый запрос».
+PRICE_LIST_SKU_KEY_FIELD = "price_list_sku_key"
+
 _WILDCARD = "*"
 
 _BATCH_IPHONE_COLORS: dict[str, str] = {
@@ -320,4 +323,15 @@ def attrs_to_normalized_json(attrs: CanonicalSkuAttrs) -> dict[str, Any]:
         "variant": attrs.variant,
         "ambiguities": list(attrs.ambiguities),
     }
+
+
+def price_list_sku_key_from_normalized(normalized: Any) -> str | None:
+    """Точный sku_key строки прайса из requests.normalized_json или None."""
+    if not isinstance(normalized, dict):
+        return None
+    value = normalized.get(PRICE_LIST_SKU_KEY_FIELD)
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
 

@@ -214,6 +214,7 @@ async def handle_request_status_callback(
         if request.status in (RequestStatus.closed, RequestStatus.cancelled):
             await telegram.answer_callback_query(callback_id, text="Заявка закрыта")
             return "ok"
+        from app.parsers.canonical_sku import price_list_sku_key_from_normalized
         from app.services.first_price_publication_service import (
             publish_price_list_price_safe,
         )
@@ -228,7 +229,9 @@ async def handle_request_status_callback(
             )
         else:
             lookup = await lookup_approved_price_list(
-                session, canonical_sku_key=request.canonical_sku_key or ""
+                session,
+                canonical_sku_key=request.canonical_sku_key or "",
+                price_list_sku_key=price_list_sku_key_from_normalized(request.normalized_json),
             )
             if lookup.reason is None:
                 await telegram.answer_callback_query(callback_id, text="Цена уже отправлена клиенту")

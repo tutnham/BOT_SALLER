@@ -25,6 +25,7 @@ from app.llm.client import (
 from app.parsers.cache import get_cached, set_cached
 from app.parsers.canonical_sku import (
     NORMALIZER_VERSION,
+    PRICE_LIST_SKU_KEY_FIELD,
     build_canonical_sku_key,
     parse_batch_line,
 )
@@ -315,6 +316,7 @@ async def create_request(
     source_text: str,
     telegram: TelegramClientProtocol,
     reply_chat_id: int | None = None,
+    price_list_sku_key: str | None = None,
 ) -> CreateRequestOutcome:
     """
     Create one or more requests (multi-position split), broadcast ``ask``.
@@ -322,6 +324,13 @@ async def create_request(
     Commits before Telegram sends.
     """
     segments = split_positions(source_text)
+    exact_sku_key = (price_list_sku_key or "").strip() or None
+    if exact_sku_key and len(segments) != 1:
+        logger.warning(
+            "create_request: точный ключ прайса отброшен — заявка разбита на {} позиций",
+            len(segments),
+        )
+        exact_sku_key = None
     created: list[Request] = []
     total_sent = 0
     rfq_off = not get_settings().supplier_rfq_enabled
@@ -345,6 +354,8 @@ async def create_request(
         category = str(normalized_json.get("category") or "unknown")
         attrs = parse_batch_line(segment)
         sku_key = build_canonical_sku_key(attrs)
+        if exact_sku_key:
+            normalized_json[PRICE_LIST_SKU_KEY_FIELD] = exact_sku_key
         request = Request(
             group_chat_id=group_chat_id,
             employee_id=employee_id,
@@ -378,7 +389,9 @@ async def create_request(
             if request.price_state == RequestPriceState.published:
                 continue
             lookup = await lookup_approved_price_list(
-                session, canonical_sku_key=request.canonical_sku_key or ""
+                session,
+                canonical_sku_key=request.canonical_sku_key or "",
+                price_list_sku_key=exact_sku_key,
             )
             if lookup.reason is None:
                 continue

@@ -1038,12 +1038,14 @@ async def lookup_approved_price_list(
     session: AsyncSession,
     *,
     canonical_sku_key: str,
+    price_list_sku_key: str | None = None,
     now: datetime | None = None,
 ) -> PriceListLookup:
     """Точный поиск в последнем утверждённом прайсе + код причины промаха."""
     settings = get_settings()
     moment = now or datetime.now(UTC)
-    if not canonical_sku_key:
+    exact_sku_key = (price_list_sku_key or "").strip() or None
+    if not canonical_sku_key and not exact_sku_key:
         return PriceListLookup(match=None, reason=Reason("sku_unparsable"))
     draft = await session.scalar(
         select(PriceListDraft)
@@ -1084,17 +1086,23 @@ async def lookup_approved_price_list(
         if not isinstance(item, dict):
             continue
         sku_key = str(item.get("sku_key") or "")
-        parts = sku_key.split("|")
-        if len(parts) != 5:
-            continue
-        canonical = bridge_parsed_to_canonical(
-            model=parts[0],
-            storage=parts[1] or None,
-            color=parts[2] or None,
-            region=parts[3] or None,
-            sim=parts[4] or None,
-        )
-        if canonical is None or not request_covers_price_key(canonical_sku_key, canonical):
+        if exact_sku_key:
+            matched = sku_key == exact_sku_key
+        else:
+            parts = sku_key.split("|")
+            if len(parts) != 5:
+                continue
+            canonical = bridge_parsed_to_canonical(
+                model=parts[0],
+                storage=parts[1] or None,
+                color=parts[2] or None,
+                region=parts[3] or None,
+                sim=parts[4] or None,
+            )
+            matched = canonical is not None and request_covers_price_key(
+                canonical_sku_key, canonical
+            )
+        if not matched:
             continue
         sku_in_draft = True
         try:
@@ -1140,11 +1148,15 @@ async def find_approved_price_list_price(
     session: AsyncSession,
     *,
     canonical_sku_key: str,
+    price_list_sku_key: str | None = None,
     now: datetime | None = None,
 ) -> ApprovedPriceListMatch | None:
     """Exact lookup in the latest approved price list, without guessing attrs."""
     lookup = await lookup_approved_price_list(
-        session, canonical_sku_key=canonical_sku_key, now=now
+        session,
+        canonical_sku_key=canonical_sku_key,
+        price_list_sku_key=price_list_sku_key,
+        now=now,
     )
     return lookup.match
 
