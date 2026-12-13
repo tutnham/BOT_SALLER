@@ -28,7 +28,7 @@ type Screen = "catalog" | "product" | "cart" | "checkout" | "done"
 
 function variantLabel(variant: Product["variants"][number]): string {
   if (variant.label) return variant.label
-  const text = [variant.color, variant.region, variant.sim].filter(Boolean).join(" ")
+  const text = [variant.storage, variant.region, variant.sim].filter(Boolean).join(" ")
   return text || "Базовая"
 }
 
@@ -156,7 +156,7 @@ export default function App() {
                 <img
                   src={item.image_url}
                   alt=""
-                  className="h-28 w-full rounded-2xl object-cover"
+                  className="h-auto w-full rounded-2xl"
                 />
                 <p className="text-sm font-semibold leading-tight">{item.title}</p>
                 <p className="text-sm tabular-nums">от {formatRub(item.price_min)}</p>
@@ -180,7 +180,7 @@ export default function App() {
           <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
             Назад
           </GlassButton>
-          <img src={product.image_url} alt="" className="h-56 w-full rounded-[28px] object-cover" />
+          <img src={product.image_url} alt="" className="h-auto w-full rounded-[28px]" />
           <h1 className="text-2xl font-semibold">{product.title}</h1>
           <div className="flex flex-wrap gap-2">
             {product.variants.map((variant) => (

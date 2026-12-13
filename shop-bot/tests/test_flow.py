@@ -93,12 +93,12 @@ async def _prepare(url: str) -> None:
         await session.commit()
         fake = FakeTelegram()
         first = await sync_catalog(session, fake, owners_chat_id=-1002)
-        assert first["applied"] == 1
+        assert first["applied"] == 2
         assert len(fake.sent) == 1
         second = await sync_catalog(session, fake, owners_chat_id=-1002)
         assert second["applied"] == 0
         assert len(fake.sent) == 1
-        product = await session.scalar(select(ShopProduct))
+        product = await session.scalar(select(ShopProduct).where(ShopProduct.title == "iPhone 16 Pro Black"))
         assert product is not None
         assert product.published is False
         product.image_file_id = "file-1"
@@ -158,7 +158,7 @@ def test_catalog_and_idempotent_order(client) -> None:
     test_client, fake = client
     catalog = test_client.get("/api/catalog").json()
     item = catalog["items"][0]
-    assert item["title"] == "iPhone 16 Pro 256"
+    assert item["title"] == "iPhone 16 Pro Black"
     assert item["price_min"] == "100000.00"
     body = {
         "idempotency_key": "order-key-1",

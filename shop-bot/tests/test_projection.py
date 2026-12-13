@@ -21,20 +21,21 @@ def _row(**overrides: str) -> PriceRow:
     return PriceRow(**data)  # type: ignore[arg-type]
 
 
-def test_colors_share_one_card_and_min_price() -> None:
+def test_same_color_storages_share_one_card() -> None:
     drafts = group_rows(
         [
-            _row(),
-            _row(color="White", sku_key="sku-white", price=Decimal("90000.50")),
-            _row(family="ipad", generation="", variant="Air", storage="128", sku_key="pad", price=Decimal("50000")),
+            _row(generation="15", variant="", storage="256", sku_key="gb256", price=Decimal("70000.00")),
+            _row(generation="15", variant="", storage="512", sku_key="gb512", price=Decimal("80000.00")),
+            _row(generation="15", variant="", storage="256", color="White", sku_key="white", price=Decimal("71000.00")),
         ]
     )
     assert len(drafts) == 2
-    iphone = next(item for item in drafts if item.family == "iphone")
-    assert iphone.price_min == Decimal("90000.50")
-    assert iphone.sku_keys == ("sku-black", "sku-white")
-    assert iphone.title == "iPhone 16 Pro 256"
-    assert product_key("iphone", "16", "Pro", "256") == iphone.product_key
+    black = next(item for item in drafts if item.title == "iPhone 15 Black")
+    assert black.price_min == Decimal("70000.00")
+    assert black.storage == ""
+    assert [item.storage for item in black.variants] == ["256", "512"]
+    assert [item.label() for item in black.variants] == ["256 EU eSIM", "512 EU eSIM"]
+    assert product_key("iphone", "15", "", "Black") == black.product_key
 
 
 def test_empty_sku_gets_stable_variant_key() -> None:

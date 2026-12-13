@@ -12,6 +12,7 @@ export type Variant = {
   label?: string
   price: string
   color?: string
+  storage?: string
   region?: string
   sim?: string
   title?: string

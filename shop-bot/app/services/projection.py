@@ -1,6 +1,6 @@
 """Группировка строк утверждённого прайса в карточки витрины.
 
-Одна карточка — модель и память. Цвет, регион и SIM остаются вариантами с общей фотографией.
+Одна карточка — модель и цвет. Память, регион и SIM остаются вариантами с одной фотографией.
 """
 
 from __future__ import annotations
@@ -41,13 +41,14 @@ class PriceRow:
 class VariantDraft:
     sku_key: str
     color: str
+    storage: str
     region: str
     sim: str
     title: str
     price: Decimal
 
     def label(self) -> str:
-        parts = [self.color, self.region, self.sim]
+        parts = [self.storage, self.region, self.sim]
         text = " ".join(part for part in parts if part).strip()
         return text or self.title or "Базовая"
 
@@ -55,6 +56,7 @@ class VariantDraft:
         return {
             "sku_key": self.sku_key,
             "color": self.color,
+            "storage": self.storage,
             "region": self.region,
             "sim": self.sim,
             "title": self.title,
@@ -76,8 +78,8 @@ class ProductDraft:
     variants: tuple[VariantDraft, ...]
 
 
-def product_key(family: str, generation: str, variant: str, storage: str) -> str:
-    raw = "|".join((family, generation, variant, storage))
+def product_key(family: str, generation: str, variant: str, color: str) -> str:
+    raw = "|".join((family, generation, variant, color))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -86,7 +88,7 @@ def display_title(
     family: str,
     generation: str,
     variant: str,
-    storage: str,
+    color: str,
     brand: str,
 ) -> str:
     if family == "other":
@@ -94,9 +96,9 @@ def display_title(
     else:
         label = FAMILY_LABELS.get(family, brand or "Товар")
     if family in _MODEL_FIRST:
-        parts = [label, variant, generation, storage]
+        parts = [label, variant, generation, color]
     else:
-        parts = [label, generation, variant, storage]
+        parts = [label, generation, variant, color]
     return " ".join(part for part in parts if part)
 
 
@@ -124,7 +126,7 @@ def _variant_sku(row: PriceRow, seen: set[str]) -> str:
 def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
     buckets: dict[str, list[PriceRow]] = {}
     for row in rows:
-        key = product_key(row.family, row.generation, row.variant, row.storage)
+        key = product_key(row.family, row.generation, row.variant, row.color)
         buckets.setdefault(key, []).append(row)
     drafts: list[ProductDraft] = []
     for key, grouped in buckets.items():
@@ -134,25 +136,27 @@ def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
             VariantDraft(
                 sku_key=_variant_sku(row, seen),
                 color=row.color,
+                storage=row.storage,
                 region=row.region,
                 sim=row.sim,
                 title=row.title,
                 price=row.price,
             )
-            for row in sorted(grouped, key=lambda item: (item.color, item.region, item.sim, item.sku_key))
+            for row in sorted(grouped, key=lambda item: (item.storage, item.region, item.sim, item.sku_key))
         )
+        storages = tuple(dict.fromkeys(item.storage for item in variants if item.storage))
         drafts.append(
             ProductDraft(
                 product_key=key,
                 family=sample.family,
                 generation=sample.generation,
                 variant=sample.variant,
-                storage=sample.storage,
+                storage=storages[0] if len(storages) == 1 else "",
                 title=display_title(
                     family=sample.family,
                     generation=sample.generation,
                     variant=sample.variant,
-                    storage=sample.storage,
+                    color=sample.color,
                     brand=sample.brand,
                 ),
                 price_min=min(item.price for item in variants),
