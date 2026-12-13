@@ -4,19 +4,42 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-PAGE_SIZE = 6
+from app.services.projection import FAMILY_LABELS
+
+PAGE_SIZE = 8
 
 
 def button_title(title: str) -> str:
-    label = f"Фото: {title}".strip()
+    label = title.strip() or "Позиция"
     if len(label) <= 40:
         return label
     return label[:39] + "…"
 
 
-def photo_keyboard(
-    products: list[tuple[int, str]], page: int
+def _family_code(code: str) -> str:
+    return code if code in FAMILY_LABELS else "other"
+
+
+def ordered_families(codes: list[str]) -> list[str]:
+    present = {_family_code(code) for code in codes}
+    ordered = [code for code in FAMILY_LABELS if code in present]
+    return ordered
+
+
+def category_keyboard(codes: list[str]) -> tuple[str, dict[str, list[list[dict[str, str]]]]]:
+    families = ordered_families(codes)
+    rows = [
+        [{"text": FAMILY_LABELS[code], "callback_data": f"imgc:{code}"}]
+        for code in families
+    ]
+    text = "Нет фото. Выберите категорию." if families else "У всех карточек есть фото."
+    return text, {"inline_keyboard": rows}
+
+
+def product_keyboard(
+    products: list[tuple[int, str]], family: str, page: int
 ) -> tuple[str, dict[str, list[list[dict[str, str]]]]]:
+    code = _family_code(family)
     total_pages = max(1, (len(products) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(max(page, 0), total_pages - 1)
     chunk = products[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
@@ -26,23 +49,41 @@ def photo_keyboard(
     ]
     nav: list[dict[str, str]] = []
     if page > 0:
-        nav.append({"text": "◀", "callback_data": f"imgpage:{page - 1}"})
+        nav.append({"text": "◀ Назад", "callback_data": f"imgp:{code}:{page - 1}"})
     if page + 1 < total_pages:
-        nav.append({"text": "Ещё", "callback_data": f"imgpage:{page + 1}"})
+        nav.append({"text": "Вперед ▶", "callback_data": f"imgp:{code}:{page + 1}"})
     if nav:
         rows.append(nav)
-    text = f"Нет фото у {len(products)} позиций. Нажмите кнопку и пришлите снимок."
+    rows.append([{"text": "Назад", "callback_data": "imgb"}])
+    label = FAMILY_LABELS[code]
+    text = f"Нет фото: {label}. Выберите позицию."
     if total_pages > 1:
         text += f"\nСтраница {page + 1} из {total_pages}."
     return text, {"inline_keyboard": rows}
 
 
+def photo_keyboard(
+    products: list[tuple[int, str]], page: int
+) -> tuple[str, dict[str, list[list[dict[str, str]]]]]:
+    return product_keyboard(products, "other", page)
+
+
+def _family_token(value: str) -> bool:
+    return bool(value) and value.replace("_", "").isalnum()
+
+
 def parse_callback(data: str) -> tuple[str, ...] | None:
     parts = (data or "").split(":")
+    if len(parts) == 2 and parts[0] == "imgc" and _family_token(parts[1]):
+        return ("cat", parts[1])
+    if parts == ["imgb"]:
+        return ("back",)
+    if len(parts) == 3 and parts[0] == "imgp" and _family_token(parts[1]) and parts[2].isdigit():
+        return ("page", parts[1], parts[2])
     if len(parts) == 3 and parts[0] == "img" and parts[1].isdigit() and parts[2].isdigit():
         return ("img", parts[1], parts[2])
     if len(parts) == 2 and parts[0] == "imgpage" and parts[1].isdigit():
-        return ("page", parts[1])
+        return ("page", "other", parts[1])
     if len(parts) == 3 and parts[0] == "ord" and parts[1] in {"ok", "no"} and parts[2].isdigit():
         return ("ord", parts[1], parts[2])
     return None

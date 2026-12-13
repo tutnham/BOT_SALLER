@@ -241,3 +241,114 @@ def test_photo_callback_publishes(tmp_path: Path) -> None:
         await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_owner_from_buyers_bot_publishes_in_private_chat(tmp_path: Path) -> None:
+    url = "sqlite+aiosqlite:///" + (tmp_path / "owner-photo.db").as_posix()
+
+    async def run() -> None:
+        engine = _engine(url)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("CREATE TABLE owners (telegram_id INTEGER PRIMARY KEY)"))
+            await conn.execute(text("INSERT INTO owners (telegram_id) VALUES (5)"))
+        async with factory() as session:
+            session.add(
+                ShopProduct(
+                    product_key="abc",
+                    family="iphone",
+                    generation="16",
+                    variant="Pro",
+                    storage="256",
+                    title="iPhone 16 Pro 256",
+                    price_min=100,
+                    sku_keys=["sku"],
+                    variants=[],
+                    active=True,
+                    published=False,
+                )
+            )
+            await session.commit()
+            product_id = int((await session.scalar(select(ShopProduct))).id)
+            fake = FakeTelegram()
+            settings = get_settings()
+            await handle_update(
+                session,
+                fake,
+                {"message": {"chat": {"id": 5}, "from": {"id": 5}, "text": "/start"}},
+                settings,
+            )
+            menu = fake.sent[-1]
+            assert menu["text"].startswith("Нет фото")
+            assert menu["reply_markup"]["inline_keyboard"][0][0]["text"] == "iPhone"
+            await handle_update(
+                session,
+                fake,
+                {
+                    "callback_query": {
+                        "id": "cat",
+                        "data": "imgc:iphone",
+                        "from": {"id": 5},
+                        "message": {"chat": {"id": 5}, "message_id": 2},
+                    }
+                },
+                settings,
+            )
+            opened = fake.edits[-1]
+            assert opened["reply_markup"]["inline_keyboard"][0][0]["text"] == "iPhone 16 Pro 256"
+            await handle_update(
+                session,
+                fake,
+                {
+                    "callback_query": {
+                        "id": "cb",
+                        "data": f"img:{product_id}:0",
+                        "from": {"id": 5},
+                        "message": {"chat": {"id": 5}, "message_id": 2},
+                    }
+                },
+                settings,
+            )
+            await handle_update(
+                session,
+                fake,
+                {
+                    "message": {
+                        "chat": {"id": 5},
+                        "from": {"id": 5},
+                        "photo": [{"file_id": "owner-photo", "file_size": 20}],
+                    }
+                },
+                settings,
+            )
+            product = await session.get(ShopProduct, product_id)
+            assert product is not None
+            assert product.image_file_id == "owner-photo"
+            assert product.published is True
+            refreshed = fake.edits[-1]
+            labels = [
+                button["text"]
+                for row in refreshed["reply_markup"]["inline_keyboard"]
+                for button in row
+            ]
+            assert "iPhone 16 Pro 256" not in labels
+            assert "iPhone" not in labels
+            stranger = FakeTelegram()
+            await handle_update(
+                session,
+                stranger,
+                {
+                    "message": {
+                        "chat": {"id": 9},
+                        "from": {"id": 9},
+                        "photo": [{"file_id": "nope", "file_size": 20}],
+                    }
+                },
+                settings,
+            )
+            assert stranger.sent == []
+            assert product.image_file_id == "owner-photo"
+        await engine.dispose()
+
+    asyncio.run(run())

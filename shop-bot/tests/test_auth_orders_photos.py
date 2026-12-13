@@ -59,8 +59,10 @@ def test_order_uses_draft_price_not_a_missing_sku() -> None:
 
 def test_photo_keyboard_and_largest_file() -> None:
     text, markup = photo_keyboard([(1, "iPhone 16 Pro 256"), (2, "iPad Air")], 0)
-    assert "2" in text
+    assert "Прочее" in text
+    assert markup["inline_keyboard"][0][0]["text"] == "iPhone 16 Pro 256"
     assert markup["inline_keyboard"][0][0]["callback_data"] == "img:1:0"
+    assert parse_callback("imgc:iphone") == ("cat", "iphone")
     assert parse_callback("img:15:2") == ("img", "15", "2")
     assert parse_callback("ord:ok:9") == ("ord", "ok", "9")
     assert parse_callback("nope") is None

@@ -5,13 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from loguru import logger
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.db.models import ShopOrder, ShopProduct, ShopSyncState
+from app.db.models import ShopOrder, ShopProduct
 from app.services.orders import order_card
-from app.services.photos import largest_file_id, parse_callback, photo_keyboard
+from app.services.photos import category_keyboard, largest_file_id, parse_callback, product_keyboard
 from app.services.sync_service import missing_photo_products
 from app.telegram.client import TelegramClient, TelegramSendError
 
@@ -48,10 +48,81 @@ async def handle_update(
         return
     text = message.get("text")
     if isinstance(text, str) and text.startswith("/start"):
-        await _on_start(telegram, message, settings)
+        await _on_start(session, telegram, message, settings)
 
 
-async def _on_start(telegram: TelegramClient, message: dict, settings: Settings) -> None:
+def _user_id(payload: dict) -> int | None:
+    user = payload.get("from") if isinstance(payload.get("from"), dict) else {}
+    if user.get("id") is None:
+        return None
+    return int(user["id"])
+
+
+async def _is_owner(session: AsyncSession, user_id: int) -> bool:
+    found = await session.execute(
+        text("SELECT 1 FROM owners WHERE telegram_id = :telegram_id LIMIT 1"),
+        {"telegram_id": user_id},
+    )
+    return found.first() is not None
+
+
+async def _can_add_photo(
+    session: AsyncSession, settings: Settings, chat_id: int, user_id: int | None
+) -> bool:
+    if settings.shop_owners_chat_id is not None and chat_id == settings.shop_owners_chat_id:
+        return True
+    if user_id is None or chat_id != user_id:
+        return False
+    return await _is_owner(session, user_id)
+
+
+# user_id -> (chat_id, message_id, family). family пустой — экран категорий.
+_list_target: dict[int, tuple[int, int, str]] = {}
+
+
+def _family_of(row: ShopProduct) -> str:
+    code = (row.family or "").strip()
+    return code or "other"
+
+
+async def _paint_photo_menu(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    chat_id: int,
+    *,
+    family: str = "",
+    page: int = 0,
+    edit_message_id: int | None = None,
+    user_id: int | None = None,
+) -> None:
+    rows = await missing_photo_products(session)
+    shown_family = family
+    if shown_family:
+        visible = [row for row in rows if _family_of(row) == shown_family]
+        if visible:
+            text, markup = product_keyboard(
+                [(int(row.id), row.title) for row in visible], shown_family, page
+            )
+        else:
+            shown_family = ""
+            text, markup = category_keyboard([_family_of(row) for row in rows])
+    else:
+        text, markup = category_keyboard([_family_of(row) for row in rows])
+    shown_id = edit_message_id
+    if shown_id is not None:
+        try:
+            await telegram.edit_message_text(chat_id, shown_id, text, reply_markup=markup)
+        except TelegramSendError:
+            shown_id = await telegram.send_message(chat_id, text, reply_markup=markup)
+    else:
+        shown_id = await telegram.send_message(chat_id, text, reply_markup=markup)
+    if user_id is not None and shown_id is not None:
+        _list_target[user_id] = (chat_id, int(shown_id), shown_family)
+
+
+async def _on_start(
+    session: AsyncSession, telegram: TelegramClient, message: dict, settings: Settings
+) -> None:
     chat_id = _chat_id(message)
     if chat_id is None:
         return
@@ -67,6 +138,9 @@ async def _on_start(telegram: TelegramClient, message: dict, settings: Settings)
         "Витрина техники. Откройте каталог и оформите заказ.",
         reply_markup=markup,
     )
+    user_id = _user_id(message)
+    if user_id is not None and chat_id == user_id and await _is_owner(session, user_id):
+        await _paint_photo_menu(session, telegram, chat_id, user_id=user_id)
 
 
 async def _answer(telegram: TelegramClient, callback_id: str, text: str | None = None) -> None:
@@ -92,15 +166,50 @@ async def _on_callback(
         await _answer(telegram, callback_id)
         return
     kind = parsed[0]
-    if kind in {"img", "page"}:
-        if settings.shop_owners_chat_id is None or chat_id != settings.shop_owners_chat_id:
+    if kind in {"img", "page", "cat", "back"}:
+        if not await _can_add_photo(session, settings, chat_id, user_id):
             await _answer(telegram, callback_id, "Только в чате владельцев")
             return
-        if kind == "page":
-            await _show_photo_page(session, telegram, chat_id, int(parsed[1]), settings)
+        raw_id = message.get("message_id")
+        message_id = int(raw_id) if raw_id is not None else None
+        if kind == "cat":
+            await _paint_photo_menu(
+                session,
+                telegram,
+                chat_id,
+                family=parsed[1],
+                edit_message_id=message_id,
+                user_id=user_id,
+            )
             await _answer(telegram, callback_id)
             return
-        await _arm_photo(session, telegram, int(parsed[1]), user_id, settings)
+        if kind == "back":
+            await _paint_photo_menu(
+                session,
+                telegram,
+                chat_id,
+                edit_message_id=message_id,
+                user_id=user_id,
+            )
+            await _answer(telegram, callback_id)
+            return
+        if kind == "page":
+            await _paint_photo_menu(
+                session,
+                telegram,
+                chat_id,
+                family=parsed[1],
+                page=int(parsed[2]),
+                edit_message_id=message_id,
+                user_id=user_id,
+            )
+            await _answer(telegram, callback_id)
+            return
+        await _arm_photo(session, telegram, int(parsed[1]), chat_id, user_id, settings)
+        if user_id is not None and message_id is not None:
+            current = _list_target.get(user_id)
+            family = current[2] if current is not None else ""
+            _list_target[user_id] = (chat_id, message_id, family)
         await _answer(telegram, callback_id, "Пришлите фото сюда")
         return
     if settings.shop_staff_chat_id is None or chat_id != settings.shop_staff_chat_id:
@@ -110,45 +219,21 @@ async def _on_callback(
     await _answer(telegram, callback_id)
 
 
-async def _show_photo_page(
-    session: AsyncSession,
-    telegram: TelegramClient,
-    chat_id: int,
-    page: int,
-    settings: Settings,
-) -> None:
-    rows = await missing_photo_products(session)
-    state = await session.get(ShopSyncState, 1)
-    text, markup = photo_keyboard([(int(row.id), row.title) for row in rows], page)
-    if not rows:
-        text, markup = "У всех карточек есть фото.", {"inline_keyboard": []}
-    message_id = state.photo_message_id if state else None
-    if message_id:
-        await telegram.edit_message_text(chat_id, int(message_id), text, reply_markup=markup)
-    else:
-        sent = await telegram.send_message(chat_id, text, reply_markup=markup)
-        if state is None:
-            state = ShopSyncState(id=1, photo_message_id=sent)
-            session.add(state)
-        else:
-            state.photo_message_id = sent
-    await session.commit()
-
-
 async def _arm_photo(
     session: AsyncSession,
     telegram: TelegramClient,
     product_id: int,
+    chat_id: int,
     user_id: int | None,
     settings: Settings,
 ) -> None:
-    if user_id is None or settings.shop_owners_chat_id is None:
+    if user_id is None:
         return
     product = await session.get(ShopProduct, product_id)
     if product is None or not product.active:
         return
     if product.image_file_id:
-        await telegram.send_message(settings.shop_owners_chat_id, f"Фото уже есть: {product.title}")
+        await telegram.send_message(chat_id, f"Фото уже есть: {product.title}")
         return
     until = datetime.now(UTC) + timedelta(minutes=settings.photo_wait_minutes)
     await session.execute(
@@ -160,7 +245,7 @@ async def _arm_photo(
     product.awaiting_photo_until = until
     await session.commit()
     await telegram.send_message(
-        settings.shop_owners_chat_id,
+        chat_id,
         f"Жду фото для «{product.title}». Пришлите одним сообщением.",
     )
 
@@ -172,12 +257,11 @@ async def _on_photo(
     settings: Settings,
 ) -> None:
     chat_id = _chat_id(message)
-    if settings.shop_owners_chat_id is None or chat_id != settings.shop_owners_chat_id:
+    user_id = _user_id(message)
+    if chat_id is None or user_id is None:
         return
-    user = message.get("from") if isinstance(message.get("from"), dict) else {}
-    if user.get("id") is None:
+    if not await _can_add_photo(session, settings, chat_id, user_id):
         return
-    user_id = int(user["id"])
     file_id = largest_file_id(message["photo"])
     if not file_id:
         return
@@ -205,7 +289,20 @@ async def _on_photo(
     product.updated_at = now
     await session.commit()
     await telegram.send_message(chat_id, f"Опубликовано: {product.title}")
-    await _show_photo_page(session, telegram, chat_id, 0, settings)
+    target = _list_target.get(user_id)
+    edit_id = None
+    family = _family_of(product)
+    if target is not None and target[0] == chat_id:
+        edit_id = target[1]
+        family = target[2] or family
+    await _paint_photo_menu(
+        session,
+        telegram,
+        chat_id,
+        family=family,
+        edit_message_id=edit_id,
+        user_id=user_id,
+    )
 
 
 async def _set_order_status(

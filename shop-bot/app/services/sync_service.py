@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ShopProduct, ShopSyncState
-from app.services.photos import needs_photo_request, photo_keyboard
+from app.services.photos import category_keyboard, needs_photo_request
 from app.services.projection import ProductDraft, group_rows, rows_from_records
 
 _DRAFT_SQL = text(
@@ -151,7 +151,7 @@ async def notify_missing_photos(
     ]
     if not due:
         return 0
-    text_value, markup = photo_keyboard([(int(row.id), row.title) for row in rows], 0)
+    text_value, markup = category_keyboard([row.family for row in rows])
     state = await _state(session)
     message_id = state.photo_message_id
     if message_id:
