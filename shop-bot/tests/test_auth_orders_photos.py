@@ -7,10 +7,14 @@ from urllib.parse import urlencode
 
 import pytest
 
+from types import SimpleNamespace
+
 from app.api.auth import verify_init_data
+from app.api.routes import catalog_family
 from app.services.orders import OrderError, OrderLineIn, order_card, price_lines
 from app.services.photos import (
     button_label,
+    manual_category_keyboard,
     largest_file_id,
     needs_photo_request,
     parse_callback,
@@ -94,6 +98,16 @@ def test_order_card_shows_supplier() -> None:
     assert "Поставщик: BigOpt #12" in card
 
 
+def test_manual_category_keeps_known_family() -> None:
+    markup = manual_category_keyboard(["iphone", "other", "samsung"])
+    labels = [row[0]["text"] for row in markup["inline_keyboard"]]
+    assert labels == ["iPhone", "Samsung", "Отдельная кнопка"]
+    own = SimpleNamespace(product_key="manual:a", family="other", title="Чехол")
+    placed = SimpleNamespace(product_key="manual:b", family="iphone", title="Чехол")
+    assert catalog_family(own) == "Чехол"
+    assert catalog_family(placed) == "iphone"
+
+
 def test_photo_keyboard_and_largest_file() -> None:
     text, markup = photo_keyboard([(1, "iPhone 16 Pro 256"), (2, "iPad Air")], 0)
     assert "Прочее" in text
@@ -101,6 +115,9 @@ def test_photo_keyboard_and_largest_file() -> None:
     assert markup["inline_keyboard"][0][0]["callback_data"] == "img:1:0:0"
     assert parse_callback("imgc:iphone") == ("cat", "iphone")
     assert parse_callback("addp") == ("add",)
+    assert parse_callback("addf:iphone") == ("addfam", "iphone")
+    assert parse_callback("addf:own") == ("addfam", "own")
+    assert parse_callback("addf:nope") is None
     assert parse_callback("imge") == ("edit",)
     assert parse_callback("imge:iphone") == ("editcat", "iphone")
     assert parse_callback("imgr:15:0") == ("replace", "15", "0", "0")

@@ -23,13 +23,14 @@ from app.services.photos import (
     image_map,
     largest_file_id,
     listed_photo_slots,
+    manual_category_keyboard,
     parse_callback,
     photo_button_label,
     photo_match_key,
     product_keyboard,
     variant_colors,
 )
-from app.services.projection import parse_price
+from app.services.projection import FAMILY_LABELS, parse_price
 from app.services.sync_service import missing_photo_products, photographed_products
 from app.telegram.client import TelegramClient, TelegramSendError
 
@@ -223,7 +224,7 @@ async def _on_callback(
         await _answer(telegram, callback_id)
         return
     kind = parsed[0]
-    if kind in {"img", "page", "cat", "back", "edit", "editcat", "editpage", "replace", "add"}:
+    if kind in {"img", "page", "cat", "back", "edit", "editcat", "editpage", "replace", "add", "addfam"}:
         if not await _can_add_photo(session, telegram, settings, chat_id, user_id):
             await _answer(telegram, callback_id, "Только в чате владельцев")
             return
@@ -231,6 +232,10 @@ async def _on_callback(
         message_id = int(raw_id) if raw_id is not None else None
         if kind == "add":
             await _start_manual(session, telegram, chat_id, user_id)
+            await _answer(telegram, callback_id)
+            return
+        if kind == "addfam":
+            await _choose_manual_family(session, telegram, chat_id, user_id, parsed[1])
             await _answer(telegram, callback_id)
             return
         if kind == "edit":
@@ -465,6 +470,7 @@ async def _start_manual(
         session.add(draft)
     draft.step = "title"
     draft.title = ""
+    draft.family = ""
     draft.price = None
     draft.updated_at = datetime.now(UTC)
     await session.commit()
@@ -493,10 +499,25 @@ async def _on_manual_text(
             await telegram.send_message(chat_id, "Название от 2 до 80 символов.")
             return
         draft.title = title
-        draft.step = "price"
+        draft.family = ""
+        draft.step = "family"
         draft.updated_at = datetime.now(UTC)
         await session.commit()
-        await telegram.send_message(chat_id, "Напишите цену в рублях, например 70000.")
+        codes = list(
+            (
+                await session.scalars(
+                    select(ShopProduct.family).where(ShopProduct.active.is_(True))
+                )
+            ).all()
+        )
+        await telegram.send_message(
+            chat_id,
+            f"Куда добавить «{title}»? Категория или отдельная кнопка.",
+            reply_markup=manual_category_keyboard([str(code or "") for code in codes]),
+        )
+        return
+    if draft.step == "family":
+        await telegram.send_message(chat_id, "Нажмите категорию кнопкой.")
         return
     if draft.step == "price":
         price = parse_price(message_text.replace(" ", "").replace(",", "."))
@@ -508,6 +529,26 @@ async def _on_manual_text(
         draft.updated_at = datetime.now(UTC)
         await session.commit()
         await telegram.send_message(chat_id, f"Жду фото для «{draft.title}». Пришлите одним сообщением.")
+
+
+async def _choose_manual_family(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    chat_id: int,
+    user_id: int | None,
+    code: str,
+) -> None:
+    if user_id is None:
+        return
+    draft = await session.get(ShopManualDraft, user_id)
+    if draft is None or draft.step != "family":
+        await telegram.send_message(chat_id, "Сначала напишите название.")
+        return
+    draft.family = "" if code == "own" else code
+    draft.step = "price"
+    draft.updated_at = datetime.now(UTC)
+    await session.commit()
+    await telegram.send_message(chat_id, "Напишите цену в рублях, например 70000.")
 
 
 async def _finish_manual(
@@ -522,7 +563,7 @@ async def _finish_manual(
         return False
     product = ShopProduct(
         product_key=f"manual:{uuid.uuid4().hex}",
-        family="other",
+        family=draft.family if draft.family in FAMILY_LABELS else "other",
         generation="",
         variant="",
         storage="",

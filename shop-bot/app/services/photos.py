@@ -193,6 +193,17 @@ def ordered_families(codes: list[str]) -> list[str]:
     return ordered
 
 
+def manual_category_keyboard(codes: list[str]) -> dict[str, list[list[dict[str, str]]]]:
+    """Уже существующие категории и отдельная кнопка с названием товара."""
+    rows = [
+        [{"text": FAMILY_LABELS[code], "callback_data": f"addf:{code}"}]
+        for code in ordered_families(codes)
+        if code != "other"
+    ]
+    rows.append([{"text": "Отдельная кнопка", "callback_data": "addf:own"}])
+    return {"inline_keyboard": rows}
+
+
 def category_keyboard(codes: list[str]) -> tuple[str, dict[str, list[list[dict[str, str]]]]]:
     families = ordered_families(codes)
     rows = [
@@ -273,6 +284,8 @@ def parse_callback(data: str) -> tuple[str, ...] | None:
         return ("cat", parts[1])
     if parts == ["addp"]:
         return ("add",)
+    if len(parts) == 2 and parts[0] == "addf" and (parts[1] == "own" or parts[1] in FAMILY_LABELS):
+        return ("addfam", parts[1])
     if parts == ["imge"]:
         return ("edit",)
     if len(parts) == 2 and parts[0] == "imge" and _family_token(parts[1]):

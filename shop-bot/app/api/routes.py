@@ -66,12 +66,13 @@ def _cover(row: ShopProduct) -> tuple[str, str] | None:
 
 
 def catalog_family(row: ShopProduct) -> str:
-    """Ручной товар — кнопка с написанным названием, не пункт «Ещё»."""
-    if str(row.product_key).startswith("manual:"):
+    """Ручной товар без категории — кнопка с названием. Выбранная категория остаётся своей."""
+    stored = (row.family or "").strip()
+    if str(row.product_key).startswith("manual:") and stored in {"", "other"}:
         title = (row.title or "").strip()
         if title:
             return title
-    return (row.family or "").strip()
+    return stored
 
 
 def _catalog_row(row: ShopProduct) -> dict[str, object]:
