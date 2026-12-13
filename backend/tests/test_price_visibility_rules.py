@@ -89,11 +89,7 @@ async def test_draft_message_hides_sensitive_fields(
         for chat_id, text, *_ in mock_telegram.sent
         if "/approve_price" in text
     ]
-    assert approval_texts
-    for text in approval_texts:
-        lowered = text.lower()
-        for fragment in FORBIDDEN_FRAGMENTS:
-            assert fragment.lower() not in lowered
+    assert approval_texts == []
 
 
 @pytest.mark.asyncio
@@ -134,7 +130,7 @@ async def test_draft_also_notifies_dm_ok_owners(
         for chat_id, text, *_ in mock_telegram.sent
         if "/approve_price" in text
     }
-    assert approval_chats == {PRICE_APPROVAL_CHAT_ID, seed_owner.telegram_id}
+    assert approval_chats == set()
 
 
 def test_published_price_hides_internals_and_escapes_titles() -> None:

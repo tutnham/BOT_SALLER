@@ -298,7 +298,7 @@ async def test_manual_full_history_job_draft_with_markup(
 
     draft = await db_session.get(PriceListDraft, result["draft_id"])
     assert draft is not None
-    assert draft.status == "pending"
+    assert draft.status == "approved"
     assert draft.items[0]["our_price"] == "70500.00"
     assert set(draft.items[0]) == {"sku_key", "title", "our_price", "currency"}
     assert draft.review_sources[0]["purchase"] == "70000.00"
@@ -307,9 +307,7 @@ async def test_manual_full_history_job_draft_with_markup(
     approval_msgs = [
         text for _chat_id, text, _markup in mock_telegram.sent if "/approve_price" in text
     ]
-    assert len(approval_msgs) == 1
-    assert "Первый прайс." in approval_msgs[0]
-    assert "закуп" not in approval_msgs[0]
+    assert approval_msgs == []
     assert not any("Происхождение цен" in text for _chat_id, text, _markup in mock_telegram.sent)
     set_llm_client(None)
 

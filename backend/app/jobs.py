@@ -62,19 +62,12 @@ async def run_morning_price(
     notify_draft = bool(result.pop("notify_draft", False))
     draft_id = result.get("draft_id")
     await session.commit()
-    if draft_id is not None:
-        if notify_draft:
-            await notify_morning_price_draft(
-                session,
-                telegram,
-                draft_id=int(draft_id),
-            )
-        else:
-            from app.services.price_service import remind_unapproved_price_draft
-
-            await remind_unapproved_price_draft(
-                session, telegram, draft_id=int(draft_id)
-            )
+    if draft_id is not None and notify_draft:
+        await notify_morning_price_draft(
+            session,
+            telegram,
+            draft_id=int(draft_id),
+        )
     if prompt_ids:
         rules: list[MarkupRule] = []
         for rule_id in prompt_ids:

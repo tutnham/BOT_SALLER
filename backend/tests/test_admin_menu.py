@@ -1856,7 +1856,8 @@ async def test_main_menu_has_parser_button(
     labels = _button_labels(_last_markup(mock_telegram))
     assert "Боты поставщиков" in labels
     assert "Наценки" not in labels
-    assert labels[0] == "Утвердить актуальный"
+    assert labels[0] == "▶ Запустить прайс"
+    assert "Утвердить актуальный" not in labels
 
 
 @pytest.mark.asyncio

@@ -236,7 +236,7 @@ async def test_draft_list_preview_and_legacy_publication_targets(
     assert body["review_sources"][0]["purchase"] == "80000.00"
     assert body["changes_text"] == await price_service.draft_change_block(db_session, latest)
     assert {"chat_id": -100777123, "title": "-100777123"} in body["publication_targets"]
-    assert body["can_approve"] is True and body["can_reject"] is True
+    assert body["can_approve"] is False and body["can_reject"] is False
     target = await db_session.scalar(select(PricePublishChannel).where(PricePublishChannel.chat_id == -100777123))
     assert target is not None and target.source == "env"
     channels = (await miniapp_client.get("/miniapp/price/publish-channels")).json()["items"]
@@ -332,11 +332,11 @@ async def test_employee_current_uses_only_approved_client_prices_and_age_policy(
     approved.approved_at = datetime.now(UTC) - timedelta(hours=1000)
     await db_session.flush()
     response = await miniapp_client.get("/miniapp/price/current")
-    assert response.json()["stale"] is True
-    assert response.json()["items"] == []
+    assert response.json()["stale"] is False
+    assert response.json()["items"] == ITEMS
     await login(miniapp_client, OWNER_TG_ID)
     body = (await miniapp_client.get("/miniapp/price/current")).json()
-    assert body["stale"] is True and body["review_sources"][0]["purchase"] == "80000.00"
+    assert body["stale"] is False and body["review_sources"][0]["purchase"] == "80000.00"
 
 
 @pytest.mark.parametrize("complete", [True, False])

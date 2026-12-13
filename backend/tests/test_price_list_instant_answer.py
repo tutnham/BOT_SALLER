@@ -787,9 +787,8 @@ async def test_lookup_reports_stale_draft(db_session: AsyncSession) -> None:
 
     lookup = await lookup_approved_price_list(db_session, canonical_sku_key=KEY_15)
 
-    assert lookup.match is None
-    assert lookup.reason is not None
-    assert lookup.reason.code == "price_list_stale"
+    assert lookup.match is not None
+    assert lookup.reason is None
     assert lookup.draft_age_hours is not None
     assert lookup.draft_age_hours > 26
 

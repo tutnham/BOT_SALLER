@@ -305,6 +305,26 @@ def leaf_label(row: CatalogRow) -> str:
     return row.title or source_text_for(row)
 
 
+def browse_price_line(row: CatalogRow, review: dict[str, Any] | None) -> str:
+    """Строка «Собранных цен»: поставщик, закуп и цена с наценкой."""
+    from app.services.price_service import format_rub_amount
+
+    client = format_rub_amount(row.price)
+    label = leaf_label(row)
+    source = review or {}
+    supplier = str(source.get("channel") or "").strip()
+    purchase = source.get("purchase")
+    if not supplier and purchase is None:
+        return f"{label} — {client}"
+    parts: list[str] = []
+    if supplier:
+        parts.append(supplier)
+    if purchase is not None:
+        parts.append(f"закуп {format_rub_amount(purchase)}")
+    parts.append(f"с наценкой {client}")
+    return f"{label} — " + ", ".join(parts)
+
+
 async def load_screen(
     session: AsyncSession,
     *,
@@ -377,6 +397,7 @@ async def load_screen(
         namespace=namespace,
         mode=mode,
         page=page,
+        review_by_sku=review_by_sku,
     )
     if screen.tokens and actor_telegram_id is not None:
         await remember_catalog_tokens(
@@ -444,6 +465,7 @@ def _path_screen(
     namespace: str,
     mode: str,
     page: int,
+    review_by_sku: dict[str, dict[str, Any]] | None = None,
 ) -> _Built:
     family, _picks = decode_path(path)
     action = "req_step" if mode == "request" else "price_step"
@@ -485,10 +507,6 @@ def _path_screen(
 
     from app.services.price_service import format_rub_amount, paginate_collected_lines
 
-    lines = [
-        f"{leaf_label(row)} — {format_rub_amount(row.price)}"
-        for row in _sorted_leaf(matched)
-    ]
     if mode == "request":
         button_rows = [
             (
@@ -514,6 +532,10 @@ def _path_screen(
         )
         body = crumb
     else:
+        lines = [
+            browse_price_line(row, (review_by_sku or {}).get(row.sku_key))
+            for row in _sorted_leaf(matched)
+        ]
         body, index, count = paginate_collected_lines(lines, page)
 
         def page_data(next_page: int) -> str:

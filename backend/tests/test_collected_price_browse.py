@@ -134,10 +134,9 @@ async def test_stale_approved_price_has_no_items(db_session: AsyncSession) -> No
     telegram = MockTelegramClient()
     await send_collected_prices(db_session, telegram, 1)
     text = telegram.sent[0][1]
-    assert "нельзя отдавать" in text
-    assert "iPhone" not in text
-    assert "5 000" not in text
-    assert telegram.sent[0][2] is None
+    assert "нельзя отдавать" not in text
+    labels = _labels(telegram.sent[0][2])
+    assert labels == ["iPhone", "AirPods"]
 
 
 @pytest.mark.asyncio
@@ -161,8 +160,18 @@ async def test_employee_collected_prices_show_markup(
                 },
             ],
             review_sources=[
-                {"sku_key": "plain", "purchase": "70000.00", "markup": "0.00"},
-                {"sku_key": "marked", "purchase": "70000.00", "markup": "500.00"},
+                {
+                    "sku_key": "plain",
+                    "purchase": "70000.00",
+                    "markup": "0.00",
+                    "channel": "Альфа",
+                },
+                {
+                    "sku_key": "marked",
+                    "purchase": "70000.00",
+                    "markup": "500.00",
+                    "channel": "Бета",
+                },
             ],
             status="approved",
             approved_at=datetime.now(UTC),
@@ -199,8 +208,8 @@ async def test_employee_collected_prices_show_markup(
         telegram=telegram,
     )
     text = telegram.edited[-1][2]
-    assert "iPhone 15 128 — 70 500 ₽" in text
-    assert "iPhone 15 256 — 70 500 ₽" in text
+    assert "iPhone 15 128 — Альфа, закуп 70 000 ₽, с наценкой 70 500 ₽" in text
+    assert "iPhone 15 256 — Бета, закуп 70 000 ₽, с наценкой 70 500 ₽" in text
     assert "71 000" not in text
 
 

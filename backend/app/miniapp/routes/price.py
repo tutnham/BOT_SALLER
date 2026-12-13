@@ -324,8 +324,8 @@ async def _draft_preview(session: AsyncSession, draft: PriceListDraft) -> dict[s
         "items": _price_json(scrub_secrets(draft.items or [])),
         "review_sources": _price_json(scrub_secrets(draft.review_sources or [])),
         "changes_text": await price_service.draft_change_block(session, draft),
-        "can_approve": draft.status == "pending",
-        "can_reject": draft.status == "pending",
+        "can_approve": False,
+        "can_reject": False,
         "publication_via_outbox": get_settings().price_publish_via_outbox,
     }
     result["publication_targets"] = [

@@ -1548,7 +1548,6 @@ async def _send_price_hub(
     notice: str | None = None,
 ) -> None:
     rows = [
-        [menu_button("Утвердить актуальный", "approve_latest")],
         [menu_button("▶ Запустить прайс", "parser_run")],
         [menu_button("Собранные цены", "collected_prices")],
         [menu_button("Каналы прайсов", "price_channels")],

@@ -122,11 +122,10 @@ async def test_rfq_off_stale_price_list_notifies_age(
         set_llm_client(None)
 
     request = outcome.requests[0]
-    assert request.price_state == RequestPriceState.unresolved
+    assert request.price_state == RequestPriceState.published
     staff = [item for item in mock_telegram.sent if item[0] == seed_employee_telegram_id]
-    assert len(staff) == 1
-    assert "утверждён" in staff[0][1]
-    assert "ч назад" in staff[0][1]
+    assert staff
+    assert "ч назад" not in staff[0][1]
 
 
 @pytest.mark.asyncio

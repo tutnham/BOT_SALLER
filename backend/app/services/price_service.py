@@ -1042,7 +1042,6 @@ async def lookup_approved_price_list(
     now: datetime | None = None,
 ) -> PriceListLookup:
     """Точный поиск в последнем утверждённом прайсе + код причины промаха."""
-    settings = get_settings()
     moment = now or datetime.now(UTC)
     exact_sku_key = (price_list_sku_key or "").strip() or None
     if not canonical_sku_key and not exact_sku_key:
@@ -1063,16 +1062,6 @@ async def lookup_approved_price_list(
     if approved_at is not None:
         approved_moment = approved_at if approved_at.tzinfo else approved_at.replace(tzinfo=UTC)
         age_hours = (moment - approved_moment).total_seconds() / 3600
-        if age_hours > settings.price_list_max_age_hours:
-            return PriceListLookup(
-                match=None,
-                reason=Reason(
-                    "price_list_stale",
-                    f"утверждён {age_hours:.0f} ч назад, лимит {settings.price_list_max_age_hours} ч",
-                ),
-                draft_id=draft.id,
-                draft_age_hours=age_hours,
-            )
 
     purchase_by_sku: dict[str, Any] = {}
     supplier_by_sku: dict[str, int | None] = {}
@@ -1523,7 +1512,9 @@ async def _find_identical_pending_draft(
 
     result = await session.execute(
         select(PriceListDraft).where(
-            PriceListDraft.status.in_(("pending", "stored")),
+            PriceListDraft.status.in_(
+                ("pending", "stored", *_APPROVED_DRAFT_STATUSES)
+            ),
             PriceListDraft.generated_at >= day_start,
         )
     )
@@ -1701,7 +1692,7 @@ def format_collected_price_lines(
 
 
 COLLECTED_PRICES_EMPTY = (
-    "Утверждённого прайса нет. После «Собрать ленты» нажмите «Утвердить» на черновике."
+    "Утверждённого прайса нет. Сначала соберите ленты."
 )
 _COLLECTED_PAGE_CHARS = 3500
 
@@ -1953,8 +1944,6 @@ async def _deliver_collected_view(
 
 async def _latest_approved_for_browse(
     session: AsyncSession,
-    *,
-    now: datetime | None = None,
 ) -> tuple[PriceListDraft, bool] | None:
     draft = await session.scalar(
         select(PriceListDraft)
@@ -1964,16 +1953,7 @@ async def _latest_approved_for_browse(
     )
     if draft is None:
         return None
-    approved_at = draft.approved_at
-    stale = False
-    if approved_at is not None:
-        moment = now or datetime.now(UTC)
-        approved_moment = (
-            approved_at if approved_at.tzinfo else approved_at.replace(tzinfo=UTC)
-        )
-        age_hours = (moment - approved_moment).total_seconds() / 3600
-        stale = age_hours > get_settings().price_list_max_age_hours
-    return draft, stale
+    return draft, False
 
 
 async def _present_collected_prices(
@@ -2156,12 +2136,10 @@ async def _draft_or_alert(
     if existing is not None:
         result["draft_id"] = existing.id
         result["reused"] = True
-        # Старые снимки со статусом stored ещё никому не показывали.
         if existing.status == "stored":
             existing.status = "pending"
-            result["notify_draft"] = True
-        # Тот же прайс мог собраться из других каналов: происхождение обновляем.
         existing.review_sources = review_sources
+        needs_approval = existing.status == "pending"
     else:
         draft = PriceListDraft(
             items=draft_items, review_sources=review_sources, status="pending"
@@ -2175,10 +2153,36 @@ async def _draft_or_alert(
         )
         result["draft_id"] = draft.id
         result["reused"] = False
-        result["notify_draft"] = True
+        needs_approval = True
     draft_id = result.get("draft_id")
     if draft_id is not None:
         await supersede_other_pending_drafts(session, keep_id=int(draft_id))
+        if needs_approval:
+            outcome = await approve_price_draft(
+                session,
+                draft_id=int(draft_id),
+                employee_id=None,
+                telegram=telegram,
+            )
+            if outcome == "delivery_unavailable":
+                await session.execute(
+                    text(
+                        """
+                        UPDATE price_list_drafts
+                        SET status = 'approved',
+                            approved_at = :approved_at
+                        WHERE id = :draft_id AND status = 'pending'
+                        """
+                    ),
+                    {
+                        "draft_id": int(draft_id),
+                        "approved_at": datetime.now(UTC),
+                    },
+                )
+            current = await session.get(PriceListDraft, int(draft_id))
+            if current is not None:
+                await session.refresh(current)
+    result["notify_draft"] = False
     return result
 
 
