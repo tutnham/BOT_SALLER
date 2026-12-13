@@ -282,7 +282,7 @@ export default function App() {
 
       {screen === "catalog" && (
         <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
-          <header className="flex items-center gap-3">
+          <header className="flex shrink-0 items-center gap-3">
             <h1 className="text-xl font-semibold">Витрина</h1>
             <GlassBadge className="bg-neutral-900 text-white">Прайс</GlassBadge>
             <GlassButton
@@ -294,66 +294,70 @@ export default function App() {
               Корзина{cart.length ? ` ${cart.length}` : ""}
             </GlassButton>
           </header>
-          {notice && <p className="text-sm text-white/80">{notice}</p>}
-          {catalogFamily == null ? (
-            <>
-              <p className="text-sm text-white/80">Выберите модель</p>
-              {families.length === 0 && !notice && (
-                <p className="text-sm text-white/80">Карточки появятся, когда у позиций будет фото.</p>
-              )}
-              <div className="flex flex-wrap gap-2 pb-6">
-                {families.map((code) => (
-                  <GlassButton
-                    key={code}
-                    size="lg"
-                    material="tinted"
-                    className="bg-white text-neutral-900"
-                    onClick={() => setCatalogFamily(code)}
-                  >
-                    {FAMILY[code] ?? code}
-                  </GlassButton>
-                ))}
+          {notice && <p className="shrink-0 text-sm text-white/80">{notice}</p>}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain pb-6">
+            {catalogFamily == null ? (
+              <div className="flex flex-col items-center gap-3 pt-2">
+                <p className="text-center text-sm text-white/80">Выберите модель</p>
+                {families.length === 0 && !notice && (
+                  <p className="text-center text-sm text-white/80">
+                    Карточки появятся, когда у позиций будет фото.
+                  </p>
+                )}
+                <div className="flex w-full max-w-xs flex-col items-stretch gap-3">
+                  {families.map((code) => (
+                    <GlassButton
+                      key={code}
+                      size="lg"
+                      material="tinted"
+                      className="w-full bg-white text-neutral-900"
+                      onClick={() => setCatalogFamily(code)}
+                    >
+                      {FAMILY[code] ?? code}
+                    </GlassButton>
+                  ))}
+                </div>
               </div>
-            </>
-          ) : (
-            <>
-              <GlassButton
-                size="md"
-                material="tinted"
-                className="w-fit bg-white text-neutral-900"
-                onClick={() => setCatalogFamily(null)}
-              >
-                Назад
-              </GlassButton>
-              <p className="text-sm text-white/80">
-                {FAMILY[catalogFamily] ?? catalogFamily} · выберите поколение
-              </p>
-              {generationItems.length === 0 && !notice && (
-                <p className="text-sm text-white/80">В этой категории пока нет карточек.</p>
-              )}
-              <div className="grid grid-cols-2 gap-3 pb-6">
-                {generationItems.map((item) => (
-                  <GlassCard
-                    key={item.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={item.title}
-                    className="flex cursor-pointer flex-col gap-2 p-3"
-                    onClick={() => void openProduct(item.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void openProduct(item.id)
-                    }}
-                  >
-                    <img src={item.image_url} alt="" className="h-auto w-full rounded-2xl" />
-                    <p className="text-sm font-semibold leading-tight">
-                      {generationLabel(item.title, item.family)}
-                    </p>
-                    <p className="text-sm tabular-nums">от {formatRub(item.price_min)}</p>
-                  </GlassCard>
-                ))}
+            ) : (
+              <div className="flex flex-col gap-4">
+                <GlassButton
+                  size="md"
+                  material="tinted"
+                  className="w-fit bg-white text-neutral-900"
+                  onClick={() => setCatalogFamily(null)}
+                >
+                  Назад
+                </GlassButton>
+                <p className="text-sm text-white/80">
+                  {FAMILY[catalogFamily] ?? catalogFamily} · выберите поколение
+                </p>
+                {generationItems.length === 0 && !notice && (
+                  <p className="text-sm text-white/80">В этой категории пока нет карточек.</p>
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  {generationItems.map((item) => (
+                    <GlassCard
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={item.title}
+                      className="flex cursor-pointer flex-col gap-2 p-3"
+                      onClick={() => void openProduct(item.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void openProduct(item.id)
+                      }}
+                    >
+                      <img src={item.image_url} alt="" className="h-auto w-full rounded-2xl" />
+                      <p className="text-sm font-semibold leading-tight">
+                        {generationLabel(item.title, item.family)}
+                      </p>
+                      <p className="text-sm tabular-nums">от {formatRub(item.price_min)}</p>
+                    </GlassCard>
+                  ))}
+                </div>
               </div>
-            </>
-          )}
+            )}
+          </div>
         </div>
       )}
 
