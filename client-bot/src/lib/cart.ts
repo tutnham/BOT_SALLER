@@ -2,7 +2,7 @@ import type { CartLine } from "./types"
 
 const KEY = "shop-cart-v1"
 const MAX_LINES = 20
-const MAX_QTY = 20
+export const MAX_QTY = 20
 
 export function readCart(): CartLine[] {
   try {
