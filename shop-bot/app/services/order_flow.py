@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,7 @@ async def _by_key(session: AsyncSession, tg_id: int, key: str) -> ShopOrder | No
     )
 
 
-def _card(order: ShopOrder) -> str:
+def _card(order: ShopOrder, *, for_customer: bool = False) -> str:
     return order_card(
         order_id=int(order.id),
         status=order.status,
@@ -42,6 +42,7 @@ def _card(order: ShopOrder) -> str:
         comment=order.comment,
         items=list(order.items or []),
         total=Decimal(str(order.total)),
+        for_customer=for_customer,
     )
 
 
@@ -50,11 +51,14 @@ async def _alert_owners(
     owners_chat_id: int | None,
     order_id: int,
     reason: str,
+    *,
+    notice: str | None = None,
 ) -> None:
     if owners_chat_id is None:
-        logger.error("order {} staff delivery failed and owners chat is empty: {}", order_id, reason)
+        logger.error("order {} delivery failed and owners chat is empty: {}", order_id, reason)
         return
-    notice = f"Заказ #{order_id} сохранён, в чат сотрудников не ушёл, причина {reason}"
+    if notice is None:
+        notice = f"Заказ #{order_id} сохранён, в чат сотрудников не ушёл, причина {reason}"
     try:
         await telegram.send_message(owners_chat_id, notice, reply_markup=retry_keyboard(order_id))
     except TelegramSendError as exc:
@@ -88,6 +92,34 @@ async def deliver_staff_card(
     await session.commit()
 
 
+async def deliver_customer_card(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    order: ShopOrder,
+    *,
+    owners_chat_id: int | None,
+) -> None:
+    if order.customer_message_id is not None:
+        return
+    try:
+        message_id = await telegram.send_message(int(order.tg_id), _card(order, for_customer=True))
+    except TelegramSendError as exc:
+        logger.error("order {} saved, customer chat delivery failed: {}", order.id, exc.description)
+        await _alert_owners(
+            telegram,
+            owners_chat_id,
+            int(order.id),
+            exc.description,
+            notice=(
+                f"Заказ #{order.id} сохранён, заказчику карточка не ушла, "
+                f"причина {exc.description}"
+            ),
+        )
+        return
+    order.customer_message_id = message_id
+    await session.commit()
+
+
 async def retry_undelivered_orders(
     session: AsyncSession,
     telegram: TelegramClient,
@@ -99,7 +131,12 @@ async def retry_undelivered_orders(
         (
             await session.scalars(
                 select(ShopOrder.id)
-                .where(ShopOrder.staff_message_id.is_(None))
+                .where(
+                    or_(
+                        ShopOrder.staff_message_id.is_(None),
+                        ShopOrder.customer_message_id.is_(None),
+                    )
+                )
                 .order_by(ShopOrder.id.asc())
             )
         ).all()
@@ -115,6 +152,9 @@ async def retry_undelivered_orders(
             staff_chat_id=staff_chat_id,
             owners_chat_id=owners_chat_id,
         )
+        await deliver_customer_card(
+            session, telegram, order, owners_chat_id=owners_chat_id
+        )
 
 
 async def _finish_existing(
@@ -125,14 +165,14 @@ async def _finish_existing(
     staff_chat_id: int | None,
     owners_chat_id: int | None,
 ) -> tuple[ShopOrder, bool]:
-    if order.staff_message_id is None:
-        await deliver_staff_card(
-            session,
-            telegram,
-            order,
-            staff_chat_id=staff_chat_id,
-            owners_chat_id=owners_chat_id,
-        )
+    await deliver_staff_card(
+        session,
+        telegram,
+        order,
+        staff_chat_id=staff_chat_id,
+        owners_chat_id=owners_chat_id,
+    )
+    await deliver_customer_card(session, telegram, order, owners_chat_id=owners_chat_id)
     return order, False
 
 
@@ -210,4 +250,5 @@ async def place_order(
         staff_chat_id=staff_chat_id,
         owners_chat_id=owners_chat_id,
     )
+    await deliver_customer_card(session, telegram, order, owners_chat_id=owners_chat_id)
     return order, True

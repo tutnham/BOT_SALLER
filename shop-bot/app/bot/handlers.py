@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db.models import ShopManualDraft, ShopOrder, ShopProduct
-from app.services.order_flow import deliver_staff_card
+from app.services.order_flow import deliver_customer_card, deliver_staff_card
 from app.services.orders import order_card
 from app.services.photos import (
     apply_shared_photo,
@@ -327,6 +327,12 @@ async def _on_callback(
                 telegram,
                 order,
                 staff_chat_id=settings.shop_staff_chat_id,
+                owners_chat_id=settings.shop_owners_chat_id,
+            )
+            await deliver_customer_card(
+                session,
+                telegram,
+                order,
                 owners_chat_id=settings.shop_owners_chat_id,
             )
         await _answer(telegram, callback_id)

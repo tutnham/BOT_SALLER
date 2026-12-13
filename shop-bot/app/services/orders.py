@@ -145,6 +145,7 @@ def order_card(
     comment: str,
     items: list[dict[str, object]],
     total: Decimal,
+    for_customer: bool = False,
 ) -> str:
     status_label = {"new": "Новый заказ", "confirmed": "Заказ принят", "cancelled": "Заказ отменён"}.get(
         status, status
@@ -157,6 +158,8 @@ def order_card(
         title = str(item.get("title") or "Товар")
         name_line = f"{title} ({label})" if label else title
         bits.append(f"• {name_line} × {qty} — {format_rub(price * qty)}")
+        if for_customer:
+            continue
         supplier_name = str(item.get("supplier_name") or "").strip()
         supplier_id = str(item.get("supplier_id") or "").strip()
         if supplier_name or supplier_id:
@@ -168,7 +171,8 @@ def order_card(
     bits.extend(["", f"Итого: {format_rub(total)}", f"Клиент: {name}"])
     if username:
         bits.append(f"Telegram: @{username}")
-    bits.append(f"id: {tg_id}")
+    if not for_customer:
+        bits.append(f"id: {tg_id}")
     bits.append(f"Телефон: {phone}")
     if comment:
         bits.append(f"Комментарий: {comment}")

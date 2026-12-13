@@ -15,6 +15,7 @@ from app.db.models import (
     RequestPriceSelection,
     RequestPriceState,
     RequestStatus,
+    Supplier,
 )
 from app.services.best_quote_service import select_best_quote_for_request
 from app.services.request_status_service import load_request_rfq_counters
@@ -72,18 +73,60 @@ async def request_quotes_block(session: AsyncSession, request_id: int) -> str:
     return format_supplier_quote_lines(quotes)
 
 
+async def load_published_selection(
+    session: AsyncSession, request_id: int
+) -> RequestPriceSelection | None:
+    return await session.scalar(
+        select(RequestPriceSelection)
+        .where(
+            RequestPriceSelection.request_id == request_id,
+            RequestPriceSelection.status == PriceSelectionStatus.published.value,
+        )
+        .order_by(RequestPriceSelection.id.desc())
+        .limit(1)
+    )
+
+
+async def format_published_price(session: AsyncSession, request_id: int) -> str | None:
+    """Закуп без наценки, поставщик и цена продажи из опубликованной цены."""
+    selection = await load_published_selection(session, request_id)
+    if selection is None or selection.purchase_unit_price is None:
+        return None
+    supplier = None
+    if selection.selected_supplier_id is not None:
+        supplier = await session.get(Supplier, selection.selected_supplier_id)
+    label = format_supplier_label(
+        supplier.name if supplier is not None else None,
+        selection.selected_supplier_id,
+    )
+    sale = (
+        f"{selection.client_unit_price} ₽"
+        if selection.client_unit_price is not None
+        else "—"
+    )
+    return (
+        f"Закуп: {selection.purchase_unit_price} ₽, без наценки\n"
+        f"От кого: {label}\n"
+        f"Цена продажи: {sale}"
+    )
+
+
 async def render_admin_request_detail(
     session: AsyncSession,
     request: Request,
     *,
     status_label: str,
 ) -> str:
+    quotes = await request_quotes_block(session, request.id)
+    published = await format_published_price(session, request.id)
+    if published:
+        quotes = published if quotes == "Цен от поставщиков ещё нет" else f"{quotes}\n{published}"
     return render_template(
         "admin_request_detail",
         request_id=request.id,
         status_label=status_label,
         source_text=request.source_text or "—",
-        quotes_block=await request_quotes_block(session, request.id),
+        quotes_block=quotes,
     )
 
 

@@ -17,7 +17,11 @@ from app.services.bargain_service import start_bargain
 from app.services.deal_service import SupplierNotFoundError, create_deal
 from app.services.price_actor_service import resolve_manual_price_supplier
 from app.services.recheck_service import RECHECK_HOURS_DEFAULT, schedule_recheck
-from app.services.request_card_service import render_admin_request_detail
+from app.services.request_card_service import (
+    format_published_price,
+    load_published_selection,
+    render_admin_request_detail,
+)
 from app.services.request_service import (
     create_request,
     list_open_requests_for_employee,
@@ -847,19 +851,7 @@ def _parse_supplier_and_price(text: str) -> tuple[int | None, Decimal | None]:
 
 
 async def published_purchase_price(session: AsyncSession, request_id: int) -> Decimal | None:
-    from sqlalchemy import select
-
-    from app.db.models import RequestPriceSelection
-
-    selection = await session.scalar(
-        select(RequestPriceSelection)
-        .where(
-            RequestPriceSelection.request_id == request_id,
-            RequestPriceSelection.status == "published",
-        )
-        .order_by(RequestPriceSelection.id.desc())
-        .limit(1)
-    )
+    selection = await load_published_selection(session, request_id)
     if selection is None:
         return None
     return selection.purchase_unit_price
@@ -875,7 +867,8 @@ async def show_deal_choices(
     message_id: int | None,
 ) -> None:
     price = await published_purchase_price(session, request.id)
-    if price is None:
+    price_block = await format_published_price(session, request.id)
+    if price is None or price_block is None:
         await _show(
             telegram,
             chat_id,
@@ -902,7 +895,9 @@ async def show_deal_choices(
     await _show(
         telegram,
         chat_id,
-        render_template("deal_confirm_prompt", request_id=request.id, price=price),
+        render_template(
+            "deal_confirm_prompt", request_id=request.id, price_block=price_block
+        ),
         inline_keyboard(rows),
         message_id,
     )

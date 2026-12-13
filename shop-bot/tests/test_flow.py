@@ -495,6 +495,11 @@ def test_staff_send_failure_alerts_then_retries_once(tmp_path: Path) -> None:
             )
             assert created is True
             assert order.staff_message_id is None
+            customer = [item for item in fake.sent if item["chat_id"] == 42]
+            assert len(customer) == 1
+            assert "iPhone 16 Pro 256" in customer[0]["text"]
+            assert "Поставщик" not in customer[0]["text"]
+            assert customer[0]["reply_markup"] is None
             alerts = [item for item in fake.sent if item["chat_id"] == -1002]
             assert len(alerts) == 1
             assert "не ушёл" in alerts[0]["text"]
@@ -518,6 +523,10 @@ def test_staff_send_failure_alerts_then_retries_once(tmp_path: Path) -> None:
             )
             staff = [item for item in fake.sent if item["chat_id"] == -1001]
             assert len(staff) == 1
+            customer = [item for item in fake.sent if item["chat_id"] == 42]
+            assert len(customer) == 1
+            await session.refresh(order)
+            assert order.customer_message_id is not None
         await engine.dispose()
 
     asyncio.run(run())

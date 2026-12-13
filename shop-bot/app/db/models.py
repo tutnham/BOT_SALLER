@@ -80,6 +80,7 @@ class ShopOrder(Base):
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default="new")
     idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
     staff_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    customer_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

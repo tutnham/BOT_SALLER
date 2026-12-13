@@ -444,8 +444,9 @@ TEMPLATES: dict[str, str] = {
     "cancel_confirm": "Отменить заявку #{request_id}?",
     "close_confirm": "Закрыть заявку #{request_id}?",
     "deal_confirm_prompt": (
-        "Заявка #{request_id}. Закуп {price} ₽.\n"
-        "Зафиксировать сделку по этой цене или вписать другую?"
+        "Заявка #{request_id}.\n"
+        "{price_block}\n"
+        "Зафиксировать сделку по закупу или вписать другую?"
     ),
     # Owner admin menu
     "admin_main_menu": (
