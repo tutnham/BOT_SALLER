@@ -1,0 +1,10 @@
+services:
+  shop-bot:
+    build:
+      context: ..
+      dockerfile: shop-bot/Dockerfile
+    env_file:
+      - .env
+    ports:
+      - "8088:8000"
+    restart: unless-stopped

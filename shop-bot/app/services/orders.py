@@ -1,0 +1,164 @@
+"""Заказ считает цены сам по текущему утверждённому прайсу. Сумму клиента не берём."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+
+from app.services.money import format_rub
+from app.services.projection import ProductDraft
+
+_PHONE_RE = re.compile(r"\d")
+_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+class OrderError(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class OrderLineIn:
+    product_id: int
+    sku_key: str
+    qty: int
+
+
+@dataclass(frozen=True)
+class PricedLine:
+    product_id: int
+    sku_key: str
+    title: str
+    label: str
+    qty: int
+    price: Decimal
+
+    def as_dict(self) -> dict[str, object]:
+        line_total = (self.price * self.qty).quantize(Decimal("0.01"))
+        return {
+            "product_id": self.product_id,
+            "sku_key": self.sku_key,
+            "title": self.title,
+            "label": self.label,
+            "qty": self.qty,
+            "price": format(self.price, "f"),
+            "line_total": format(line_total, "f"),
+        }
+
+
+@dataclass(frozen=True)
+class PricedOrder:
+    lines: tuple[PricedLine, ...]
+    total: Decimal
+
+
+def normalize_phone(raw: str) -> str:
+    digits = "".join(_PHONE_RE.findall(raw or ""))
+    if len(digits) < 10 or len(digits) > 15:
+        raise OrderError("bad_phone")
+    return f"+{digits}"
+
+
+def normalize_name(raw: str) -> str:
+    name = " ".join((raw or "").split())
+    if len(name) < 2 or len(name) > 80:
+        raise OrderError("bad_name")
+    return name
+
+
+def normalize_comment(raw: str) -> str:
+    comment = " ".join((raw or "").split())
+    if len(comment) > 500:
+        raise OrderError("bad_comment")
+    return comment
+
+
+def check_idempotency_key(key: str) -> str:
+    if not _KEY_RE.fullmatch(key or ""):
+        raise OrderError("bad_idempotency_key")
+    return key
+
+
+def price_lines(
+    requested: list[OrderLineIn],
+    *,
+    products: dict[int, tuple[str, bool, bool]],
+    drafts: dict[str, ProductDraft],
+) -> PricedOrder:
+    """``products`` — id, product_key, active, published."""
+    if not requested or len(requested) > 20:
+        raise OrderError("bad_items")
+    lines: list[PricedLine] = []
+    for line in requested:
+        if line.qty < 1 or line.qty > 20:
+            raise OrderError("bad_qty")
+        stored = products.get(line.product_id)
+        if stored is None:
+            raise OrderError("unknown_product")
+        product_key, active, published = stored
+        if not active or not published:
+            raise OrderError("unavailable")
+        draft = drafts.get(product_key)
+        if draft is None:
+            raise OrderError("price_changed")
+        variant = next((item for item in draft.variants if item.sku_key == line.sku_key), None)
+        if variant is None:
+            raise OrderError("price_changed")
+        lines.append(
+            PricedLine(
+                product_id=line.product_id,
+                sku_key=variant.sku_key,
+                title=draft.title,
+                label=variant.label(),
+                qty=line.qty,
+                price=variant.price,
+            )
+        )
+    total = sum((line.price * line.qty for line in lines), Decimal("0")).quantize(Decimal("0.01"))
+    return PricedOrder(lines=tuple(lines), total=total)
+
+
+def order_card(
+    *,
+    order_id: int,
+    status: str,
+    name: str,
+    phone: str,
+    username: str | None,
+    tg_id: int,
+    comment: str,
+    items: list[dict[str, object]],
+    total: Decimal,
+) -> str:
+    status_label = {"new": "Новый заказ", "confirmed": "Заказ принят", "cancelled": "Заказ отменён"}.get(
+        status, status
+    )
+    bits = [f"{status_label} #{order_id}", ""]
+    for item in items:
+        qty = int(item["qty"])
+        price = Decimal(str(item["price"]))
+        label = str(item.get("label") or "")
+        title = str(item.get("title") or "Товар")
+        name_line = f"{title} ({label})" if label else title
+        bits.append(f"• {name_line} × {qty} — {format_rub(price * qty)}")
+    bits.extend(["", f"Итого: {format_rub(total)}", f"Клиент: {name}"])
+    if username:
+        bits.append(f"Telegram: @{username}")
+    bits.append(f"id: {tg_id}")
+    bits.append(f"Телефон: {phone}")
+    if comment:
+        bits.append(f"Комментарий: {comment}")
+    return "\n".join(bits)
+
+
+def status_keyboard(order_id: int) -> dict[str, list[list[dict[str, str]]]]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Принят", "callback_data": f"ord:ok:{order_id}"},
+                {"text": "Отменён", "callback_data": f"ord:no:{order_id}"},
+            ]
+        ]
+    }

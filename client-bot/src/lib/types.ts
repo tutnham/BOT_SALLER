@@ -1,0 +1,33 @@
+export type CatalogItem = {
+  id: number
+  title: string
+  family: string
+  image_url: string
+  price_min: string
+  variant_count: number
+}
+
+export type Variant = {
+  sku_key: string
+  label?: string
+  price: string
+  color?: string
+  region?: string
+  sim?: string
+  title?: string
+}
+
+export type Product = CatalogItem & { variants: Variant[] }
+
+export type Catalog = { families: string[]; items: CatalogItem[] }
+
+export type OrderResult = { id: number; status: string; total: string; created: boolean }
+
+export type CartLine = {
+  productId: number
+  skuKey: string
+  title: string
+  label: string
+  price: string
+  qty: number
+}

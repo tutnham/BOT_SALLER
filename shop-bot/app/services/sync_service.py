@@ -1,0 +1,207 @@
+"""Проекция последнего утверждённого прайса в shop_products.
+
+Повтор того же draft_id не переписывает цены. Запрос фото идёт отдельно и не чаще раза в сутки
+на позицию.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
+
+from loguru import logger
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import ShopProduct, ShopSyncState
+from app.services.photos import needs_photo_request, photo_keyboard
+from app.services.projection import ProductDraft, group_rows, rows_from_records
+
+_DRAFT_SQL = text(
+    """
+    SELECT id
+    FROM price_list_drafts
+    WHERE status = 'approved'
+    ORDER BY CASE WHEN approved_at IS NULL THEN 1 ELSE 0 END, approved_at DESC, id DESC
+    LIMIT 1
+    """
+)
+_ITEMS_SQL = text(
+    """
+    SELECT brand, family, generation, variant, storage, color, region, sim, title, price, sku_key
+    FROM price_list_items
+    WHERE draft_id = :draft_id
+    """
+)
+
+
+class MessageSink(Protocol):
+    async def send_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict | None = None,
+    ) -> int: ...
+
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        *,
+        reply_markup: dict | None = None,
+    ) -> None: ...
+
+
+async def load_latest_approved(session: AsyncSession) -> tuple[int, list[ProductDraft]] | None:
+    draft_id = (await session.execute(_DRAFT_SQL)).scalar_one_or_none()
+    if draft_id is None:
+        return None
+    result = await session.execute(_ITEMS_SQL, {"draft_id": int(draft_id)})
+    records = [dict(row) for row in result.mappings().all()]
+    return int(draft_id), group_rows(rows_from_records(records))
+
+
+async def _state(session: AsyncSession) -> ShopSyncState:
+    state = await session.get(ShopSyncState, 1)
+    if state is None:
+        state = ShopSyncState(id=1)
+        session.add(state)
+        await session.flush()
+    return state
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None:
+    from sqlalchemy import select
+
+    rows = list((await session.scalars(select(ShopProduct))).all())
+    by_key = {row.product_key: row for row in rows}
+    incoming = {draft.product_key for draft in drafts}
+    now = datetime.now(UTC)
+    for draft in drafts:
+        row = by_key.get(draft.product_key)
+        if row is None:
+            row = ShopProduct(product_key=draft.product_key, price_min=draft.price_min, sku_keys=[], variants=[])
+            session.add(row)
+            by_key[draft.product_key] = row
+        row.family = draft.family
+        row.generation = draft.generation
+        row.variant = draft.variant
+        row.storage = draft.storage
+        row.title = draft.title
+        row.price_min = draft.price_min
+        row.sku_keys = list(draft.sku_keys)
+        row.variants = [item.as_dict() for item in draft.variants]
+        row.active = True
+        row.published = bool(row.image_file_id)
+        row.updated_at = now
+    for row in rows:
+        if row.product_key not in incoming:
+            row.active = False
+            row.published = False
+            row.updated_at = now
+    await session.flush()
+
+
+async def missing_photo_products(session: AsyncSession) -> list[ShopProduct]:
+    from sqlalchemy import select
+
+    rows = list(
+        (
+            await session.scalars(
+                select(ShopProduct)
+                .where(ShopProduct.active.is_(True), ShopProduct.image_file_id.is_(None))
+                .order_by(ShopProduct.title.asc(), ShopProduct.id.asc())
+            )
+        ).all()
+    )
+    return rows
+
+
+async def notify_missing_photos(
+    session: AsyncSession,
+    telegram: MessageSink,
+    *,
+    owners_chat_id: int | None,
+    now: datetime,
+    cooldown: timedelta,
+) -> int:
+    if not owners_chat_id:
+        return 0
+    rows = await missing_photo_products(session)
+    due = [
+        row
+        for row in rows
+        if needs_photo_request(
+            active=row.active,
+            image_file_id=row.image_file_id,
+            image_requested_at=_as_utc(row.image_requested_at),
+            now=now,
+            cooldown=cooldown,
+        )
+    ]
+    if not due:
+        return 0
+    text_value, markup = photo_keyboard([(int(row.id), row.title) for row in rows], 0)
+    state = await _state(session)
+    message_id = state.photo_message_id
+    if message_id:
+        try:
+            await telegram.edit_message_text(
+                owners_chat_id, int(message_id), text_value, reply_markup=markup
+            )
+        except Exception:
+            logger.warning("photo list edit failed, sending a new message")
+            message_id = await telegram.send_message(
+                owners_chat_id, text_value, reply_markup=markup
+            )
+            state.photo_message_id = message_id
+    else:
+        state.photo_message_id = await telegram.send_message(
+            owners_chat_id, text_value, reply_markup=markup
+        )
+    for row in due:
+        row.image_requested_at = now
+    state.updated_at = now
+    await session.flush()
+    return len(due)
+
+
+async def sync_catalog(
+    session: AsyncSession,
+    telegram: MessageSink,
+    *,
+    owners_chat_id: int | None,
+    now: datetime | None = None,
+    cooldown: timedelta | None = None,
+) -> dict[str, int | None]:
+    moment = now or datetime.now(UTC)
+    loaded = await load_latest_approved(session)
+    state = await _state(session)
+    applied = 0
+    draft_id: int | None = None
+    if loaded is not None:
+        draft_id, drafts = loaded
+        if state.last_draft_id != draft_id:
+            await apply_draft(session, drafts)
+            state.last_draft_id = draft_id
+            state.updated_at = moment
+            applied = len(drafts)
+    requested = await notify_missing_photos(
+        session,
+        telegram,
+        owners_chat_id=owners_chat_id,
+        now=moment,
+        cooldown=cooldown or timedelta(hours=24),
+    )
+    await session.commit()
+    return {"draft_id": draft_id, "applied": applied, "photo_requests": requested}

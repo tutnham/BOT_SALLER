@@ -1,0 +1,12 @@
+.git
+backend
+tg-channel-parser
+docs
+**/.venv
+**/node_modules
+**/__pycache__
+**/.env
+**/.pgtest
+**/data
+**/*.pyc
+client-bot/dist

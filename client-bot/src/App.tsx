@@ -1,0 +1,342 @@
+import { useEffect, useState } from "react"
+
+import {
+  GlassActionButton,
+  GlassBadge,
+  GlassButton,
+  GlassCard,
+  GlassSlideToConfirm,
+  GlassTabs,
+} from "@/components/liquid-glass"
+import { createOrder, errorText, loadCatalog, loadProduct } from "@/lib/api"
+import { addLine, changeQty, readCart, writeCart } from "@/lib/cart"
+import { formatRub, sum } from "@/lib/money"
+import { bootTelegram } from "@/lib/telegram"
+import type { CartLine, CatalogItem, Product } from "@/lib/types"
+
+const FAMILY: Record<string, string> = {
+  iphone: "iPhone",
+  ipad: "iPad",
+  apple_watch: "Watch",
+  airpods: "AirPods",
+  macbook: "Mac",
+  samsung: "Samsung",
+  other: "Ещё",
+}
+
+type Screen = "catalog" | "product" | "cart" | "checkout" | "done"
+
+function variantLabel(variant: Product["variants"][number]): string {
+  if (variant.label) return variant.label
+  const text = [variant.color, variant.region, variant.sim].filter(Boolean).join(" ")
+  return text || "Базовая"
+}
+
+function orderKey(): string {
+  const stored = sessionStorage.getItem("shop-order-key")
+  if (stored) return stored
+  const key = crypto.randomUUID().replace(/-/g, "")
+  sessionStorage.setItem("shop-order-key", key)
+  return key
+}
+
+export default function App() {
+  const [screen, setScreen] = useState<Screen>("catalog")
+  const [family, setFamily] = useState("all")
+  const [families, setFamilies] = useState<string[]>([])
+  const [items, setItems] = useState<CatalogItem[]>([])
+  const [product, setProduct] = useState<Product | null>(null)
+  const [sku, setSku] = useState("")
+  const [cart, setCart] = useState<CartLine[]>(() => readCart())
+  const [notice, setNotice] = useState("")
+  const [name, setName] = useState("")
+  const [phone, setPhone] = useState("")
+  const [comment, setComment] = useState("")
+  const [orderId, setOrderId] = useState<number | null>(null)
+  const [orderTotal, setOrderTotal] = useState("")
+
+  useEffect(() => {
+    bootTelegram()
+  }, [])
+
+  useEffect(() => {
+    writeCart(cart)
+  }, [cart])
+
+  useEffect(() => {
+    let cancelled = false
+    loadCatalog(family === "all" ? undefined : family)
+      .then((catalog) => {
+        if (cancelled) return
+        setFamilies(catalog.families)
+        setItems(catalog.items)
+        setNotice("")
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setNotice(errorText(error))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [family])
+
+  async function openProduct(id: number) {
+    setNotice("")
+    try {
+      const next = await loadProduct(id)
+      setProduct(next)
+      setSku(next.variants[0]?.sku_key ?? "")
+      setScreen("product")
+    } catch (error) {
+      setNotice(errorText(error))
+    }
+  }
+
+  const selected = product?.variants.find((item) => item.sku_key === sku) ?? product?.variants[0]
+  const checkoutReady = name.trim().length >= 2 && phone.replace(/\D/g, "").length >= 10 && cart.length > 0
+
+  return (
+    <main className="relative min-h-dvh text-white">
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-[#0b1020]">
+        <span className="absolute -top-24 -left-16 size-72 rounded-full bg-[#22d3ee]" />
+        <span className="absolute top-24 right-0 size-64 rounded-full bg-[#a855f7]" />
+        <span className="absolute bottom-0 left-10 size-80 rounded-full bg-[#ec4899]" />
+        <span className="absolute -right-10 bottom-24 size-56 rounded-full bg-[#1d4ed8]" />
+      </div>
+
+      {screen === "catalog" && (
+        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+          <header className="flex items-center gap-3">
+            <h1 className="text-xl font-semibold">Витрина</h1>
+            <GlassBadge className="bg-neutral-900 text-white">Прайс</GlassBadge>
+            <GlassButton
+              size="md"
+              material="tinted"
+              className="ml-auto bg-white text-neutral-900"
+              onClick={() => setScreen("cart")}
+            >
+              Корзина{cart.length ? ` ${cart.length}` : ""}
+            </GlassButton>
+          </header>
+          {families.length > 0 && (
+            <div className="overflow-x-auto">
+              <GlassTabs
+                aria-label="Категории"
+                size="sm"
+                value={family}
+                onValueChange={setFamily}
+                options={[
+                  { value: "all", label: "Все" },
+                  ...families.map((code) => ({ value: code, label: FAMILY[code] ?? code })),
+                ]}
+              />
+            </div>
+          )}
+          {notice && <p className="text-sm text-white/80">{notice}</p>}
+          {items.length === 0 && !notice && (
+            <p className="text-sm text-white/80">Карточки появятся, когда у позиций будет фото.</p>
+          )}
+          <div className="grid grid-cols-2 gap-3 pb-6">
+            {items.map((item) => (
+              <GlassCard
+                key={item.id}
+                role="button"
+                tabIndex={0}
+                aria-label={item.title}
+                className="flex cursor-pointer flex-col gap-2 p-3"
+                onClick={() => void openProduct(item.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void openProduct(item.id)
+                }}
+              >
+                <img
+                  src={item.image_url}
+                  alt=""
+                  className="h-28 w-full rounded-2xl object-cover"
+                />
+                <p className="text-sm font-semibold leading-tight">{item.title}</p>
+                <p className="text-sm tabular-nums">от {formatRub(item.price_min)}</p>
+              </GlassCard>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {screen === "product" && product && selected && (
+        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+          <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
+            Назад
+          </GlassButton>
+          <img src={product.image_url} alt="" className="h-56 w-full rounded-[28px] object-cover" />
+          <h1 className="text-2xl font-semibold">{product.title}</h1>
+          <div className="flex flex-wrap gap-2">
+            {product.variants.map((variant) => (
+              <GlassButton
+                key={variant.sku_key}
+                size="md"
+                material={variant.sku_key === selected.sku_key ? "tinted" : "clear"}
+                className={variant.sku_key === selected.sku_key ? "bg-neutral-900 text-white" : undefined}
+                onClick={() => setSku(variant.sku_key)}
+              >
+                {variantLabel(variant)}
+              </GlassButton>
+            ))}
+          </div>
+          <p className="text-xl tabular-nums">{formatRub(selected.price)}</p>
+          <GlassActionButton
+            material="tinted"
+            size="lg"
+            className="bg-neutral-900 text-white"
+            pendingLabel="Добавляю"
+            successLabel="В корзине"
+            onAction={() => {
+              setCart((current) =>
+                addLine(current, {
+                  productId: product.id,
+                  skuKey: selected.sku_key,
+                  title: product.title,
+                  label: variantLabel(selected),
+                  price: selected.price,
+                  qty: 1,
+                }),
+              )
+            }}
+          >
+            В корзину
+          </GlassActionButton>
+        </div>
+      )}
+
+      {screen === "cart" && (
+        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+          <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
+            Назад
+          </GlassButton>
+          <h1 className="text-2xl font-semibold">Корзина</h1>
+          {cart.length === 0 && <p className="text-sm text-white/80">Пока пусто.</p>}
+          <ul className="flex flex-col gap-3">
+            {cart.map((line) => (
+              <li key={`${line.productId}:${line.skuKey}`} className="rounded-2xl bg-black/30 p-4">
+                <p className="font-semibold">{line.title}</p>
+                <p className="text-sm text-white/70">{line.label}</p>
+                <div className="mt-3 flex items-center gap-2">
+                  <GlassButton
+                    size="sm"
+                    aria-label="Меньше"
+                    material="tinted"
+                    className="bg-white text-neutral-900"
+                    onClick={() => setCart((current) => changeQty(current, line.productId, line.skuKey, line.qty - 1))}
+                  >
+                    −
+                  </GlassButton>
+                  <span className="w-6 text-center tabular-nums">{line.qty}</span>
+                  <GlassButton
+                    size="sm"
+                    aria-label="Больше"
+                    material="tinted"
+                    className="bg-white text-neutral-900"
+                    onClick={() => setCart((current) => changeQty(current, line.productId, line.skuKey, line.qty + 1))}
+                  >
+                    +
+                  </GlassButton>
+                  <span className="ml-auto tabular-nums">{formatRub(line.price)}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {cart.length > 0 && (
+            <>
+              <p className="text-lg font-semibold tabular-nums">Итого {formatRub(sum(cart))}</p>
+              <GlassButton
+                size="lg"
+                material="tinted"
+                className="bg-neutral-900 text-white"
+                onClick={() => setScreen("checkout")}
+              >
+                К оформлению
+              </GlassButton>
+            </>
+          )}
+        </div>
+      )}
+
+      {screen === "checkout" && (
+        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+          <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("cart")}>
+            Назад
+          </GlassButton>
+          <h1 className="text-2xl font-semibold">Заказ</h1>
+          <label className="flex flex-col gap-1 text-sm">
+            Имя
+            <input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              className="rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none"
+              autoComplete="name"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            Телефон
+            <input
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              className="rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none"
+              inputMode="tel"
+              autoComplete="tel"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            Комментарий
+            <textarea
+              value={comment}
+              onChange={(event) => setComment(event.target.value)}
+              className="min-h-24 rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none"
+            />
+          </label>
+          <p className="text-lg font-semibold tabular-nums">Итого {formatRub(sum(cart))}</p>
+          {notice && <p className="text-sm text-white/80">{notice}</p>}
+          <GlassSlideToConfirm
+            size="md"
+            className="w-full"
+            fillClassName="bg-neutral-900 text-white"
+            disabled={!checkoutReady}
+            pendingLabel="Отправляю"
+            successLabel="Отправлено"
+            errorLabel="Не вышло, сдвиньте ещё раз"
+            onConfirm={async () => {
+              const result = await createOrder({
+                idempotency_key: orderKey(),
+                name,
+                phone,
+                comment,
+                items: cart.map((line) => ({
+                  product_id: line.productId,
+                  sku_key: line.skuKey,
+                  qty: line.qty,
+                })),
+              })
+              sessionStorage.removeItem("shop-order-key")
+              setCart([])
+              setOrderId(result.id)
+              setOrderTotal(result.total)
+              setScreen("done")
+            }}
+            onConfirmError={(error) => setNotice(errorText(error))}
+          >
+            Оформить заказ
+          </GlassSlideToConfirm>
+        </div>
+      )}
+
+      {screen === "done" && (
+        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-8">
+          <h1 className="text-2xl font-semibold">Заказ #{orderId} отправлен</h1>
+          <p className="text-white/80">Сумма {orderTotal ? formatRub(orderTotal) : ""}. Мы напишем вам в чат.</p>
+          <GlassButton size="lg" material="tinted" className="bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
+            В каталог
+          </GlassButton>
+        </div>
+      )}
+    </main>
+  )
+}

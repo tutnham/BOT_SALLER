@@ -1,0 +1,77 @@
+"""Таблицы витрины. Деньги — Numeric, не float."""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Integer, Numeric, Text, func
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+def _json_doc():
+    return JSONB().with_variant(JSON(), "sqlite")
+
+
+def _pk():
+    # SQLite autoincrement работает только у INTEGER PRIMARY KEY.
+    return BigInteger().with_variant(Integer, "sqlite")
+
+
+class ShopProduct(Base):
+    __tablename__ = "shop_products"
+
+    id: Mapped[int] = mapped_column(_pk(), primary_key=True, autoincrement=True)
+    product_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    family: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    generation: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    variant: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    storage: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    title: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    price_min: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    sku_keys: Mapped[list[Any]] = mapped_column(_json_doc(), nullable=False)
+    variants: Mapped[list[Any]] = mapped_column(_json_doc(), nullable=False)
+    image_file_id: Mapped[str | None] = mapped_column(Text)
+    published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    image_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    awaiting_photo_user_id: Mapped[int | None] = mapped_column(BigInteger)
+    awaiting_photo_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ShopOrder(Base):
+    __tablename__ = "shop_orders"
+
+    id: Mapped[int] = mapped_column(_pk(), primary_key=True, autoincrement=True)
+    tg_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    username: Mapped[str | None] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    phone: Mapped[str] = mapped_column(Text, nullable=False)
+    comment: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    items: Mapped[list[Any]] = mapped_column(_json_doc(), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="new")
+    idempotency_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    staff_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ShopSyncState(Base):
+    __tablename__ = "shop_sync_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_draft_id: Mapped[int | None] = mapped_column(BigInteger)
+    photo_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

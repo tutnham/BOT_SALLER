@@ -1,0 +1,149 @@
+"""Каталог публичный. Заказ только с проверенным initData."""
+
+from __future__ import annotations
+
+import hashlib
+from decimal import Decimal
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.auth import InitData, require_init_data
+from app.config import get_settings
+from app.db.models import ShopProduct
+from app.db.session import get_db
+from app.services.order_flow import place_order
+from app.services.orders import OrderError, OrderLineIn
+from app.telegram.client import TelegramClient, TelegramSendError
+
+router = APIRouter(prefix="/api")
+
+
+class ItemIn(BaseModel):
+    product_id: int = Field(gt=0)
+    sku_key: str = Field(min_length=1, max_length=200)
+    qty: int = Field(ge=1, le=20)
+
+
+class OrderIn(BaseModel):
+    idempotency_key: str
+    name: str
+    phone: str
+    comment: str = ""
+    items: list[ItemIn] = Field(min_length=1, max_length=20)
+
+
+def _money(value: object) -> str:
+    return format(Decimal(str(value)).quantize(Decimal("0.01")), "f")
+
+
+def _catalog_row(row: ShopProduct) -> dict[str, object]:
+    variants = row.variants if isinstance(row.variants, list) else []
+    return {
+        "id": int(row.id),
+        "title": row.title,
+        "family": row.family,
+        "image_url": f"/api/media/{int(row.id)}.jpg",
+        "price_min": _money(row.price_min),
+        "variant_count": len(variants),
+    }
+
+
+def get_telegram_client(request: Request) -> TelegramClient:
+    client = getattr(request.app.state, "telegram", None)
+    if client is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="telegram_unavailable")
+    return client
+
+
+@router.get("/catalog")
+async def catalog(
+    family: str | None = None,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    visible = select(ShopProduct).where(
+        ShopProduct.active.is_(True), ShopProduct.published.is_(True)
+    )
+    family_values = list((await session.scalars(select(ShopProduct.family).where(
+        ShopProduct.active.is_(True), ShopProduct.published.is_(True)
+    ))).all())
+    stmt = visible.order_by(ShopProduct.family.asc(), ShopProduct.title.asc())
+    if family:
+        stmt = stmt.where(ShopProduct.family == family)
+    rows = list((await session.scalars(stmt)).all())
+    return {
+        "families": sorted({value for value in family_values if value}),
+        "items": [_catalog_row(row) for row in rows],
+    }
+
+
+@router.get("/products/{product_id}")
+async def product_detail(product_id: int, session: AsyncSession = Depends(get_db)) -> dict[str, object]:
+    row = await session.get(ShopProduct, product_id)
+    if row is None or not row.active or not row.published:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
+    variants = row.variants if isinstance(row.variants, list) else []
+    return {**_catalog_row(row), "variants": variants}
+
+
+@router.post("/orders")
+async def create_order(
+    body: OrderIn,
+    identity: InitData = Depends(require_init_data),
+    session: AsyncSession = Depends(get_db),
+    telegram: TelegramClient = Depends(get_telegram_client),
+) -> dict[str, object]:
+    try:
+        order, created = await place_order(
+            session,
+            telegram,
+            identity=identity,
+            idempotency_key=body.idempotency_key,
+            name=body.name,
+            phone=body.phone,
+            comment=body.comment,
+            lines=[
+                OrderLineIn(product_id=item.product_id, sku_key=item.sku_key, qty=item.qty)
+                for item in body.items
+            ],
+            staff_chat_id=get_settings().shop_staff_chat_id,
+        )
+    except OrderError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.code) from exc
+    return {
+        "id": int(order.id),
+        "status": order.status,
+        "total": _money(order.total),
+        "created": created,
+    }
+
+
+def _media_path(product_id: int, file_id: str) -> Path:
+    digest = hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:16]
+    directory = Path(get_settings().media_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{product_id}-{digest}.jpg"
+
+
+@router.get("/media/{product_id}.jpg")
+async def media(
+    product_id: int,
+    session: AsyncSession = Depends(get_db),
+    telegram: TelegramClient = Depends(get_telegram_client),
+) -> FileResponse:
+    row = await session.get(ShopProduct, product_id)
+    if row is None or not row.published or not row.image_file_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
+    path = _media_path(product_id, row.image_file_id)
+    if not path.is_file():
+        try:
+            file_path = await telegram.get_file_path(row.image_file_id)
+            payload = await telegram.download_file(file_path)
+        except TelegramSendError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="media_unavailable") from exc
+        path.write_bytes(payload)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
