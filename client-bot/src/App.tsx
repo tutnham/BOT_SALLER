@@ -11,7 +11,7 @@ import {
 import { createOrder, errorText, loadCatalog, loadProduct } from "@/lib/api"
 import { addLine, changeQty, readCart, writeCart } from "@/lib/cart"
 import { formatRub, sum } from "@/lib/money"
-import { bootTelegram } from "@/lib/telegram"
+import { bootTelegram, closeBot } from "@/lib/telegram"
 import type { CartLine, CatalogItem, Product } from "@/lib/types"
 
 const FAMILY: Record<string, string> = {
@@ -93,6 +93,10 @@ export default function App() {
   }
 
   const selected = product?.variants.find((item) => item.sku_key === sku) ?? product?.variants[0]
+  const lineFull =
+    selected != null &&
+    cart.length >= 20 &&
+    !cart.some((line) => line.productId === product?.id && line.skuKey === selected.sku_key)
   const checkoutReady = name.trim().length >= 2 && phone.replace(/\D/g, "").length >= 10 && cart.length > 0
 
   return (
@@ -162,6 +166,15 @@ export default function App() {
         </div>
       )}
 
+      {screen === "product" && product && !selected && (
+        <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
+          <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
+            Назад
+          </GlassButton>
+          <p className="text-sm text-white/80">У этой карточки нет вариантов.</p>
+        </div>
+      )}
+
       {screen === "product" && product && selected && (
         <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
           <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
@@ -190,6 +203,7 @@ export default function App() {
             pendingLabel="Добавляю"
             successLabel="В корзине"
             onAction={() => {
+              if (lineFull) return
               setCart((current) =>
                 addLine(current, {
                   productId: product.id,
@@ -202,7 +216,7 @@ export default function App() {
               )
             }}
           >
-            В корзину
+            {lineFull ? "Не больше 20 позиций" : "В корзину"}
           </GlassActionButton>
         </div>
       )}
@@ -330,8 +344,13 @@ export default function App() {
 
       {screen === "done" && (
         <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-8">
-          <h1 className="text-2xl font-semibold">Заказ #{orderId} отправлен</h1>
-          <p className="text-white/80">Сумма {orderTotal ? formatRub(orderTotal) : ""}. Мы напишем вам в чат.</p>
+          <h1 className="text-2xl font-semibold">Заказ #{orderId} сохранён</h1>
+          <p className="text-white/80">
+            Сумма {orderTotal ? formatRub(orderTotal) : ""}. Бот в этот чат статус не пишет.
+          </p>
+          <GlassButton size="lg" material="tinted" className="bg-white text-neutral-900" onClick={() => closeBot()}>
+            Открыть бота
+          </GlassButton>
           <GlassButton size="lg" material="tinted" className="bg-white text-neutral-900" onClick={() => setScreen("catalog")}>
             В каталог
           </GlassButton>

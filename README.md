@@ -8,6 +8,7 @@
 |---|---|
 | `backend/` | Telegram Bot API, webhook, morning-price, Supabase |
 | `tg-channel-parser/` | MTProto parser, internal API, Postgres `tg_parser` |
+| `shop-bot/` + `client-bot/` | Витрина: отдельный бот, мини-апп, таблицы `shop_*` |
 
 ## Документация
 
@@ -16,6 +17,7 @@
 - **`docs/STAFF_EPHEMERAL_PRICES.md`** — последующие цены поставщиков только персоналу в группе (Telegram ephemeral)
 - **`docs/MINIAPP_EXPERIMENT.md`** — эксперимент, не основной продукт: Telegram Mini App поверх существующих сервисов (`MINIAPP_ENABLED=false` по умолчанию)
 - **`TG_CHANNEL_PARSER_DOCUMENTATION.md`** — спека parser
+- **`shop-bot/README.md`** — витрина и мини-апп, контракт Coolify
 - **`Техническая документация  бот для закупок.md`** — спека backend
 - **`CLAUDE.md`** / **`AGENTS.md`** — правила для агентов
 - **`docs/archive/`** — история (n8n migration, workflow JSON)

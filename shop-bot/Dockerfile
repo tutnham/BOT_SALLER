@@ -34,6 +34,6 @@ USER appuser
 
 EXPOSE 8000
 
-HEALTHCHECK CMD curl -f http://127.0.0.1:8000/health || exit 1
+HEALTHCHECK CMD curl -f http://127.0.0.1:8000/ready || exit 1
 
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-127.0.0.1}"]

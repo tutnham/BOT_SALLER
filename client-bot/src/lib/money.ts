@@ -14,10 +14,6 @@ export function formatRub(value: string): string {
   }).format(amount)
 }
 
-export function multiply(price: string, qty: number): string {
-  return (cents(price) * qty / 100).toFixed(2)
-}
-
 export function sum(lines: { price: string; qty: number }[]): string {
   const total = lines.reduce((acc, line) => acc + cents(line.price) * line.qty, 0)
   return (total / 100).toFixed(2)

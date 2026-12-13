@@ -84,7 +84,7 @@ def parse_callback(data: str) -> tuple[str, ...] | None:
         return ("img", parts[1], parts[2])
     if len(parts) == 2 and parts[0] == "imgpage" and parts[1].isdigit():
         return ("page", "other", parts[1])
-    if len(parts) == 3 and parts[0] == "ord" and parts[1] in {"ok", "no"} and parts[2].isdigit():
+    if len(parts) == 3 and parts[0] == "ord" and parts[1] in {"ok", "no", "retry"} and parts[2].isdigit():
         return ("ord", parts[1], parts[2])
     return None
 

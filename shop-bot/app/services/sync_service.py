@@ -1,11 +1,12 @@
 """Проекция последнего утверждённого прайса в shop_products.
 
-Повтор того же draft_id не переписывает цены. Запрос фото идёт отдельно и не чаще раза в сутки
+Повтор того же черновика переписывает цены, только если изменился хеш строк. Запрос фото идёт отдельно и не чаще раза в сутки
 на позицию.
 """
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -52,6 +53,14 @@ class MessageSink(Protocol):
         *,
         reply_markup: dict | None = None,
     ) -> None: ...
+
+
+def catalog_hash(drafts: list[ProductDraft]) -> str:
+    parts: list[str] = []
+    for draft in sorted(drafts, key=lambda item: item.product_key):
+        for variant in sorted(draft.variants, key=lambda item: item.sku_key):
+            parts.append(f"{draft.product_key}|{variant.sku_key}|{format(variant.price, 'f')}")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 async def load_latest_approved(session: AsyncSession) -> tuple[int, list[ProductDraft]] | None:
@@ -191,9 +200,11 @@ async def sync_catalog(
     draft_id: int | None = None
     if loaded is not None:
         draft_id, drafts = loaded
-        if state.last_draft_id != draft_id:
+        digest = catalog_hash(drafts)
+        if state.last_draft_id != draft_id or state.last_price_hash != digest:
             await apply_draft(session, drafts)
             state.last_draft_id = draft_id
+            state.last_price_hash = digest
             state.updated_at = moment
             applied = len(drafts)
     requested = await notify_missing_photos(

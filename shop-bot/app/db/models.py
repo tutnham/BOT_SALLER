@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Integer, Numeric, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Integer, Numeric, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,6 +49,9 @@ class ShopProduct(Base):
 
 class ShopOrder(Base):
     __tablename__ = "shop_orders"
+    __table_args__ = (
+        UniqueConstraint("tg_id", "idempotency_key", name="uq_shop_orders_tg_idempotency"),
+    )
 
     id: Mapped[int] = mapped_column(_pk(), primary_key=True, autoincrement=True)
     tg_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -59,7 +62,7 @@ class ShopOrder(Base):
     items: Mapped[list[Any]] = mapped_column(_json_doc(), nullable=False)
     total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default="new")
-    idempotency_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
     staff_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -71,7 +74,17 @@ class ShopSyncState(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     last_draft_id: Mapped[int | None] = mapped_column(BigInteger)
+    last_price_hash: Mapped[str | None] = mapped_column(Text)
     photo_message_id: Mapped[int | None] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ShopUpdate(Base):
+    __tablename__ = "shop_updates"
+
+    update_id: Mapped[int] = mapped_column(_pk(), primary_key=True, autoincrement=False)
+    received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

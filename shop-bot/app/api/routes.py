@@ -16,6 +16,7 @@ from app.api.auth import InitData, require_init_data
 from app.config import get_settings
 from app.db.models import ShopProduct
 from app.db.session import get_db
+from app.api.rate_limit import allow_order
 from app.services.order_flow import place_order
 from app.services.orders import OrderError, OrderLineIn
 from app.telegram.client import TelegramClient, TelegramSendError
@@ -97,6 +98,9 @@ async def create_order(
     session: AsyncSession = Depends(get_db),
     telegram: TelegramClient = Depends(get_telegram_client),
 ) -> dict[str, object]:
+    if not allow_order(identity.tg_id):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="rate_limited")
+    settings = get_settings()
     try:
         order, created = await place_order(
             session,
@@ -110,7 +114,8 @@ async def create_order(
                 OrderLineIn(product_id=item.product_id, sku_key=item.sku_key, qty=item.qty)
                 for item in body.items
             ],
-            staff_chat_id=get_settings().shop_staff_chat_id,
+            staff_chat_id=settings.shop_staff_chat_id,
+            owners_chat_id=settings.shop_owners_chat_id,
         )
     except OrderError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.code) from exc

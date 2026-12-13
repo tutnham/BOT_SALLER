@@ -5,10 +5,11 @@ import time
 from decimal import Decimal
 from urllib.parse import urlencode
 
+import pytest
+
 from app.api.auth import verify_init_data
-from app.services.orders import OrderLineIn, price_lines
+from app.services.orders import OrderError, OrderLineIn, price_lines
 from app.services.photos import largest_file_id, needs_photo_request, parse_callback, photo_keyboard
-from app.services.projection import ProductDraft, VariantDraft
 from datetime import UTC, datetime, timedelta
 
 
@@ -43,18 +44,20 @@ def test_init_data_rejects_bad_signature_and_stale() -> None:
     assert verify_init_data(stale, bot_token=TOKEN) is None
 
 
-def test_order_uses_draft_price_not_a_missing_sku() -> None:
-    variant = VariantDraft("sku-black", "Black", "EU", "eSIM", "t", Decimal("1000.00"))
-    draft = ProductDraft("key", "iphone", "16", "Pro", "256", "iPhone 16 Pro 256", Decimal("1000.00"), ("sku-black",), (variant,))
-    products = {7: ("key", True, True)}
-    priced = price_lines([OrderLineIn(7, "sku-black", 2)], products=products, drafts={"key": draft})
+def test_order_uses_showcase_variant_price() -> None:
+    products = {
+        7: (
+            True,
+            True,
+            "iPhone 16 Pro 256",
+            [{"sku_key": "sku-black", "price": "1000.00", "label": "Black"}],
+        )
+    }
+    priced = price_lines([OrderLineIn(7, "sku-black", 2)], products=products)
     assert priced.total == Decimal("2000.00")
-    try:
-        price_lines([OrderLineIn(7, "other", 1)], products=products, drafts={"key": draft})
-    except Exception as exc:
-        assert exc.code == "price_changed"
-    else:
-        raise AssertionError("expected price_changed")
+    with pytest.raises(OrderError) as caught:
+        price_lines([OrderLineIn(7, "other", 1)], products=products)
+    assert caught.value.code == "price_changed"
 
 
 def test_photo_keyboard_and_largest_file() -> None:
@@ -65,6 +68,7 @@ def test_photo_keyboard_and_largest_file() -> None:
     assert parse_callback("imgc:iphone") == ("cat", "iphone")
     assert parse_callback("img:15:2") == ("img", "15", "2")
     assert parse_callback("ord:ok:9") == ("ord", "ok", "9")
+    assert parse_callback("ord:retry:9") == ("ord", "retry", "9")
     assert parse_callback("nope") is None
     assert largest_file_id([{"file_id": "a", "file_size": 1}, {"file_id": "b", "file_size": 50}]) == "b"
     now = datetime.now(UTC)

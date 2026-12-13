@@ -1,4 +1,4 @@
-"""Запись заказа и карточка в чат сотрудников. Повтор ключа не шлёт второе сообщение."""
+"""Запись заказа и карточка в чат сотрудников. Повтор ключа не шлёт вторую карточку."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.auth import InitData
 from app.db.models import ShopOrder, ShopProduct
 from app.services.orders import (
-    OrderError,
     OrderLineIn,
     check_idempotency_key,
     normalize_comment,
@@ -20,14 +19,121 @@ from app.services.orders import (
     normalize_phone,
     order_card,
     price_lines,
+    retry_keyboard,
     status_keyboard,
 )
-from app.services.sync_service import load_latest_approved
 from app.telegram.client import TelegramClient, TelegramSendError
 
 
-async def _by_key(session: AsyncSession, key: str) -> ShopOrder | None:
-    return await session.scalar(select(ShopOrder).where(ShopOrder.idempotency_key == key))
+async def _by_key(session: AsyncSession, tg_id: int, key: str) -> ShopOrder | None:
+    return await session.scalar(
+        select(ShopOrder).where(ShopOrder.tg_id == tg_id, ShopOrder.idempotency_key == key)
+    )
+
+
+def _card(order: ShopOrder) -> str:
+    return order_card(
+        order_id=int(order.id),
+        status=order.status,
+        name=order.name,
+        phone=order.phone,
+        username=order.username,
+        tg_id=int(order.tg_id),
+        comment=order.comment,
+        items=list(order.items or []),
+        total=Decimal(str(order.total)),
+    )
+
+
+async def _alert_owners(
+    telegram: TelegramClient,
+    owners_chat_id: int | None,
+    order_id: int,
+    reason: str,
+) -> None:
+    if owners_chat_id is None:
+        logger.error("order {} staff delivery failed and owners chat is empty: {}", order_id, reason)
+        return
+    notice = f"Заказ #{order_id} сохранён, в чат сотрудников не ушёл, причина {reason}"
+    try:
+        await telegram.send_message(owners_chat_id, notice, reply_markup=retry_keyboard(order_id))
+    except TelegramSendError as exc:
+        logger.error("order {} owner alert failed: {}", order_id, exc.description)
+
+
+async def deliver_staff_card(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    order: ShopOrder,
+    *,
+    staff_chat_id: int | None,
+    owners_chat_id: int | None,
+) -> None:
+    if order.staff_message_id is not None:
+        return
+    card = _card(order)
+    if staff_chat_id is None:
+        logger.error("order {} saved, staff chat is not configured", order.id)
+        await _alert_owners(telegram, owners_chat_id, int(order.id), "не задан SHOP_STAFF_CHAT_ID")
+        return
+    try:
+        message_id = await telegram.send_message(
+            staff_chat_id, card, reply_markup=status_keyboard(int(order.id))
+        )
+    except TelegramSendError as exc:
+        logger.error("order {} saved, staff chat delivery failed: {}", order.id, exc.description)
+        await _alert_owners(telegram, owners_chat_id, int(order.id), exc.description)
+        return
+    order.staff_message_id = message_id
+    await session.commit()
+
+
+async def retry_undelivered_orders(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    *,
+    staff_chat_id: int | None,
+    owners_chat_id: int | None,
+) -> None:
+    pending = list(
+        (
+            await session.scalars(
+                select(ShopOrder.id)
+                .where(ShopOrder.staff_message_id.is_(None))
+                .order_by(ShopOrder.id.asc())
+            )
+        ).all()
+    )
+    for order_id in pending:
+        order = await session.get(ShopOrder, int(order_id))
+        if order is None:
+            continue
+        await deliver_staff_card(
+            session,
+            telegram,
+            order,
+            staff_chat_id=staff_chat_id,
+            owners_chat_id=owners_chat_id,
+        )
+
+
+async def _finish_existing(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    order: ShopOrder,
+    *,
+    staff_chat_id: int | None,
+    owners_chat_id: int | None,
+) -> tuple[ShopOrder, bool]:
+    if order.staff_message_id is None:
+        await deliver_staff_card(
+            session,
+            telegram,
+            order,
+            staff_chat_id=staff_chat_id,
+            owners_chat_id=owners_chat_id,
+        )
+    return order, False
 
 
 async def place_order(
@@ -41,24 +147,35 @@ async def place_order(
     comment: str,
     lines: list[OrderLineIn],
     staff_chat_id: int | None,
+    owners_chat_id: int | None,
 ) -> tuple[ShopOrder, bool]:
     key = check_idempotency_key(idempotency_key)
-    existing = await _by_key(session, key)
+    existing = await _by_key(session, identity.tg_id, key)
     if existing is not None:
-        return existing, False
+        return await _finish_existing(
+            session,
+            telegram,
+            existing,
+            staff_chat_id=staff_chat_id,
+            owners_chat_id=owners_chat_id,
+        )
     clean_name = normalize_name(name)
     clean_phone = normalize_phone(phone)
     clean_comment = normalize_comment(comment)
-    loaded = await load_latest_approved(session)
-    drafts = {item.product_key: item for item in loaded[1]} if loaded else {}
     wanted = {line.product_id for line in lines}
     stored_rows = list(
         (await session.scalars(select(ShopProduct).where(ShopProduct.id.in_(wanted)))).all()
     )
     products = {
-        int(row.id): (row.product_key, bool(row.active), bool(row.published)) for row in stored_rows
+        int(row.id): (
+            bool(row.active),
+            bool(row.published),
+            row.title,
+            list(row.variants) if isinstance(row.variants, list) else [],
+        )
+        for row in stored_rows
     }
-    priced = price_lines(lines, products=products, drafts=drafts)
+    priced = price_lines(lines, products=products)
     order = ShopOrder(
         tg_id=identity.tg_id,
         username=identity.username,
@@ -75,28 +192,22 @@ async def place_order(
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        raced = await _by_key(session, key)
+        raced = await _by_key(session, identity.tg_id, key)
         if raced is None:
             raise
-        return raced, False
-    await session.refresh(order)
-    if staff_chat_id:
-        text = order_card(
-            order_id=int(order.id),
-            status=order.status,
-            name=order.name,
-            phone=order.phone,
-            username=order.username,
-            tg_id=int(order.tg_id),
-            comment=order.comment,
-            items=list(order.items),
-            total=Decimal(str(order.total)),
+        return await _finish_existing(
+            session,
+            telegram,
+            raced,
+            staff_chat_id=staff_chat_id,
+            owners_chat_id=owners_chat_id,
         )
-        try:
-            order.staff_message_id = await telegram.send_message(
-                staff_chat_id, text, reply_markup=status_keyboard(int(order.id))
-            )
-            await session.commit()
-        except TelegramSendError:
-            logger.warning("order {} saved, staff chat delivery failed", order.id)
+    await session.refresh(order)
+    await deliver_staff_card(
+        session,
+        telegram,
+        order,
+        staff_chat_id=staff_chat_id,
+        owners_chat_id=owners_chat_id,
+    )
     return order, True

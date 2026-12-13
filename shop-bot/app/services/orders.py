@@ -1,4 +1,4 @@
-"""Заказ считает цены сам по текущему утверждённому прайсу. Сумму клиента не берём."""
+"""Заказ считает цены по вариантам витрины. Сумму клиента не берём."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from app.services.money import format_rub
-from app.services.projection import ProductDraft
+from app.services.projection import parse_price
 
 _PHONE_RE = re.compile(r"\d")
 _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -84,10 +84,9 @@ def check_idempotency_key(key: str) -> str:
 def price_lines(
     requested: list[OrderLineIn],
     *,
-    products: dict[int, tuple[str, bool, bool]],
-    drafts: dict[str, ProductDraft],
+    products: dict[int, tuple[bool, bool, str, list[dict[str, object]]]],
 ) -> PricedOrder:
-    """``products`` — id, product_key, active, published."""
+    """``products`` — id → active, published, title, variants витрины."""
     if not requested or len(requested) > 20:
         raise OrderError("bad_items")
     lines: list[PricedLine] = []
@@ -97,23 +96,29 @@ def price_lines(
         stored = products.get(line.product_id)
         if stored is None:
             raise OrderError("unknown_product")
-        product_key, active, published = stored
+        active, published, title, variants = stored
         if not active or not published:
             raise OrderError("unavailable")
-        draft = drafts.get(product_key)
-        if draft is None:
+        variant = next(
+            (
+                item
+                for item in variants
+                if isinstance(item, dict) and item.get("sku_key") == line.sku_key
+            ),
+            None,
+        )
+        price = parse_price(variant.get("price")) if variant is not None else None
+        if variant is None or price is None:
             raise OrderError("price_changed")
-        variant = next((item for item in draft.variants if item.sku_key == line.sku_key), None)
-        if variant is None:
-            raise OrderError("price_changed")
+        label = str(variant.get("label") or "")
         lines.append(
             PricedLine(
                 product_id=line.product_id,
-                sku_key=variant.sku_key,
-                title=draft.title,
-                label=variant.label(),
+                sku_key=line.sku_key,
+                title=title,
+                label=label,
                 qty=line.qty,
-                price=variant.price,
+                price=price,
             )
         )
     total = sum((line.price * line.qty for line in lines), Decimal("0")).quantize(Decimal("0.01"))
@@ -151,6 +156,14 @@ def order_card(
     if comment:
         bits.append(f"Комментарий: {comment}")
     return "\n".join(bits)
+
+
+def retry_keyboard(order_id: int) -> dict[str, list[list[dict[str, str]]]]:
+    return {
+        "inline_keyboard": [
+            [{"text": "Отправить снова", "callback_data": f"ord:retry:{order_id}"}]
+        ]
+    }
 
 
 def status_keyboard(order_id: int) -> dict[str, list[list[dict[str, str]]]]:

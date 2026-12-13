@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import hashlib
@@ -12,12 +13,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.auth import InitData
 from app.bot.handlers import handle_update
 from app.config import get_settings
 from app.db.base import Base
-from app.db.models import ShopProduct
+from app.db.models import ShopProduct, ShopSyncState
 from app.db.session import get_db
-from app.main import app
+from app.main import app, create_app
+from app.services.order_flow import place_order, retry_undelivered_orders
+from app.services.orders import OrderLineIn
 from app.services.sync_service import sync_catalog
 from tests.fakes import FakeTelegram
 
@@ -103,8 +107,10 @@ async def _prepare(url: str) -> None:
     await engine.dispose()
 
 
-def _sign() -> str:
-    user = json.dumps({"id": 42, "username": "client", "first_name": "Ann"}, separators=(",", ":"))
+def _sign(user_id: int = 42, username: str = "client") -> str:
+    user = json.dumps(
+        {"id": user_id, "username": username, "first_name": "Ann"}, separators=(",", ":")
+    )
     fields = {"auth_date": str(int(time.time())), "query_id": "q", "user": user}
     secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
     check = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
@@ -352,3 +358,255 @@ def test_owner_from_buyers_bot_publishes_in_private_chat(tmp_path: Path) -> None
         await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_staff_send_failure_alerts_then_retries_once(tmp_path: Path) -> None:
+    url = "sqlite+aiosqlite:///" + (tmp_path / "delivery.db").as_posix()
+
+    async def run() -> None:
+        engine = _engine(url)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            product = ShopProduct(
+                product_key="abc",
+                family="iphone",
+                generation="16",
+                variant="Pro",
+                storage="256",
+                title="iPhone 16 Pro 256",
+                price_min=Decimal("100000.00"),
+                sku_keys=["sku-black"],
+                variants=[{"sku_key": "sku-black", "price": "100000.00", "label": "Black"}],
+                image_file_id="file-1",
+                active=True,
+                published=True,
+            )
+            session.add(product)
+            await session.commit()
+            await session.refresh(product)
+            fake = FakeTelegram(fail_chats={-1001})
+            settings = get_settings()
+            order, created = await place_order(
+                session,
+                fake,
+                identity=InitData(tg_id=42, auth_date=1, username="client"),
+                idempotency_key="order-key-9",
+                name="Анна",
+                phone="+79990000000",
+                comment="",
+                lines=[OrderLineIn(int(product.id), "sku-black", 1)],
+                staff_chat_id=settings.shop_staff_chat_id,
+                owners_chat_id=settings.shop_owners_chat_id,
+            )
+            assert created is True
+            assert order.staff_message_id is None
+            alerts = [item for item in fake.sent if item["chat_id"] == -1002]
+            assert len(alerts) == 1
+            assert "не ушёл" in alerts[0]["text"]
+            assert alerts[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"ord:retry:{order.id}"
+            fake.fail_chats.clear()
+            await retry_undelivered_orders(
+                session,
+                fake,
+                staff_chat_id=settings.shop_staff_chat_id,
+                owners_chat_id=settings.shop_owners_chat_id,
+            )
+            staff = [item for item in fake.sent if item["chat_id"] == -1001]
+            assert len(staff) == 1
+            await session.refresh(order)
+            assert order.staff_message_id is not None
+            await retry_undelivered_orders(
+                session,
+                fake,
+                staff_chat_id=settings.shop_staff_chat_id,
+                owners_chat_id=settings.shop_owners_chat_id,
+            )
+            staff = [item for item in fake.sent if item["chat_id"] == -1001]
+            assert len(staff) == 1
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_same_draft_price_edit_updates_showcase(tmp_path: Path) -> None:
+    url = "sqlite+aiosqlite:///" + (tmp_path / "hash.db").as_posix()
+
+    async def run() -> None:
+        engine = _engine(url)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(_init)
+        async with factory() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO price_list_drafts (id, status, approved_at) VALUES (1, 'approved', '2026-12-12T07:00:00+00:00')"
+                )
+            )
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO price_list_items
+                        (id, draft_id, brand, family, generation, variant, storage, color, region, sim, title, price, sku_key)
+                    VALUES
+                        (1, 1, 'Apple', 'iphone', '16', 'Pro', '256', 'Black', 'EU', 'eSIM', 'raw', 100000, 'sku-black')
+                    """
+                )
+            )
+            await session.commit()
+            fake = FakeTelegram()
+            first = await sync_catalog(session, fake, owners_chat_id=-1002)
+            assert first["applied"] == 1
+            await session.execute(text("UPDATE price_list_items SET price = 105000 WHERE id = 1"))
+            await session.commit()
+            second = await sync_catalog(session, fake, owners_chat_id=-1002)
+            assert second["applied"] == 1
+            product = await session.scalar(select(ShopProduct))
+            assert product is not None
+            assert product.price_min == Decimal("105000.00")
+            state = await session.get(ShopSyncState, 1)
+            assert state is not None
+            assert state.last_price_hash
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_order_total_matches_showcase_not_a_later_draft(client, tmp_path: Path) -> None:
+    test_client, _fake = client
+
+    async def bump() -> None:
+        engine = _engine("sqlite+aiosqlite:///" + (tmp_path / "shop.db").as_posix())
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE price_list_items SET price = 105000 WHERE sku_key = 'sku-black'")
+            )
+        await engine.dispose()
+
+    asyncio.run(bump())
+    catalog = test_client.get("/api/catalog").json()
+    item = catalog["items"][0]
+    detail = test_client.get(f"/api/products/{item['id']}").json()
+    variant = next(row for row in detail["variants"] if row["sku_key"] == "sku-black")
+    assert variant["price"] == "100000.00"
+    made = test_client.post(
+        "/api/orders",
+        json={
+            "idempotency_key": "order-key-showcase",
+            "name": "Анна",
+            "phone": "+79990000000",
+            "comment": "",
+            "items": [{"product_id": item["id"], "sku_key": "sku-black", "qty": 1}],
+        },
+        headers={"X-Telegram-Init-Data": _sign()},
+    )
+    assert made.status_code == 200
+    assert made.json()["total"] == variant["price"]
+
+
+def test_foreign_idempotency_key_does_not_return_other_order(client) -> None:
+    test_client, fake = client
+    item = test_client.get("/api/catalog").json()["items"][0]
+    body = {
+        "idempotency_key": "shared-key-1",
+        "name": "Анна",
+        "phone": "+79990000001",
+        "comment": "",
+        "items": [{"product_id": item["id"], "sku_key": "sku-black", "qty": 1}],
+    }
+    first = test_client.post("/api/orders", json=body, headers={"X-Telegram-Init-Data": _sign(42, "client")})
+    other = {**body, "name": "Борис", "phone": "+79990000002"}
+    second = test_client.post(
+        "/api/orders", json=other, headers={"X-Telegram-Init-Data": _sign(99, "other")}
+    )
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json()["created"] is True
+    assert second.json()["id"] != first.json()["id"]
+    cards = [item["text"] for item in fake.sent if item["chat_id"] == -1001]
+    boris = next(card for card in cards if "Борис" in card)
+    assert "+79990000001" not in boris
+
+
+def test_duplicate_update_id_sends_once(client) -> None:
+    test_client, fake = client
+    payload = {"update_id": 50, "message": {"chat": {"id": 7}, "text": "/start"}}
+    headers = {"X-Telegram-Bot-Api-Secret-Token": "hook-secret"}
+    assert test_client.post("/telegram/webhook", json=payload, headers=headers).status_code == 200
+    sent = len(fake.sent)
+    assert sent >= 1
+    assert test_client.post("/telegram/webhook", json=payload, headers=headers).status_code == 200
+    assert len(fake.sent) == sent
+
+
+def test_broken_owners_lookup_alerts(tmp_path: Path) -> None:
+    url = "sqlite+aiosqlite:///" + (tmp_path / "owners.db").as_posix()
+
+    async def run() -> None:
+        engine = _engine(url)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            fake = FakeTelegram()
+            await handle_update(
+                session,
+                fake,
+                {"message": {"chat": {"id": 5}, "from": {"id": 5}, "text": "/start"}},
+                get_settings(),
+            )
+            assert any(
+                item["chat_id"] == -1002 and "Чтение owners сломалось" in item["text"]
+                for item in fake.sent
+            )
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_order_rate_limit(client) -> None:
+    test_client, _fake = client
+    item = test_client.get("/api/catalog").json()["items"][0]
+    headers = {"X-Telegram-Init-Data": _sign(77, "limit")}
+    last = None
+    for index in range(11):
+        last = test_client.post(
+            "/api/orders",
+            json={
+                "idempotency_key": f"rate-key-{index:02d}",
+                "name": "Анна",
+                "phone": "+79990000000",
+                "comment": "",
+                "items": [{"product_id": item["id"], "sku_key": "sku-black", "qty": 1}],
+            },
+            headers=headers,
+        )
+    assert last is not None
+    assert last.status_code == 429
+
+
+def test_spa_keeps_api_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index = tmp_path / "index.html"
+    index.write_text("<!doctype html><title>shop</title>", encoding="utf-8")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "app-abc123.js").write_text("console.log(1)", encoding="utf-8")
+    monkeypatch.setenv("WEB_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        application = create_app()
+        with TestClient(application) as test_client:
+            missing = test_client.get("/api/nope")
+            assert missing.status_code == 404
+            assert missing.headers["content-type"].startswith("application/json")
+            page = test_client.get("/some/route")
+            assert page.status_code == 200
+            assert "shop" in page.text
+            assert page.headers["cache-control"] == "no-cache"
+            hashed = test_client.get("/assets/app-abc123.js")
+            assert hashed.status_code == 200
+            assert hashed.headers["cache-control"] == "public, max-age=31536000, immutable"
+            assert test_client.get("/health").json()["status"] == "ok"
+    finally:
+        get_settings.cache_clear()

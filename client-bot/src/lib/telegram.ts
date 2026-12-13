@@ -2,6 +2,7 @@ type TelegramWebApp = {
   initData: string
   ready: () => void
   expand: () => void
+  close: () => void
 }
 
 declare global {
@@ -18,4 +19,8 @@ export function bootTelegram(): void {
   const app = window.Telegram?.WebApp
   app?.ready()
   app?.expand()
+}
+
+export function closeBot(): void {
+  window.Telegram?.WebApp?.close()
 }

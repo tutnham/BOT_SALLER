@@ -9,6 +9,7 @@ from loguru import logger
 
 from app.config import get_settings
 from app.db.session import get_session_factory
+from app.services.order_flow import retry_undelivered_orders
 from app.services.sync_service import sync_catalog
 
 
@@ -23,6 +24,12 @@ async def run_sync_once() -> None:
             app.state.telegram,
             owners_chat_id=settings.shop_owners_chat_id,
             cooldown=timedelta(hours=settings.photo_request_cooldown_hours),
+        )
+        await retry_undelivered_orders(
+            session,
+            app.state.telegram,
+            staff_chat_id=settings.shop_staff_chat_id,
+            owners_chat_id=settings.shop_owners_chat_id,
         )
 
 

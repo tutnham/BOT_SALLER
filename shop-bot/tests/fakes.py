@@ -1,10 +1,16 @@
+from app.telegram.client import TelegramSendError
+
+
 class FakeTelegram:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_chats: set[int] | None = None) -> None:
         self.sent: list[dict] = []
         self.edits: list[dict] = []
         self.callbacks: list[tuple[str, str | None]] = []
+        self.fail_chats = fail_chats or set()
 
     async def send_message(self, chat_id: int, text: str, *, reply_markup: dict | None = None) -> int:
+        if chat_id in self.fail_chats:
+            raise TelegramSendError("staff down")
         self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
         return len(self.sent)
 
