@@ -305,7 +305,7 @@ def test_replace_photo_keeps_color_on_the_button(tmp_path: Path) -> None:
                 },
                 settings,
             )
-            assert fake.edits[-1]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Black · iPhone 15 256"
+            assert fake.edits[-1]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Black · iPhone 15"
             await handle_update(
                 session,
                 fake,

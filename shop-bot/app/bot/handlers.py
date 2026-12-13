@@ -15,13 +15,13 @@ from app.db.models import ShopManualDraft, ShopOrder, ShopProduct
 from app.services.order_flow import deliver_staff_card
 from app.services.orders import order_card
 from app.services.photos import (
-    button_label,
     category_keyboard,
     color_at,
     edit_category_keyboard,
     image_map,
     largest_file_id,
     parse_callback,
+    photo_button_label,
     photo_slots,
     product_keyboard,
 )
@@ -352,7 +352,9 @@ async def _arm_photo(
     color = color_at(product.variants, color_index)
     images = image_map(product)
     if images.get(color) and not replace:
-        await telegram.send_message(chat_id, f"Фото уже есть: {button_label(product.title, [{'color': color}])}")
+        await telegram.send_message(
+            chat_id, f"Фото уже есть: {photo_button_label(product.title, product.variants, color)}"
+        )
         return
     until = datetime.now(UTC) + timedelta(minutes=settings.photo_wait_minutes)
     await session.execute(
@@ -364,7 +366,7 @@ async def _arm_photo(
     product.awaiting_photo_until = until
     product.awaiting_photo_color = color
     await session.commit()
-    label = button_label(product.title, [{"color": color}] if color else [])
+    label = photo_button_label(product.title, product.variants, color)
     verb = "Жду новое фото" if replace else "Жду фото"
     await telegram.send_message(
         chat_id,
@@ -418,7 +420,7 @@ async def _on_photo(
     product.awaiting_photo_color = None
     product.updated_at = now
     await session.commit()
-    label = button_label(product.title, [{"color": color}] if color else [])
+    label = photo_button_label(product.title, product.variants, color)
     done = "Фото обновлено" if replaced else "Опубликовано"
     await telegram.send_message(chat_id, f"{done}: {label}")
     target = _list_target.get(user_id)

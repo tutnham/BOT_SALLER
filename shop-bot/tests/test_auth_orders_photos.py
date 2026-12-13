@@ -9,7 +9,15 @@ import pytest
 
 from app.api.auth import verify_init_data
 from app.services.orders import OrderError, OrderLineIn, order_card, price_lines
-from app.services.photos import button_label, largest_file_id, needs_photo_request, parse_callback, photo_keyboard
+from app.services.photos import (
+    button_label,
+    largest_file_id,
+    needs_photo_request,
+    parse_callback,
+    photo_button_label,
+    photo_keyboard,
+    photo_slots,
+)
 from datetime import UTC, datetime, timedelta
 
 
@@ -96,6 +104,14 @@ def test_photo_keyboard_and_largest_file() -> None:
     assert parse_callback("imgr:15:0") == ("replace", "15", "0", "0")
     assert button_label("iPhone 16 Pro 256", [{"color": "Black"}]) == "Black · iPhone 16 Pro 256"
     assert button_label("iPhone 15 Black", [{"color": "Black"}]) == "iPhone 15 Black"
+    variants = [
+        {"color": "Black", "storage": "256"},
+        {"color": "Black", "storage": "512"},
+        {"color": "White", "storage": "256"},
+    ]
+    assert photo_button_label("iPhone 15 256", variants, "Black") == "Black · iPhone 15"
+    slots = photo_slots(type("Row", (), {"title": "iPhone 15 256", "variants": variants, "color_images": {}, "image_file_id": None})(), filled=False)
+    assert [label for _, label in slots] == ["Black · iPhone 15", "White · iPhone 15"]
     assert parse_callback("img:15:2") == ("img", "15", "0", "2")
     assert parse_callback("img:15:1:0") == ("img", "15", "1", "0")
     assert parse_callback("ord:ok:9") == ("ord", "ok", "9")

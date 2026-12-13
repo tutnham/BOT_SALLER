@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 
 from app.services.projection import FAMILY_LABELS
@@ -30,6 +31,27 @@ def button_label(title: str, variants: object) -> str:
     if missing:
         base = f"{', '.join(missing)} · {base}"
     return button_title(base)
+
+
+_MEMORY_RE = re.compile(
+    r"(?i)(?<!\w)(?:32|64|128|256|512|1024|2048)(?:\s*(?:gb|гб))?|(?<!\w)\d+\s*(?:tb|тб)(?!\w)"
+)
+
+
+def _without_storage(title: str, variants: object) -> str:
+    clean = _MEMORY_RE.sub(" ", title)
+    if isinstance(variants, list):
+        for item in variants:
+            if not isinstance(item, dict):
+                continue
+            storage = str(item.get("storage") or "").strip()
+            if storage:
+                clean = re.sub(rf"(?i)(?<!\w){re.escape(storage)}(?!\w)", " ", clean)
+    return " ".join(clean.split())
+
+
+def photo_button_label(title: str, variants: object, color: str) -> str:
+    return button_label(_without_storage(title, variants), [{"color": color}] if color else [])
 
 
 def variant_colors(variants: object) -> list[str]:
@@ -73,7 +95,7 @@ def photo_slots(row: object, *, filled: bool) -> list[tuple[int, str]]:
         has_photo = bool(images.get(color))
         if has_photo != filled:
             continue
-        slots.append((index, button_label(title, [{"color": color}] if color else [])))
+        slots.append((index, photo_button_label(title, getattr(row, "variants", None), color)))
     return slots
 
 
