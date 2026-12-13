@@ -121,6 +121,21 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
     await session.flush()
 
 
+async def photographed_products(session: AsyncSession) -> list[ShopProduct]:
+    from sqlalchemy import select
+
+    rows = list(
+        (
+            await session.scalars(
+                select(ShopProduct)
+                .where(ShopProduct.active.is_(True), ShopProduct.image_file_id.is_not(None))
+                .order_by(ShopProduct.title.asc(), ShopProduct.id.asc())
+            )
+        ).all()
+    )
+    return rows
+
+
 async def missing_photo_products(session: AsyncSession) -> list[ShopProduct]:
     from sqlalchemy import select
 

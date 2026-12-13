@@ -16,6 +16,22 @@ def button_title(title: str) -> str:
     return label[:39] + "…"
 
 
+def button_label(title: str, variants: object) -> str:
+    colors: list[str] = []
+    if isinstance(variants, list):
+        for item in variants:
+            if not isinstance(item, dict):
+                continue
+            color = str(item.get("color") or "").strip()
+            if color and color not in colors:
+                colors.append(color)
+    base = title.strip() or "Позиция"
+    missing = [color for color in colors if color.casefold() not in base.casefold()]
+    if missing:
+        base = f"{', '.join(missing)} · {base}"
+    return button_title(base)
+
+
 def _family_code(code: str) -> str:
     return code if code in FAMILY_LABELS else "other"
 
@@ -33,30 +49,49 @@ def category_keyboard(codes: list[str]) -> tuple[str, dict[str, list[list[dict[s
         for code in families
     ]
     text = "Нет фото. Выберите категорию." if families else "У всех карточек есть фото."
+    rows.append([{"text": "Изменить фото", "callback_data": "imge"}])
+    return text, {"inline_keyboard": rows}
+
+
+def edit_category_keyboard(codes: list[str]) -> tuple[str, dict[str, list[list[dict[str, str]]]]]:
+    families = ordered_families(codes)
+    rows = [
+        [{"text": FAMILY_LABELS[code], "callback_data": f"imge:{code}"}]
+        for code in families
+    ]
+    rows.append([{"text": "Назад", "callback_data": "imgb"}])
+    text = "Изменить фото. Выберите категорию." if families else "Пока нечего менять."
     return text, {"inline_keyboard": rows}
 
 
 def product_keyboard(
-    products: list[tuple[int, str]], family: str, page: int
+    products: list[tuple[int, str]],
+    family: str,
+    page: int,
+    *,
+    replace: bool = False,
 ) -> tuple[str, dict[str, list[list[dict[str, str]]]]]:
     code = _family_code(family)
     total_pages = max(1, (len(products) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(max(page, 0), total_pages - 1)
     chunk = products[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
+    prefix = "imgr" if replace else "img"
+    nav_prefix = "imgep" if replace else "imgp"
+    back_data = "imge" if replace else "imgb"
     rows: list[list[dict[str, str]]] = [
-        [{"text": button_title(title), "callback_data": f"img:{product_id}:{page}"}]
+        [{"text": button_title(title), "callback_data": f"{prefix}:{product_id}:{page}"}]
         for product_id, title in chunk
     ]
     nav: list[dict[str, str]] = []
     if page > 0:
-        nav.append({"text": "◀ Назад", "callback_data": f"imgp:{code}:{page - 1}"})
+        nav.append({"text": "◀ Назад", "callback_data": f"{nav_prefix}:{code}:{page - 1}"})
     if page + 1 < total_pages:
-        nav.append({"text": "Вперед ▶", "callback_data": f"imgp:{code}:{page + 1}"})
+        nav.append({"text": "Вперед ▶", "callback_data": f"{nav_prefix}:{code}:{page + 1}"})
     if nav:
         rows.append(nav)
-    rows.append([{"text": "Назад", "callback_data": "imgb"}])
+    rows.append([{"text": "Назад", "callback_data": back_data}])
     label = FAMILY_LABELS[code]
-    text = f"Нет фото: {label}. Выберите позицию."
+    text = f"Изменить фото: {label}. Выберите позицию." if replace else f"Нет фото: {label}. Выберите позицию."
     if total_pages > 1:
         text += f"\nСтраница {page + 1} из {total_pages}."
     return text, {"inline_keyboard": rows}
@@ -76,12 +111,20 @@ def parse_callback(data: str) -> tuple[str, ...] | None:
     parts = (data or "").split(":")
     if len(parts) == 2 and parts[0] == "imgc" and _family_token(parts[1]):
         return ("cat", parts[1])
+    if parts == ["imge"]:
+        return ("edit",)
+    if len(parts) == 2 and parts[0] == "imge" and _family_token(parts[1]):
+        return ("editcat", parts[1])
     if parts == ["imgb"]:
         return ("back",)
     if len(parts) == 3 and parts[0] == "imgp" and _family_token(parts[1]) and parts[2].isdigit():
         return ("page", parts[1], parts[2])
+    if len(parts) == 3 and parts[0] == "imgep" and _family_token(parts[1]) and parts[2].isdigit():
+        return ("editpage", parts[1], parts[2])
     if len(parts) == 3 and parts[0] == "img" and parts[1].isdigit() and parts[2].isdigit():
         return ("img", parts[1], parts[2])
+    if len(parts) == 3 and parts[0] == "imgr" and parts[1].isdigit() and parts[2].isdigit():
+        return ("replace", parts[1], parts[2])
     if len(parts) == 2 and parts[0] == "imgpage" and parts[1].isdigit():
         return ("page", "other", parts[1])
     if len(parts) == 3 and parts[0] == "ord" and parts[1] in {"ok", "no", "retry"} and parts[2].isdigit():

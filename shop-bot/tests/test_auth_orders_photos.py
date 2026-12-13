@@ -9,7 +9,7 @@ import pytest
 
 from app.api.auth import verify_init_data
 from app.services.orders import OrderError, OrderLineIn, price_lines
-from app.services.photos import largest_file_id, needs_photo_request, parse_callback, photo_keyboard
+from app.services.photos import button_label, largest_file_id, needs_photo_request, parse_callback, photo_keyboard
 from datetime import UTC, datetime, timedelta
 
 
@@ -66,6 +66,11 @@ def test_photo_keyboard_and_largest_file() -> None:
     assert markup["inline_keyboard"][0][0]["text"] == "iPhone 16 Pro 256"
     assert markup["inline_keyboard"][0][0]["callback_data"] == "img:1:0"
     assert parse_callback("imgc:iphone") == ("cat", "iphone")
+    assert parse_callback("imge") == ("edit",)
+    assert parse_callback("imge:iphone") == ("editcat", "iphone")
+    assert parse_callback("imgr:15:0") == ("replace", "15", "0")
+    assert button_label("iPhone 16 Pro 256", [{"color": "Black"}]) == "Black · iPhone 16 Pro 256"
+    assert button_label("iPhone 15 Black", [{"color": "Black"}]) == "iPhone 15 Black"
     assert parse_callback("img:15:2") == ("img", "15", "2")
     assert parse_callback("ord:ok:9") == ("ord", "ok", "9")
     assert parse_callback("ord:retry:9") == ("ord", "retry", "9")

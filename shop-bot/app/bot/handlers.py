@@ -13,8 +13,15 @@ from app.config import Settings
 from app.db.models import ShopOrder, ShopProduct
 from app.services.order_flow import deliver_staff_card
 from app.services.orders import order_card
-from app.services.photos import category_keyboard, largest_file_id, parse_callback, product_keyboard
-from app.services.sync_service import missing_photo_products
+from app.services.photos import (
+    button_label,
+    category_keyboard,
+    edit_category_keyboard,
+    largest_file_id,
+    parse_callback,
+    product_keyboard,
+)
+from app.services.sync_service import missing_photo_products, photographed_products
 from app.telegram.client import TelegramClient, TelegramSendError
 
 
@@ -116,19 +123,35 @@ async def _paint_photo_menu(
     edit_message_id: int | None = None,
     user_id: int | None = None,
 ) -> None:
-    rows = await missing_photo_products(session)
-    shown_family = family
+    edit_mode = family == "edit" or family.startswith("edit:")
+    shown_family = family.removeprefix("edit:") if edit_mode else family
+    if shown_family == "edit":
+        shown_family = ""
+    rows = await (photographed_products(session) if edit_mode else missing_photo_products(session))
     if shown_family:
         visible = [row for row in rows if _family_of(row) == shown_family]
         if visible:
             caption, markup = product_keyboard(
-                [(int(row.id), row.title) for row in visible], shown_family, page
+                [(int(row.id), button_label(row.title, row.variants)) for row in visible],
+                shown_family,
+                page,
+                replace=edit_mode,
             )
+            shown_family = f"edit:{shown_family}" if edit_mode else shown_family
         else:
-            shown_family = ""
-            caption, markup = category_keyboard([_family_of(row) for row in rows])
+            shown_family = "edit" if edit_mode else ""
+            caption, markup = (
+                edit_category_keyboard([_family_of(row) for row in rows])
+                if edit_mode
+                else category_keyboard([_family_of(row) for row in rows])
+            )
     else:
-        caption, markup = category_keyboard([_family_of(row) for row in rows])
+        shown_family = "edit" if edit_mode else ""
+        caption, markup = (
+            edit_category_keyboard([_family_of(row) for row in rows])
+            if edit_mode
+            else category_keyboard([_family_of(row) for row in rows])
+        )
     shown_id = edit_message_id
     if shown_id is not None:
         try:
@@ -187,12 +210,46 @@ async def _on_callback(
         await _answer(telegram, callback_id)
         return
     kind = parsed[0]
-    if kind in {"img", "page", "cat", "back"}:
+    if kind in {"img", "page", "cat", "back", "edit", "editcat", "editpage", "replace"}:
         if not await _can_add_photo(session, telegram, settings, chat_id, user_id):
             await _answer(telegram, callback_id, "Только в чате владельцев")
             return
         raw_id = message.get("message_id")
         message_id = int(raw_id) if raw_id is not None else None
+        if kind == "edit":
+            await _paint_photo_menu(
+                session,
+                telegram,
+                chat_id,
+                family="edit",
+                edit_message_id=message_id,
+                user_id=user_id,
+            )
+            await _answer(telegram, callback_id)
+            return
+        if kind == "editcat":
+            await _paint_photo_menu(
+                session,
+                telegram,
+                chat_id,
+                family=f"edit:{parsed[1]}",
+                edit_message_id=message_id,
+                user_id=user_id,
+            )
+            await _answer(telegram, callback_id)
+            return
+        if kind == "editpage":
+            await _paint_photo_menu(
+                session,
+                telegram,
+                chat_id,
+                family=f"edit:{parsed[1]}",
+                page=int(parsed[2]),
+                edit_message_id=message_id,
+                user_id=user_id,
+            )
+            await _answer(telegram, callback_id)
+            return
         if kind == "cat":
             await _paint_photo_menu(
                 session,
@@ -226,7 +283,15 @@ async def _on_callback(
             )
             await _answer(telegram, callback_id)
             return
-        await _arm_photo(session, telegram, int(parsed[1]), chat_id, user_id, settings)
+        await _arm_photo(
+            session,
+            telegram,
+            int(parsed[1]),
+            chat_id,
+            user_id,
+            settings,
+            replace=kind == "replace",
+        )
         if user_id is not None and message_id is not None:
             current = _list_target.get(user_id)
             family = current[2] if current is not None else ""
@@ -262,14 +327,16 @@ async def _arm_photo(
     chat_id: int,
     user_id: int | None,
     settings: Settings,
+    *,
+    replace: bool = False,
 ) -> None:
     if user_id is None:
         return
     product = await session.get(ShopProduct, product_id)
     if product is None or not product.active:
         return
-    if product.image_file_id:
-        await telegram.send_message(chat_id, f"Фото уже есть: {product.title}")
+    if product.image_file_id and not replace:
+        await telegram.send_message(chat_id, f"Фото уже есть: {button_label(product.title, product.variants)}")
         return
     until = datetime.now(UTC) + timedelta(minutes=settings.photo_wait_minutes)
     await session.execute(
@@ -280,9 +347,11 @@ async def _arm_photo(
     product.awaiting_photo_user_id = user_id
     product.awaiting_photo_until = until
     await session.commit()
+    label = button_label(product.title, product.variants)
+    verb = "Жду новое фото" if replace else "Жду фото"
     await telegram.send_message(
         chat_id,
-        f"Жду фото для «{product.title}». Пришлите одним сообщением.",
+        f"{verb} для «{label}». Пришлите одним сообщением.",
     )
 
 
@@ -315,16 +384,19 @@ async def _on_photo(
         if _as_utc(row.awaiting_photo_until) is not None and _as_utc(row.awaiting_photo_until) > now
     ]
     if not fresh:
-        await telegram.send_message(chat_id, "Сначала нажмите кнопку позиции без фото.")
+        await telegram.send_message(chat_id, "Сначала нажмите кнопку позиции.")
         return
     product = max(fresh, key=lambda row: _as_utc(row.awaiting_photo_until) or now)
+    replaced = bool(product.image_file_id)
     product.image_file_id = file_id
     product.published = bool(product.active)
     product.awaiting_photo_user_id = None
     product.awaiting_photo_until = None
     product.updated_at = now
     await session.commit()
-    await telegram.send_message(chat_id, f"Опубликовано: {product.title}")
+    label = button_label(product.title, product.variants)
+    done = "Фото обновлено" if replaced else "Опубликовано"
+    await telegram.send_message(chat_id, f"{done}: {label}")
     target = _list_target.get(user_id)
     edit_id = None
     family = _family_of(product)

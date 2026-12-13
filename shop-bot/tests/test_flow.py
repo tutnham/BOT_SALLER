@@ -249,6 +249,98 @@ def test_photo_callback_publishes(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+def test_replace_photo_keeps_color_on_the_button(tmp_path: Path) -> None:
+    url = "sqlite+aiosqlite:///" + (tmp_path / "replace-photo.db").as_posix()
+
+    async def run() -> None:
+        engine = _engine(url)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            session.add(
+                ShopProduct(
+                    product_key="abc",
+                    family="iphone",
+                    generation="15",
+                    variant="",
+                    storage="",
+                    title="iPhone 15 256",
+                    price_min=100,
+                    sku_keys=["sku"],
+                    variants=[{"color": "Black", "sku_key": "sku", "price": "100.00"}],
+                    image_file_id="old",
+                    active=True,
+                    published=True,
+                )
+            )
+            await session.commit()
+            product_id = int((await session.scalar(select(ShopProduct))).id)
+            fake = FakeTelegram()
+            settings = get_settings()
+            await handle_update(
+                session,
+                fake,
+                {
+                    "callback_query": {
+                        "id": "edit",
+                        "data": "imge",
+                        "from": {"id": 5},
+                        "message": {"chat": {"id": -1002}, "message_id": 3},
+                    }
+                },
+                settings,
+            )
+            await handle_update(
+                session,
+                fake,
+                {
+                    "callback_query": {
+                        "id": "cat",
+                        "data": "imge:iphone",
+                        "from": {"id": 5},
+                        "message": {"chat": {"id": -1002}, "message_id": 3},
+                    }
+                },
+                settings,
+            )
+            assert fake.edits[-1]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Black · iPhone 15 256"
+            await handle_update(
+                session,
+                fake,
+                {
+                    "callback_query": {
+                        "id": "pick",
+                        "data": f"imgr:{product_id}:0",
+                        "from": {"id": 5},
+                        "message": {"chat": {"id": -1002}, "message_id": 3},
+                    }
+                },
+                settings,
+            )
+            assert "Жду новое фото" in fake.sent[-1]["text"]
+            assert "Black" in fake.sent[-1]["text"]
+            await handle_update(
+                session,
+                fake,
+                {
+                    "message": {
+                        "chat": {"id": -1002},
+                        "from": {"id": 5},
+                        "photo": [{"file_id": "new-color", "file_size": 40}],
+                    }
+                },
+                settings,
+            )
+            product = await session.get(ShopProduct, product_id)
+            assert product is not None
+            assert product.image_file_id == "new-color"
+            assert any("Фото обновлено" in item["text"] and "Black" in item["text"] for item in fake.sent)
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
 def test_owner_from_buyers_bot_publishes_in_private_chat(tmp_path: Path) -> None:
     url = "sqlite+aiosqlite:///" + (tmp_path / "owner-photo.db").as_posix()
 

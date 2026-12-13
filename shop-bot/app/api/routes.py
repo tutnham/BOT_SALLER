@@ -42,13 +42,21 @@ def _money(value: object) -> str:
     return format(Decimal(str(value)).quantize(Decimal("0.01")), "f")
 
 
+def _image_url(row: ShopProduct) -> str:
+    url = f"/api/media/{int(row.id)}.jpg"
+    if not row.image_file_id:
+        return url
+    stamp = hashlib.sha256(row.image_file_id.encode("utf-8")).hexdigest()[:8]
+    return f"{url}?v={stamp}"
+
+
 def _catalog_row(row: ShopProduct) -> dict[str, object]:
     variants = row.variants if isinstance(row.variants, list) else []
     return {
         "id": int(row.id),
         "title": row.title,
         "family": row.family,
-        "image_url": f"/api/media/{int(row.id)}.jpg",
+        "image_url": _image_url(row),
         "price_min": _money(row.price_min),
         "variant_count": len(variants),
     }
