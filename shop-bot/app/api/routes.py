@@ -96,7 +96,16 @@ async def product_detail(product_id: int, session: AsyncSession = Depends(get_db
     if row is None or not row.active or not row.published:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
     variants = row.variants if isinstance(row.variants, list) else []
-    return {**_catalog_row(row), "variants": variants}
+    return {**_catalog_row(row), "variants": [_public_variant(item) for item in variants]}
+
+
+_PUBLIC_VARIANT_KEYS = ("sku_key", "color", "storage", "region", "sim", "title", "price", "label")
+
+
+def _public_variant(item: object) -> dict[str, object]:
+    if not isinstance(item, dict):
+        return {}
+    return {key: item[key] for key in _PUBLIC_VARIANT_KEYS if key in item}
 
 
 @router.post("/orders")

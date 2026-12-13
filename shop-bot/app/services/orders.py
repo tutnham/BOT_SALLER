@@ -34,6 +34,8 @@ class PricedLine:
     label: str
     qty: int
     price: Decimal
+    supplier_id: str = ""
+    supplier_name: str = ""
 
     def as_dict(self) -> dict[str, object]:
         line_total = (self.price * self.qty).quantize(Decimal("0.01"))
@@ -45,6 +47,8 @@ class PricedLine:
             "qty": self.qty,
             "price": format(self.price, "f"),
             "line_total": format(line_total, "f"),
+            "supplier_id": self.supplier_id,
+            "supplier_name": self.supplier_name,
         }
 
 
@@ -119,6 +123,8 @@ def price_lines(
                 label=label,
                 qty=line.qty,
                 price=price,
+                supplier_id=str(variant.get("supplier_id") or ""),
+                supplier_name=str(variant.get("supplier_name") or ""),
             )
         )
     total = sum((line.price * line.qty for line in lines), Decimal("0")).quantize(Decimal("0.01"))
@@ -148,6 +154,14 @@ def order_card(
         title = str(item.get("title") or "Товар")
         name_line = f"{title} ({label})" if label else title
         bits.append(f"• {name_line} × {qty} — {format_rub(price * qty)}")
+        supplier_name = str(item.get("supplier_name") or "").strip()
+        supplier_id = str(item.get("supplier_id") or "").strip()
+        if supplier_name or supplier_id:
+            who = supplier_name or "без имени"
+            ident = f" #{supplier_id}" if supplier_id else ""
+            bits.append(f"  Поставщик: {who}{ident}")
+        else:
+            bits.append("  Поставщик: не записан")
     bits.extend(["", f"Итого: {format_rub(total)}", f"Клиент: {name}"])
     if username:
         bits.append(f"Telegram: @{username}")

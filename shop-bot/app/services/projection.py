@@ -35,6 +35,8 @@ class PriceRow:
     title: str
     price: Decimal
     sku_key: str
+    supplier_id: int | None = None
+    supplier_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,8 @@ class VariantDraft:
     sim: str
     title: str
     price: Decimal
+    supplier_id: int | None = None
+    supplier_name: str = ""
 
     def label(self) -> str:
         parts = [self.storage, self.region, self.sim]
@@ -62,6 +66,8 @@ class VariantDraft:
             "title": self.title,
             "price": format(self.price, "f"),
             "label": self.label(),
+            "supplier_id": "" if self.supplier_id is None else str(self.supplier_id),
+            "supplier_name": self.supplier_name,
         }
 
 
@@ -141,6 +147,8 @@ def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
                 sim=row.sim,
                 title=row.title,
                 price=row.price,
+                supplier_id=row.supplier_id,
+                supplier_name=row.supplier_name,
             )
             for row in sorted(grouped, key=lambda item: (item.storage, item.region, item.sim, item.sku_key))
         )
@@ -168,12 +176,30 @@ def group_rows(rows: list[PriceRow]) -> list[ProductDraft]:
     return drafts
 
 
-def rows_from_records(records: list[dict[str, object]]) -> list[PriceRow]:
+def _supplier_id(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def rows_from_records(
+    records: list[dict[str, object]],
+    sources: dict[str, tuple[int | None, str]] | None = None,
+) -> list[PriceRow]:
     rows: list[PriceRow] = []
     for record in records:
         price = parse_price(record.get("price"))
         if price is None:
             continue
+        sku_key = str(record.get("sku_key") or "").strip()
+        supplier_id, supplier_name = (None, "")
+        if sources is not None:
+            supplier_id, supplier_name = sources.get(sku_key, (None, ""))
         rows.append(
             PriceRow(
                 brand=str(record.get("brand") or "").strip(),
@@ -186,7 +212,9 @@ def rows_from_records(records: list[dict[str, object]]) -> list[PriceRow]:
                 sim=str(record.get("sim") or "").strip(),
                 title=str(record.get("title") or "").strip(),
                 price=price,
-                sku_key=str(record.get("sku_key") or "").strip(),
+                sku_key=sku_key,
+                supplier_id=supplier_id,
+                supplier_name=supplier_name,
             )
         )
     return rows

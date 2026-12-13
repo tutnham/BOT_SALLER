@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -59,7 +60,10 @@ def catalog_hash(drafts: list[ProductDraft]) -> str:
     parts: list[str] = []
     for draft in sorted(drafts, key=lambda item: item.product_key):
         for variant in sorted(draft.variants, key=lambda item: item.sku_key):
-            parts.append(f"{draft.product_key}|{variant.sku_key}|{format(variant.price, 'f')}")
+            supplier = "" if variant.supplier_id is None else str(variant.supplier_id)
+            parts.append(
+                f"{draft.product_key}|{variant.sku_key}|{format(variant.price, 'f')}|{supplier}|{variant.supplier_name}"
+            )
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -69,7 +73,36 @@ async def load_latest_approved(session: AsyncSession) -> tuple[int, list[Product
         return None
     result = await session.execute(_ITEMS_SQL, {"draft_id": int(draft_id)})
     records = [dict(row) for row in result.mappings().all()]
-    return int(draft_id), group_rows(rows_from_records(records))
+    source_row = (
+        await session.execute(
+            text("SELECT review_sources FROM price_list_drafts WHERE id = :draft_id"),
+            {"draft_id": int(draft_id)},
+        )
+    ).scalar_one_or_none()
+    return int(draft_id), group_rows(rows_from_records(records, _sources_by_sku(source_row)))
+
+
+def _sources_by_sku(raw: object) -> dict[str, tuple[int | None, str]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+    if not isinstance(raw, list):
+        return {}
+    sources: dict[str, tuple[int | None, str]] = {}
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        sku = str(row.get("sku_key") or "").strip()
+        if not sku:
+            continue
+        supplier_raw = row.get("supplier_id")
+        supplier_id = supplier_raw if isinstance(supplier_raw, int) and not isinstance(supplier_raw, bool) else None
+        if supplier_id is None and isinstance(supplier_raw, str) and supplier_raw.strip().isdigit():
+            supplier_id = int(supplier_raw.strip())
+        sources[sku] = (supplier_id, str(row.get("channel") or "").strip())
+    return sources
 
 
 async def _state(session: AsyncSession) -> ShopSyncState:

@@ -36,7 +36,8 @@ def _init(connection) -> None:
             CREATE TABLE price_list_drafts (
                 id INTEGER PRIMARY KEY,
                 status TEXT NOT NULL,
-                approved_at TEXT
+                approved_at TEXT,
+                review_sources TEXT
             )
             """
         )
@@ -533,8 +534,12 @@ def test_same_draft_price_edit_updates_showcase(tmp_path: Path) -> None:
         async with factory() as session:
             await session.execute(
                 text(
-                    "INSERT INTO price_list_drafts (id, status, approved_at) VALUES (1, 'approved', '2026-12-12T07:00:00+00:00')"
-                )
+                    """
+                    INSERT INTO price_list_drafts (id, status, approved_at, review_sources)
+                    VALUES (1, 'approved', '2026-12-12T07:00:00+00:00', :sources)
+                    """
+                ),
+                {"sources": '[{"sku_key":"sku-black","supplier_id":12,"channel":"BigOpt"}]'},
             )
             await session.execute(
                 text(
@@ -557,6 +562,8 @@ def test_same_draft_price_edit_updates_showcase(tmp_path: Path) -> None:
             product = await session.scalar(select(ShopProduct))
             assert product is not None
             assert product.price_min == Decimal("105000.00")
+            assert product.variants[0]["supplier_id"] == "12"
+            assert product.variants[0]["supplier_name"] == "BigOpt"
             state = await session.get(ShopSyncState, 1)
             assert state is not None
             assert state.last_price_hash
@@ -582,6 +589,8 @@ def test_order_total_matches_showcase_not_a_later_draft(client, tmp_path: Path) 
     detail = test_client.get(f"/api/products/{item['id']}").json()
     variant = next(row for row in detail["variants"] if row["sku_key"] == "sku-black")
     assert variant["price"] == "100000.00"
+    assert "supplier_id" not in variant
+    assert "supplier_name" not in variant
     made = test_client.post(
         "/api/orders",
         json={

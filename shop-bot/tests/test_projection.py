@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from app.services.projection import PriceRow, group_rows, product_key
+from app.services.projection import PriceRow, group_rows, product_key, rows_from_records
 
 
 def _row(**overrides: str) -> PriceRow:
@@ -36,6 +36,32 @@ def test_same_color_storages_share_one_card() -> None:
     assert [item.storage for item in black.variants] == ["256", "512"]
     assert [item.label() for item in black.variants] == ["256 EU eSIM", "512 EU eSIM"]
     assert product_key("iphone", "15", "", "Black") == black.product_key
+
+
+def test_variant_keeps_supplier_from_price_source() -> None:
+    rows = rows_from_records(
+        [
+            {
+                "brand": "Apple",
+                "family": "iphone",
+                "generation": "15",
+                "variant": "",
+                "storage": "256",
+                "color": "Black",
+                "region": "",
+                "sim": "",
+                "title": "raw",
+                "price": "70000",
+                "sku_key": "sku-black",
+            }
+        ],
+        {"sku-black": (12, "BigOpt")},
+    )
+    draft = group_rows(rows)[0]
+    stored = draft.variants[0].as_dict()
+    assert stored["supplier_id"] == "12"
+    assert stored["supplier_name"] == "BigOpt"
+    assert stored["label"] == "256"
 
 
 def test_empty_sku_gets_stable_variant_key() -> None:

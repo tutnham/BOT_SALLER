@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import pytest
 
 from app.api.auth import verify_init_data
-from app.services.orders import OrderError, OrderLineIn, price_lines
+from app.services.orders import OrderError, OrderLineIn, order_card, price_lines
 from app.services.photos import button_label, largest_file_id, needs_photo_request, parse_callback, photo_keyboard
 from datetime import UTC, datetime, timedelta
 
@@ -58,6 +58,30 @@ def test_order_uses_showcase_variant_price() -> None:
     with pytest.raises(OrderError) as caught:
         price_lines([OrderLineIn(7, "other", 1)], products=products)
     assert caught.value.code == "price_changed"
+
+
+def test_order_card_shows_supplier() -> None:
+    card = order_card(
+        order_id=1,
+        status="new",
+        name="Анна",
+        phone="+79990000000",
+        username=None,
+        tg_id=42,
+        comment="",
+        items=[
+            {
+                "title": "iPhone 15 Black",
+                "label": "256",
+                "qty": 1,
+                "price": "70000.00",
+                "supplier_id": "12",
+                "supplier_name": "BigOpt",
+            }
+        ],
+        total=Decimal("70000.00"),
+    )
+    assert "Поставщик: BigOpt #12" in card
 
 
 def test_photo_keyboard_and_largest_file() -> None:
