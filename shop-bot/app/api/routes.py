@@ -171,7 +171,11 @@ def _media_path(product_id: int, file_id: str) -> Path:
     digest = hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:16]
     directory = Path(get_settings().media_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{product_id}-{digest}.jpg"
+    shared = directory / f"{digest}.jpg"
+    legacy = directory / f"{product_id}-{digest}.jpg"
+    if shared.is_file() or not legacy.is_file():
+        return shared
+    return legacy
 
 
 @router.get("/media/{product_id}.jpg")

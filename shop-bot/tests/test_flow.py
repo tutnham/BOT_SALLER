@@ -395,7 +395,7 @@ def test_owner_from_buyers_bot_publishes_in_private_chat(tmp_path: Path) -> None
                 settings,
             )
             opened = fake.edits[-1]
-            assert opened["reply_markup"]["inline_keyboard"][0][0]["text"] == "iPhone 16 Pro 256"
+            assert opened["reply_markup"]["inline_keyboard"][0][0]["text"] == "iPhone 16 Pro"
             await handle_update(
                 session,
                 fake,

@@ -15,15 +15,19 @@ from app.db.models import ShopManualDraft, ShopOrder, ShopProduct
 from app.services.order_flow import deliver_staff_card
 from app.services.orders import order_card
 from app.services.photos import (
+    apply_shared_photo,
     category_keyboard,
     color_at,
     edit_category_keyboard,
+    fill_shared_photo_gaps,
     image_map,
     largest_file_id,
+    listed_photo_slots,
     parse_callback,
     photo_button_label,
-    photo_slots,
+    photo_match_key,
     product_keyboard,
+    variant_colors,
 )
 from app.services.projection import parse_price
 from app.services.sync_service import missing_photo_products, photographed_products
@@ -135,15 +139,16 @@ async def _paint_photo_menu(
     shown_family = family.removeprefix("edit:") if edit_mode else family
     if shown_family == "edit":
         shown_family = ""
+    active = list(
+        (await session.scalars(select(ShopProduct).where(ShopProduct.active.is_(True)))).all()
+    )
+    if fill_shared_photo_gaps(active):
+        await session.commit()
     rows = await (photographed_products(session) if edit_mode else missing_photo_products(session))
     if shown_family:
         visible = [row for row in rows if _family_of(row) == shown_family]
         if visible:
-            slots = [
-                (int(row.id), label, index)
-                for row in visible
-                for index, label in photo_slots(row, filled=edit_mode)
-            ]
+            slots = listed_photo_slots(visible, filled=edit_mode)
             caption, markup = product_keyboard(slots, shown_family, page, replace=edit_mode)
             shown_family = f"edit:{shown_family}" if edit_mode else shown_family
         else:
@@ -409,12 +414,16 @@ async def _on_photo(
         return
     product = max(fresh, key=lambda row: _as_utc(row.awaiting_photo_until) or now)
     color = product.awaiting_photo_color or ""
-    images = image_map(product)
-    replaced = bool(images.get(color))
-    images[color] = file_id
-    product.color_images = images
-    product.image_file_id = next(iter(images.values()))
-    product.published = bool(product.active and product.color_images)
+    key = photo_match_key(product.title, product.variants, color)
+    replaced = any(
+        image_map(product).get(item)
+        for item in (variant_colors(product.variants) or [""])
+        if photo_match_key(product.title, product.variants, item) == key
+    )
+    active = list(
+        (await session.scalars(select(ShopProduct).where(ShopProduct.active.is_(True)))).all()
+    )
+    apply_shared_photo(active, key=key, file_id=file_id, overwrite=True)
     product.awaiting_photo_user_id = None
     product.awaiting_photo_until = None
     product.awaiting_photo_color = None

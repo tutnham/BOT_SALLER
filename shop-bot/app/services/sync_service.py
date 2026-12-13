@@ -16,7 +16,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ShopProduct, ShopSyncState
-from app.services.photos import category_keyboard, image_map, needs_photo_request, variant_colors
+from app.services.photos import (
+    category_keyboard,
+    fill_shared_photo_gaps,
+    image_map,
+    needs_photo_request,
+    variant_colors,
+)
 from app.services.projection import ProductDraft, group_rows, rows_from_records
 
 _DRAFT_SQL = text(
@@ -170,6 +176,7 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
             row.active = False
             row.published = False
             row.updated_at = now
+    fill_shared_photo_gaps([row for row in by_key.values() if row.active])
     await session.flush()
 
 

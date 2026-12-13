@@ -14,6 +14,8 @@ from app.services.photos import (
     largest_file_id,
     needs_photo_request,
     parse_callback,
+    fill_shared_photo_gaps,
+    listed_photo_slots,
     photo_button_label,
     photo_keyboard,
     photo_slots,
@@ -110,8 +112,33 @@ def test_photo_keyboard_and_largest_file() -> None:
         {"color": "White", "storage": "256"},
     ]
     assert photo_button_label("iPhone 15 256", variants, "Black") == "Black · iPhone 15"
+    assert photo_button_label("iPhone 15 512", variants, "Black 512GB") == "Black · iPhone 15"
     slots = photo_slots(type("Row", (), {"title": "iPhone 15 256", "variants": variants, "color_images": {}, "image_file_id": None})(), filled=False)
     assert [label for _, label in slots] == ["Black · iPhone 15", "White · iPhone 15"]
+    split = [
+        type("Row", (), {
+            "id": 1,
+            "title": "iPhone 15 256",
+            "variants": [{"color": "Black", "storage": "256"}, {"color": "Black 512", "storage": "512"}],
+            "color_images": {},
+            "image_file_id": None,
+            "active": True,
+        })(),
+        type("Row", (), {
+            "id": 2,
+            "title": "iPhone 15 512",
+            "variants": [{"color": "Black", "storage": "512"}],
+            "color_images": {},
+            "image_file_id": None,
+            "active": True,
+        })(),
+    ]
+    listed = listed_photo_slots(split, filled=False)
+    assert [(item[0], item[1]) for item in listed] == [(1, "Black · iPhone 15")]
+    split[0].color_images = {"Black": "file-1"}
+    assert fill_shared_photo_gaps(split) is True
+    assert split[0].color_images["Black 512"] == "file-1"
+    assert split[1].color_images["Black"] == "file-1"
     assert parse_callback("img:15:2") == ("img", "15", "0", "2")
     assert parse_callback("img:15:1:0") == ("img", "15", "1", "0")
     assert parse_callback("ord:ok:9") == ("ord", "ok", "9")

@@ -17,7 +17,7 @@ def button_title(title: str) -> str:
     return label[:39] + "…"
 
 
-def button_label(title: str, variants: object) -> str:
+def _compose_label(title: str, variants: object) -> str:
     colors: list[str] = []
     if isinstance(variants, list):
         for item in variants:
@@ -30,7 +30,11 @@ def button_label(title: str, variants: object) -> str:
     missing = [color for color in colors if color.casefold() not in base.casefold()]
     if missing:
         base = f"{', '.join(missing)} · {base}"
-    return button_title(base)
+    return base
+
+
+def button_label(title: str, variants: object) -> str:
+    return button_title(_compose_label(title, variants))
 
 
 _MEMORY_RE = re.compile(
@@ -50,8 +54,19 @@ def _without_storage(title: str, variants: object) -> str:
     return " ".join(clean.split())
 
 
+def clean_color(color: str) -> str:
+    return " ".join(_MEMORY_RE.sub(" ", color).split())
+
+
 def photo_button_label(title: str, variants: object, color: str) -> str:
-    return button_label(_without_storage(title, variants), [{"color": color}] if color else [])
+    shown = clean_color(color)
+    return button_label(_without_storage(title, variants), [{"color": shown}] if shown else [])
+
+
+def photo_match_key(title: str, variants: object, color: str) -> str:
+    shown = clean_color(color)
+    base = _compose_label(_without_storage(title, variants), [{"color": shown}] if shown else [])
+    return base.casefold()
 
 
 def variant_colors(variants: object) -> list[str]:
@@ -88,15 +103,84 @@ def color_at(variants: object, index: int) -> str:
 
 def photo_slots(row: object, *, filled: bool) -> list[tuple[int, str]]:
     images = image_map(row)
-    colors = variant_colors(getattr(row, "variants", None)) or [""]
+    variants = getattr(row, "variants", None)
+    colors = variant_colors(variants) or [""]
     title = str(getattr(row, "title", "") or "")
+    covered = {
+        photo_match_key(title, variants, color)
+        for color, file_id in images.items()
+        if file_id
+    }
     slots: list[tuple[int, str]] = []
+    seen: set[str] = set()
     for index, color in enumerate(colors):
-        has_photo = bool(images.get(color))
-        if has_photo != filled:
+        key = photo_match_key(title, variants, color)
+        if key in seen:
             continue
-        slots.append((index, photo_button_label(title, getattr(row, "variants", None), color)))
+        seen.add(key)
+        if (key in covered) != filled:
+            continue
+        slots.append((index, photo_button_label(title, variants, color)))
     return slots
+
+
+def listed_photo_slots(rows: list[object], *, filled: bool) -> list[tuple[int, str, int]]:
+    listed: list[tuple[int, str, int]] = []
+    seen: set[str] = set()
+    for row in rows:
+        title = str(getattr(row, "title", "") or "")
+        variants = getattr(row, "variants", None)
+        for index, label in photo_slots(row, filled=filled):
+            key = photo_match_key(title, variants, color_at(variants, index))
+            if key in seen:
+                continue
+            seen.add(key)
+            listed.append((int(getattr(row, "id")), label, index))
+    return listed
+
+
+def _row_colors(row: object) -> list[str]:
+    return variant_colors(getattr(row, "variants", None)) or [""]
+
+
+def apply_shared_photo(rows: list[object], *, key: str, file_id: str, overwrite: bool) -> bool:
+    changed = False
+    for row in rows:
+        if not getattr(row, "active", True):
+            continue
+        title = str(getattr(row, "title", "") or "")
+        variants = getattr(row, "variants", None)
+        images = image_map(row)
+        touched = False
+        for color in _row_colors(row):
+            if photo_match_key(title, variants, color) != key:
+                continue
+            current = images.get(color)
+            if current == file_id or (current and not overwrite):
+                continue
+            images[color] = file_id
+            touched = True
+        if not touched:
+            continue
+        row.color_images = dict(images)
+        row.image_file_id = next(iter(images.values()), None)
+        row.published = bool(getattr(row, "active", True) and images)
+        changed = True
+    return changed
+
+
+def fill_shared_photo_gaps(rows: list[object]) -> bool:
+    found: dict[str, str] = {}
+    for row in rows:
+        title = str(getattr(row, "title", "") or "")
+        variants = getattr(row, "variants", None)
+        for color, file_id in image_map(row).items():
+            found.setdefault(photo_match_key(title, variants, color), file_id)
+    changed = False
+    for key, file_id in found.items():
+        if apply_shared_photo(rows, key=key, file_id=file_id, overwrite=False):
+            changed = True
+    return changed
 
 
 def _family_code(code: str) -> str:
