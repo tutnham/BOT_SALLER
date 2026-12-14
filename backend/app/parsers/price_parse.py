@@ -347,3 +347,26 @@ def regex_fallback_line_items(text: str) -> list[ParsedPriceItem]:
             )
         )
     return items
+
+
+def sim_for_materialized_line(
+    raw_text: str,
+    price: Decimal,
+    fallback: str | None,
+) -> str | None:
+    """SIM с одной строки сырья с этой ценой; иначе fallback (часто ответ LLM)."""
+    from app.parsers.product_normalizer import extract_sim_from_text
+
+    matches: list[str | None] = []
+    for chunk in re.split(r"\n|(?<=\S)---(?=\S)", raw_text or ""):
+        line = chunk.strip()
+        if not line:
+            continue
+        parsed = parse_price_from_text(line)
+        if parsed.price is None or parsed.price != price:
+            continue
+        matches.append(extract_sim_from_text(line))
+    if len(matches) != 1:
+        return fallback
+    line_sim = matches[0]
+    return line_sim if line_sim else fallback

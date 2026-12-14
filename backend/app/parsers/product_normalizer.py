@@ -117,11 +117,21 @@ _REGION_RE = re.compile(
 _ROSTEST_RE = re.compile(r"\b(?:ростест|рст)\b", re.IGNORECASE)
 _DUO_MODEL_RE = re.compile(r"\bduo\b(?!\s*sim\b)", re.IGNORECASE)
 _SIM_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\besim\b", re.IGNORECASE), "eSIM"),
+    (
+        re.compile(
+            r"1\s*sim\s*[+\u002b]\s*e\s*sim\b|1\s*sim\s*[+\u002b]\s*esim\b",
+            re.IGNORECASE,
+        ),
+        "1 SIM + eSIM",
+    ),
     (re.compile(r"\bduo[-\s]?sim\b", re.IGNORECASE), "Dual SIM"),
     (re.compile(r"dual\s*sim|2\s*sim|две\s*sim", re.IGNORECASE), "Dual SIM"),
     (re.compile(r"nano[-\s]?sim", re.IGNORECASE), "nano-SIM"),
-    (re.compile(r"\b1\s*sim\b", re.IGNORECASE), "1 SIM"),
+    (
+        re.compile(r"\b1\s*sim\b(?!\s*[+\u002b]\s*e\s*sim)", re.IGNORECASE),
+        "1 SIM",
+    ),
+    (re.compile(r"\besim\b", re.IGNORECASE), "eSIM"),
 ]
 _SKU_RE = re.compile(r"\b(SM-[A-Z0-9]+)\b", re.IGNORECASE)
 _SAMSUNG_MODEL_RE = re.compile(r"\bS(\d{1,2})\b", re.IGNORECASE)
@@ -253,6 +263,11 @@ def _extract_sim(text: str) -> str | None:
         if pattern.search(text):
             return label
     return None
+
+
+def extract_sim_from_text(text: str) -> str | None:
+    """Публичная обёртка для разбора SIM в строке прайса."""
+    return _extract_sim(text)
 
 
 def _extract_qty(text: str) -> int | None:

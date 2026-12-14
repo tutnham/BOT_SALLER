@@ -31,6 +31,22 @@ function uniqueColors(variants: Variant[]): string[] {
   return colors
 }
 
+function uniqueStorages(variants: Variant[]): string[] {
+  const storages: string[] = []
+  for (const variant of variants) {
+    const storage = variant.storage ?? ""
+    if (storage && !storages.includes(storage)) storages.push(storage)
+  }
+  return storages
+}
+
+function simChoiceLabel(variant: Variant): string {
+  const bits = [variant.sim, variant.region].filter(Boolean)
+  if (bits.length) return bits.join(" · ")
+  if (variant.label) return variant.label
+  return "Стандарт"
+}
+
 function generationLabel(title: string, familyCode: string): string {
   const prefix = FAMILY[familyCode] ?? familyCode
   const trimmed = title.trim()
@@ -65,17 +81,31 @@ function ProductScreen({
   const [color, setColor] = useState(colors[0] ?? "")
   const [qty, setQty] = useState(1)
   const ofColor = product.variants.filter((variant) => (variant.color ?? "") === color)
-  const memories = ofColor.filter((variant) => variant.storage)
+  const storageOptions = uniqueStorages(ofColor)
+  const [memory, setMemory] = useState(storageOptions[0] ?? "")
+  const ofMemory = memory
+    ? ofColor.filter((variant) => (variant.storage ?? "") === memory)
+    : ofColor
+  const simChoices = ofMemory
+  const showSim = simChoices.length > 1
   const chosen =
     ofColor.find((variant) => variant.sku_key === sku) ??
+    ofMemory[0] ??
     ofColor[0] ??
     product.variants.find((variant) => variant.sku_key === sku)
   const image = product.images?.find((item) => item.color === color)?.image_url ?? product.image_url
-  const showStorage = memories.length > 0
+  const showStorage = storageOptions.length > 0
 
   useEffect(() => {
     setQty(1)
   }, [product.id])
+
+  useEffect(() => {
+    const opts = uniqueStorages(
+      product.variants.filter((variant) => (variant.color ?? "") === color),
+    )
+    setMemory(opts[0] ?? "")
+  }, [color, product.id, product.variants])
 
   if (!chosen) {
     return (
@@ -117,8 +147,18 @@ function ProductScreen({
                 setColor(item)
                 const rows = product.variants.filter((variant) => (variant.color ?? "") === item)
                 const current = product.variants.find((variant) => variant.sku_key === sku)
-                const sameMemory = rows.find((variant) => variant.storage && variant.storage === current?.storage)
-                const next = sameMemory ?? rows[0]
+                const storages = uniqueStorages(rows)
+                const mem = storages.includes(current?.storage ?? "")
+                  ? (current?.storage ?? storages[0])
+                  : storages[0]
+                const memRows = mem ? rows.filter((variant) => variant.storage === mem) : rows
+                const next =
+                  memRows.find(
+                    (variant) =>
+                      variant.sim === current?.sim && variant.region === current?.region,
+                  ) ??
+                  memRows[0] ??
+                  rows[0]
                 if (next) setSku(next.sku_key)
               }}
             >
@@ -129,7 +169,33 @@ function ProductScreen({
       )}
       {showStorage && (
         <div className="flex flex-wrap gap-2">
-          {memories.map((variant) => (
+          {storageOptions.map((item) => (
+            <GlassButton
+              key={item}
+              size="md"
+              material={item === memory ? "tinted" : "clear"}
+              className={item === memory ? "bg-neutral-900 text-white" : undefined}
+              onClick={() => {
+                setMemory(item)
+                const rows = ofColor.filter((variant) => (variant.storage ?? "") === item)
+                const current = product.variants.find((variant) => variant.sku_key === sku)
+                const next =
+                  rows.find(
+                    (variant) =>
+                      variant.sim === current?.sim && variant.region === current?.region,
+                  ) ??
+                  rows[0]
+                if (next) setSku(next.sku_key)
+              }}
+            >
+              {item}
+            </GlassButton>
+          ))}
+        </div>
+      )}
+      {showStorage && showSim && (
+        <div className="flex flex-wrap gap-2">
+          {simChoices.map((variant) => (
             <GlassButton
               key={variant.sku_key}
               size="md"
@@ -137,7 +203,7 @@ function ProductScreen({
               className={variant.sku_key === chosen.sku_key ? "bg-neutral-900 text-white" : undefined}
               onClick={() => setSku(variant.sku_key)}
             >
-              {memoryLabel(variant, memories)}
+              {simChoiceLabel(variant)}
             </GlassButton>
           ))}
         </div>
@@ -191,12 +257,6 @@ function ProductScreen({
       </GlassActionButton>
     </div>
   )
-}
-
-function memoryLabel(variant: Variant, siblings: Variant[]): string {
-  const twins = siblings.filter((item) => item.storage === variant.storage)
-  if (twins.length <= 1) return variant.storage ?? ""
-  return [variant.storage, variant.region, variant.sim].filter(Boolean).join(" ")
 }
 
 function variantLabel(variant: Product["variants"][number]): string {

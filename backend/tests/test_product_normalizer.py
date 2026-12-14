@@ -6,7 +6,9 @@ from app.parsers.product_normalizer import (
     canonicalize_catalog_fields,
     extract_product_attrs,
     normalize_product_text,
+    sku_key_fields_strict,
 )
+from app.services.price_service import canonical_sku_key
 
 
 def test_normalize_cyrillic_and_glued_tokens() -> None:
@@ -81,3 +83,48 @@ def test_brandless_air_17_is_iphone_air() -> None:
 
 def test_canonicalize_keeps_air_13_line() -> None:
     assert canonicalize_catalog_fields("Air 13", "256GB") == ("Air 13", "256GB")
+
+
+def test_1sim_plus_esim_stays_composite() -> None:
+    attrs = extract_product_attrs("18 Pro 256GB Burgundy 1Sim+Esim 117000")
+    assert attrs.sim == "1 SIM + eSIM"
+
+
+def test_esim_only_not_composite() -> None:
+    attrs = extract_product_attrs("18 Pro 256GB Burgundy Esim 108500")
+    assert attrs.sim == "eSIM"
+
+
+def test_sku_key_fields_strict_keeps_composite_sim_label() -> None:
+    fields = sku_key_fields_strict(
+        model="iPhone 18 Pro",
+        storage="256GB",
+        color="burgundy",
+        region=None,
+        sim="1 SIM + eSIM",
+    )
+    assert fields["sim"] == "1 sim + esim"
+
+
+def test_burgundy_sim_configs_have_distinct_sku_keys() -> None:
+    combo = extract_product_attrs("18 Pro 256GB Burgundy 1Sim+Esim 117000")
+    esim = extract_product_attrs("18 Pro 256GB Burgundy Esim 108500")
+    assert combo.sim == "1 SIM + eSIM"
+    assert esim.sim == "eSIM"
+    key_combo = canonical_sku_key(
+        model="iPhone 18 Pro",
+        storage="256GB",
+        color="burgundy",
+        region=None,
+        sim=combo.sim,
+        strict=True,
+    )
+    key_esim = canonical_sku_key(
+        model="iPhone 18 Pro",
+        storage="256GB",
+        color="burgundy",
+        region=None,
+        sim=esim.sim,
+        strict=True,
+    )
+    assert key_combo != key_esim

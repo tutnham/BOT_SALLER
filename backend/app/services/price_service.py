@@ -37,7 +37,11 @@ from app.llm.schemas import (
 )
 from app.parsers.cache import get_cached, normalize_input_text, set_cached
 from app.parsers.canonical_sku import bridge_parsed_to_canonical, request_covers_price_key
-from app.parsers.price_parse import count_price_like_tokens, regex_fallback_line_items
+from app.parsers.price_parse import (
+    count_price_like_tokens,
+    regex_fallback_line_items,
+    sim_for_materialized_line,
+)
 from app.parsers.product_normalizer import (
     canonicalize_catalog_fields,
     extract_product_attrs,
@@ -589,6 +593,8 @@ async def _materialize_parsed_items(
             condition = f"{condition_tag}|{condition}" if condition else condition_tag
         model, storage = canonicalize_catalog_fields(item.model, item.storage)
         hierarchy = _hierarchy_columns(item, model=model, storage=storage)
+        item_price = Decimal(str(item.price))
+        sim = sim_for_materialized_line(raw.text, item_price, item.sim)
         session.add(
             ParsedItem(
                 raw_price_id=raw.id,
@@ -597,7 +603,7 @@ async def _materialize_parsed_items(
                     storage=storage,
                     color=item.color,
                     region=item.region,
-                    sim=item.sim,
+                    sim=sim,
                     strict=True,
                 ),
                 model=model,
@@ -608,7 +614,7 @@ async def _materialize_parsed_items(
                 storage=storage,
                 color=item.color,
                 region=item.region,
-                sim=item.sim,
+                sim=sim,
                 condition=condition,
                 price=Decimal(str(item.price)),
                 currency=item.currency or "RUB",
@@ -2298,6 +2304,48 @@ async def remind_unapproved_price_draft(
     return True
 
 
+async def repair_parsed_item_sim_from_raw(
+    session: AsyncSession,
+    *,
+    raw_price_ids: list[int] | tuple[int, ...] | None = None,
+) -> int:
+    """Подставить SIM из строки сырья в уже разобранные позиции."""
+    stmt = (
+        select(ParsedItem)
+        .join(RawPrice, RawPrice.id == ParsedItem.raw_price_id)
+        .options(selectinload(ParsedItem.raw_price))
+    )
+    if raw_price_ids is not None and raw_price_ids:
+        stmt = stmt.where(RawPrice.id.in_(tuple(raw_price_ids)))
+    else:
+        stmt = stmt.where(RawPrice.received_at >= _today_start_utc(get_settings().tz))
+    rows = list((await session.execute(stmt)).scalars().all())
+    updated = 0
+    for row in rows:
+        raw = row.raw_price
+        text_body = (raw.text or "").strip() if raw is not None else ""
+        if not text_body:
+            continue
+        new_sim = sim_for_materialized_line(text_body, row.price, row.sim)
+        model, storage = canonicalize_catalog_fields(row.model, row.storage)
+        new_key = canonical_sku_key(
+            model=model,
+            storage=storage,
+            color=row.color,
+            region=row.region,
+            sim=new_sim,
+            strict=True,
+        )
+        if new_sim == row.sim and new_key == row.sku_key:
+            continue
+        row.sim = new_sim
+        row.sku_key = new_key
+        updated += 1
+    if updated:
+        await session.flush()
+    return updated
+
+
 async def build_morning_price(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
@@ -2307,6 +2355,7 @@ async def build_morning_price(
     stats = await ingest_channel_prices(session)
     parse_stats = await parse_pending_raw_prices(session)
     await report_parse_fallback(session, parse_stats)
+    await repair_parsed_item_sim_from_raw(session)
     aggregated = await aggregate_today(session)
     rules = await load_rules(session)
     unknown_rules = await collect_unknown_markup_products(session, aggregated, rules)
@@ -2353,6 +2402,7 @@ async def build_full_history_price(
     stats = ingest.stats
     parse_stats = await parse_raw_prices_for_ids(session, ingest.raw_price_ids)
     await report_parse_fallback(session, parse_stats)
+    await repair_parsed_item_sim_from_raw(session, raw_price_ids=ingest.raw_price_ids)
     aggregated = await aggregate_from_raw_price_ids(
         session,
         ingest.raw_price_ids,

@@ -125,3 +125,25 @@ def test_regex_fallback_multi_line_post() -> None:
         Decimal("85000"),
         Decimal("119500"),
     ]
+
+
+def test_sim_for_materialized_line_unique_price_row() -> None:
+    from app.parsers.price_parse import sim_for_materialized_line
+
+    text = (
+        "18 Pro 256GB Burgundy 1Sim+Esim 117000\n"
+        "18 Pro 256GB Burgundy Esim 108500"
+    )
+    price_combo = Decimal("117000")
+    assert (
+        sim_for_materialized_line(text, price_combo, "eSIM")
+        == "1 SIM + eSIM"
+    )
+    assert sim_for_materialized_line(text, Decimal("108500"), None) == "eSIM"
+
+
+def test_sim_for_materialized_line_ambiguous_price_keeps_fallback() -> None:
+    from app.parsers.price_parse import sim_for_materialized_line
+
+    text = "18 Pro 256GB 117000\n17 Pro 256GB 117000"
+    assert sim_for_materialized_line(text, Decimal("117000"), "eSIM") == "eSIM"
