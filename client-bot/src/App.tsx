@@ -1,12 +1,6 @@
 import { useEffect, useState } from "react"
 
-import {
-  GlassActionButton,
-  GlassBadge,
-  GlassButton,
-  GlassCard,
-  GlassSlideToConfirm,
-} from "@/components/liquid-glass"
+import { GlassActionButton, GlassButton, GlassCard, GlassSlideToConfirm } from "@/components/liquid-glass"
 import { createOrder, errorText, loadCatalog, loadProduct } from "@/lib/api"
 import { addLine, changeQty, MAX_QTY, readCart, writeCart } from "@/lib/cart"
 import { formatRub, sum } from "@/lib/money"
@@ -22,6 +16,9 @@ const FAMILY: Record<string, string> = {
   samsung: "Samsung",
   other: "Ещё",
 }
+
+const fieldClass =
+  "rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none focus-visible:ring-2 focus-visible:ring-white/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#0b1020]"
 
 type Screen = "catalog" | "product" | "cart" | "checkout" | "done"
 
@@ -50,14 +47,18 @@ function ProductScreen({
   sku,
   setSku,
   lineFull,
+  cartCount,
   onBack,
+  onOpenCart,
   onAdd,
 }: {
   product: Product
   sku: string
   setSku: (sku: string) => void
   lineFull: boolean
+  cartCount: number
   onBack: () => void
+  onOpenCart: () => void
   onAdd: (line: CartLine) => void
 }) {
   const colors = uniqueColors(product.variants)
@@ -89,9 +90,19 @@ function ProductScreen({
   const lineTotal = sum([{ price: chosen.price, qty }])
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
-      <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={onBack}>
-        Назад
-      </GlassButton>
+      <div className="flex items-center gap-2">
+        <GlassButton size="md" material="tinted" className="w-fit bg-white text-neutral-900" onClick={onBack}>
+          Назад
+        </GlassButton>
+        <GlassButton
+          size="md"
+          material="tinted"
+          className="ml-auto bg-white text-neutral-900"
+          onClick={onOpenCart}
+        >
+          Корзина{cartCount ? ` ${cartCount}` : ""}
+        </GlassButton>
+      </div>
       <img src={image} alt="" className="h-auto w-full rounded-[28px]" />
       <h1 className="text-2xl font-semibold">{product.title}</h1>
       {colors.length > 0 && (
@@ -155,7 +166,9 @@ function ProductScreen({
           +
         </GlassButton>
       </div>
-      <p className="text-xl tabular-nums">{formatRub(lineTotal)}</p>
+      <p className="text-xl tabular-nums">
+        {formatRub(chosen.price)} × {qty} = {formatRub(lineTotal)}
+      </p>
       <GlassActionButton
         material="tinted"
         size="lg"
@@ -205,6 +218,10 @@ export default function App() {
   const [catalogFamily, setCatalogFamily] = useState<string | null>(null)
   const [families, setFamilies] = useState<string[]>([])
   const [items, setItems] = useState<CatalogItem[]>([])
+  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState("")
+  const [catalogReload, setCatalogReload] = useState(0)
+  const [openingId, setOpeningId] = useState<number | null>(null)
   const [product, setProduct] = useState<Product | null>(null)
   const [sku, setSku] = useState("")
   const [cart, setCart] = useState<CartLine[]>(() => readCart())
@@ -224,26 +241,37 @@ export default function App() {
   }, [cart])
 
   useEffect(() => {
+    setNotice("")
+    setCatalogError("")
+  }, [screen])
+
+  useEffect(() => {
     let cancelled = false
+    setCatalogLoading(true)
     loadCatalog()
       .then((catalog) => {
         if (cancelled) return
         setFamilies(catalog.families)
         setItems(catalog.items)
-        setNotice("")
+        setCatalogError("")
       })
       .catch((error: unknown) => {
-        if (!cancelled) setNotice(errorText(error))
+        if (!cancelled) setCatalogError(errorText(error))
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [catalogReload])
 
   const generationItems =
     catalogFamily == null ? [] : items.filter((item) => item.family === catalogFamily)
 
   async function openProduct(id: number) {
+    if (openingId != null) return
+    setOpeningId(id)
     setNotice("")
     try {
       const next = await loadProduct(id)
@@ -252,6 +280,8 @@ export default function App() {
       setScreen("product")
     } catch (error) {
       setNotice(errorText(error))
+    } finally {
+      setOpeningId(null)
     }
   }
 
@@ -271,20 +301,30 @@ export default function App() {
     !cart.some((line) => line.productId === product?.id && line.skuKey === selected.sku_key)
   const checkoutReady = name.trim().length >= 2 && phone.replace(/\D/g, "").length >= 10 && cart.length > 0
 
+  const checkoutHint =
+    checkoutReady || cart.length === 0
+      ? null
+      : (() => {
+          const parts: string[] = []
+          if (name.trim().length < 2) parts.push("укажите имя (от 2 символов)")
+          if (phone.replace(/\D/g, "").length < 10) parts.push("укажите телефон (от 10 цифр)")
+          return parts.length ? `Чтобы оформить: ${parts.join(", ")}.` : null
+        })()
+
   return (
     <main className="relative min-h-dvh text-white">
       <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-[#0b1020]">
-        <span className="absolute -top-24 -left-16 size-72 rounded-full bg-[#22d3ee]" />
-        <span className="absolute top-24 right-0 size-64 rounded-full bg-[#a855f7]" />
-        <span className="absolute bottom-0 left-10 size-80 rounded-full bg-[#ec4899]" />
-        <span className="absolute -right-10 bottom-24 size-56 rounded-full bg-[#1d4ed8]" />
+        <span className="absolute -top-24 -left-16 size-72 rounded-full bg-[#22d3ee]/40 blur-[100px]" />
+        <span className="absolute top-24 right-0 size-64 rounded-full bg-[#a855f7]/40 blur-[100px]" />
+        <span className="absolute bottom-0 left-10 size-80 rounded-full bg-[#ec4899]/40 blur-[100px]" />
+        <span className="absolute -right-10 bottom-24 size-56 rounded-full bg-[#1d4ed8]/40 blur-[100px]" />
+        <span className="absolute inset-0 bg-[#0b1020]/70" />
       </div>
 
       {screen === "catalog" && (
         <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-4 px-4 py-4">
           <header className="flex shrink-0 items-center gap-3">
             <h1 className="text-xl font-semibold">Витрина</h1>
-            <GlassBadge className="bg-neutral-900 text-white">Прайс</GlassBadge>
             <GlassButton
               size="md"
               material="tinted"
@@ -294,29 +334,54 @@ export default function App() {
               Корзина{cart.length ? ` ${cart.length}` : ""}
             </GlassButton>
           </header>
-          {notice && <p className="shrink-0 text-sm text-white/80">{notice}</p>}
+          {catalogError && (
+            <div
+              role="alert"
+              className="flex shrink-0 flex-col gap-2 rounded-2xl bg-red-950/60 px-4 py-3 text-sm text-red-200"
+            >
+              <p>{catalogError}</p>
+              <GlassButton
+                size="sm"
+                material="tinted"
+                className="w-fit bg-white text-neutral-900"
+                onClick={() => setCatalogReload((value) => value + 1)}
+              >
+                Повторить
+              </GlassButton>
+            </div>
+          )}
+          {notice && !catalogError && <p className="shrink-0 text-sm text-white/80">{notice}</p>}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain pb-6">
             {catalogFamily == null ? (
               <div className="flex flex-col items-center gap-3 pt-2">
                 <p className="text-center text-sm text-white/80">Выберите модель</p>
-                {families.length === 0 && !notice && (
+                {catalogLoading && (
+                  <div className="flex w-full max-w-xs flex-col gap-3">
+                    {[0, 1, 2, 3].map((key) => (
+                      <div key={key} className="h-12 w-full animate-pulse rounded-full bg-white/15" />
+                    ))}
+                  </div>
+                )}
+                {!catalogLoading && families.length === 0 && !catalogError && (
                   <p className="text-center text-sm text-white/80">
                     Карточки появятся, когда у позиций будет фото.
                   </p>
                 )}
-                <div className="flex w-full max-w-xs flex-col items-stretch gap-3">
-                  {families.map((code) => (
-                    <GlassButton
-                      key={code}
-                      size="lg"
-                      material="tinted"
-                      className="w-full bg-white text-neutral-900"
-                      onClick={() => setCatalogFamily(code)}
-                    >
-                      {FAMILY[code] ?? code}
-                    </GlassButton>
-                  ))}
-                </div>
+                {!catalogLoading && (
+                  <div className="flex w-full max-w-xs flex-col items-stretch gap-3">
+                    {families.map((code) => (
+                      <GlassButton
+                        key={code}
+                        size="lg"
+                        material="tinted"
+                        className="w-full bg-white text-neutral-900"
+                        onClick={() => setCatalogFamily(code)}
+                      >
+                        {FAMILY[code] ?? code}
+                      </GlassButton>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex flex-col gap-4">
@@ -331,7 +396,7 @@ export default function App() {
                 <p className="text-sm text-white/80">
                   {FAMILY[catalogFamily] ?? catalogFamily} · выберите поколение
                 </p>
-                {generationItems.length === 0 && !notice && (
+                {generationItems.length === 0 && !catalogError && !catalogLoading && (
                   <p className="text-sm text-white/80">В этой категории пока нет карточек.</p>
                 )}
                 <div className="grid grid-cols-2 gap-3">
@@ -339,14 +404,21 @@ export default function App() {
                     <GlassCard
                       key={item.id}
                       role="button"
-                      tabIndex={0}
+                      tabIndex={openingId === item.id ? -1 : 0}
+                      aria-busy={openingId === item.id || undefined}
                       aria-label={item.title}
-                      className="flex cursor-pointer flex-col gap-2 p-3"
+                      className={`relative flex cursor-pointer flex-col gap-2 p-3 ${openingId === item.id ? "pointer-events-none opacity-70" : ""}`}
                       onClick={() => void openProduct(item.id)}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") void openProduct(item.id)
                       }}
                     >
+                      {openingId === item.id && (
+                        <span
+                          aria-hidden
+                          className="absolute top-3 right-3 size-5 animate-spin rounded-full border-2 border-white/30 border-t-white"
+                        />
+                      )}
                       <img src={item.image_url} alt="" className="h-auto w-full rounded-2xl" />
                       <p className="text-sm font-semibold leading-tight">
                         {generationLabel(item.title, item.family)}
@@ -381,7 +453,9 @@ export default function App() {
           sku={sku}
           setSku={setSku}
           lineFull={lineFull}
+          cartCount={cart.length}
           onBack={openCatalogAtGeneration}
+          onOpenCart={() => setScreen("cart")}
           onAdd={(line) => setCart((current) => addLine(current, line))}
         />
       )}
@@ -418,7 +492,18 @@ export default function App() {
                   >
                     +
                   </GlassButton>
-                  <span className="ml-auto tabular-nums">{formatRub(line.price)}</span>
+                  <GlassButton
+                    size="sm"
+                    aria-label="Удалить"
+                    material="tinted"
+                    className="bg-white text-neutral-900"
+                    onClick={() => setCart((current) => changeQty(current, line.productId, line.skuKey, 0))}
+                  >
+                    Удалить
+                  </GlassButton>
+                  <span className="ml-auto tabular-nums">
+                    {formatRub(sum([{ price: line.price, qty: line.qty }]))}
+                  </span>
                 </div>
               </li>
             ))}
@@ -447,32 +532,37 @@ export default function App() {
           <h1 className="text-2xl font-semibold">Заказ</h1>
           <label className="flex flex-col gap-1 text-sm">
             Имя
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              className="rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none"
-              autoComplete="name"
-            />
+            <input value={name} onChange={(event) => setName(event.target.value)} className={fieldClass} autoComplete="name" />
           </label>
           <label className="flex flex-col gap-1 text-sm">
             Телефон
             <input
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
-              className="rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none"
+              className={fieldClass}
               inputMode="tel"
               autoComplete="tel"
             />
           </label>
           <label className="flex flex-col gap-1 text-sm">
             Комментарий
-            <textarea
-              value={comment}
-              onChange={(event) => setComment(event.target.value)}
-              className="min-h-24 rounded-2xl bg-black/30 px-4 py-3 text-base text-white outline-none"
-            />
+            <textarea value={comment} onChange={(event) => setComment(event.target.value)} className={`min-h-24 ${fieldClass}`} />
           </label>
-          <p className="text-lg font-semibold tabular-nums">Итого {formatRub(sum(cart))}</p>
+          <div className="flex flex-col gap-2 rounded-2xl bg-black/30 p-4 text-sm">
+            <p className="font-semibold">Состав заказа</p>
+            <ul className="flex flex-col gap-2">
+              {cart.map((line) => (
+                <li key={`${line.productId}:${line.skuKey}`} className="flex flex-col gap-0.5 border-b border-white/10 pb-2 last:border-0 last:pb-0">
+                  <span className="font-medium">{line.title}</span>
+                  <span className="text-white/70">{line.label}</span>
+                  <span className="tabular-nums">
+                    {line.qty} × {formatRub(line.price)} = {formatRub(sum([{ price: line.price, qty: line.qty }]))}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="pt-1 text-base font-semibold tabular-nums">Итого {formatRub(sum(cart))}</p>
+          </div>
           {notice && <p className="text-sm text-white/80">{notice}</p>}
           <GlassSlideToConfirm
             size="md"
@@ -504,6 +594,7 @@ export default function App() {
           >
             Оформить заказ
           </GlassSlideToConfirm>
+          {checkoutHint && <p className="text-sm text-white/80">{checkoutHint}</p>}
         </div>
       )}
 
