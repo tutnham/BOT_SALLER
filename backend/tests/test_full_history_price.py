@@ -193,10 +193,9 @@ async def test_aggregate_latest_picks_newest_post_and_no_markup(
     assert len(draft_items) == 1
     assert draft_items[0]["our_price"] == "72000.00"
 
-    # Крон-агрегация не изменилась: минимум за сегодня.
     today = await aggregate_today(db_session)
     assert len(today) == 1
-    assert Decimal(str(today[0]["min_price"])) == Decimal("70000")
+    assert Decimal(str(today[0]["min_price"])) == Decimal("72000")
     set_llm_client(None)
 
 

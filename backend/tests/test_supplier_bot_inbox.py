@@ -753,6 +753,67 @@ async def test_business_message_collects_new_bot_text_into_draft(
 
 
 @pytest.mark.asyncio
+async def test_business_price_update_notifies_same_chats(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """После разбора в те же чаты уходит «прайс утверждён»."""
+    from app.db.models import BusinessConnection
+    from tests.conftest import MockTelegramClient
+
+    monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
+    monkeypatch.setattr(get_settings(), "supplier_rfq_enabled", False)
+
+    async def _parsed(*_args, **_kwargs) -> int:
+        return 1
+
+    async def _draft(*_args, **_kwargs) -> dict:
+        return {"draft_id": 9, "approve_outcome": "approved"}
+
+    monkeypatch.setattr("app.services.supplier_bot_ingest.parse_raw_prices_for_ids", _parsed)
+    monkeypatch.setattr("app.services.price_service.rebuild_today_draft", _draft)
+    supplier = await add_supplier(db_session, name="Лента", telegram_id=555003)
+    supplier.bot_source_key = "live_bot"
+    supplier.bot_peer_id = 777
+    supplier.bot_enabled = True
+    db_session.add(
+        BusinessConnection(
+            tg_user_id=910010,
+            business_connection_id="bc-live",
+            can_reply=True,
+            can_read_messages=True,
+            is_enabled=True,
+        )
+    )
+    await db_session.flush()
+    await handle_business_message(
+        db_session,
+        {
+            "business_connection_id": "bc-live",
+            "chat": {"id": 777, "type": "private"},
+            "message_id": 51,
+            "date": int(datetime.now(UTC).timestamp()),
+            "text": "iPhone 15 128 80000",
+            "from": {"id": 777, "is_bot": True},
+        },
+        telegram=MockTelegramClient(),
+    )
+    rows = list(
+        (
+            await db_session.execute(
+                select(TelegramOutbox)
+                .where(TelegramOutbox.kind == "supplier_bot_price_updated")
+                .order_by(TelegramOutbox.id)
+            )
+        ).scalars()
+    )
+    feed = await _feed_notices(db_session)
+    assert rows
+    assert [row.chat_id for row in rows] == [row.chat_id for row in feed]
+    assert all(row.text == "Прайс #9 утверждён и опубликован" for row in rows)
+
+
+@pytest.mark.asyncio
 async def test_start_sends_command_and_deleted_price_leaves_the_draft(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -23,7 +23,12 @@ from app.utils.business_time import get_business_day_bounds
 
 WINDOW = timedelta(hours=24)
 FEED_NOTICE_KIND = "supplier_bot_feed"
+PRICE_UPDATED_KIND = "supplier_bot_price_updated"
 FEED_NOTICE_TEXT_LIMIT = 3500
+_PRICE_UPDATED_TEMPLATES = {
+    "approved": "price_approved",
+    "approved_queued": "price_approved_queued",
+}
 
 
 def business_revision(message_id: int, when: str, text: str) -> str:
@@ -207,6 +212,43 @@ async def _queue_feed_notice(
     await session.flush()
 
 
+async def _queue_price_updated_notice(
+    session: AsyncSession,
+    *,
+    supplier: Supplier,
+    draft: dict[str, Any],
+    revision: str,
+    actor_telegram_id: int | None,
+) -> None:
+    """После автоутверждения — в те же чаты, что и «разобраны в черновик»."""
+    from app.db.models import TelegramOutbox
+    from app.templates.messages_ru import render_template
+
+    template = _PRICE_UPDATED_TEMPLATES.get(str(draft.get("approve_outcome") or ""))
+    draft_id = draft.get("draft_id")
+    if template is None or draft_id is None:
+        return
+    note = render_template(template, draft_id=int(draft_id))
+    source_key = str(supplier.bot_source_key or supplier.id)
+    chats = await _feed_notice_chats(
+        session, int(supplier.id), actor_telegram_id=actor_telegram_id
+    )
+    for chat_id in chats:
+        await session.execute(
+            insert(TelegramOutbox)
+            .values(
+                dedupe_key=f"{PRICE_UPDATED_KIND}:{source_key}:{revision}:{chat_id}",
+                chat_id=chat_id,
+                supplier_id=supplier.id,
+                text=note,
+                kind=PRICE_UPDATED_KIND,
+                status="pending",
+            )
+            .on_conflict_do_nothing(index_elements=["dedupe_key"])
+        )
+    await session.flush()
+
+
 async def maybe_ingest_business_message(
     session: AsyncSession,
     message: dict[str, Any],
@@ -248,9 +290,17 @@ async def maybe_ingest_business_message(
     from app.services.price_service import rebuild_today_draft
 
     try:
-        await rebuild_today_draft(session, telegram)
+        draft = await rebuild_today_draft(session, telegram)
     except Exception:
         logger.exception("supplier bot business draft rebuild failed")
+        return
+    await _queue_price_updated_notice(
+        session,
+        supplier=supplier,
+        draft=draft,
+        revision=revision,
+        actor_telegram_id=actor_telegram_id,
+    )
 
 
 async def maybe_ingest_business_edit(

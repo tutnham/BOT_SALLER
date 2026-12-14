@@ -820,6 +820,7 @@ async def parse_raw_prices_for_ids(
 
 _AGGREGATE_ORDERS = {
     "cheapest": "pi.price ASC, pi.id ASC",
+    "highest": "pi.price DESC, pi.id DESC",
     "newest": "rp.post_date DESC NULLS LAST, rp.id DESC, pi.id DESC",
 }
 
@@ -827,9 +828,9 @@ _AGGREGATE_ORDERS = {
 def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
     """Один sku_key — одна строка: победитель и второе предложение.
 
-    Побеждает минимальная цена (заказчик: «100 против 110 → берём 100») либо
-    самый свежий пост, где нужна история по дате. Канал победителя и альтернатива
-    возвращаются, чтобы владелец видел, из какого прайса взята цена.
+    Клиенту уходит максимальная цена (``highest``). Вторая строка — более дешёвая:
+    её видит сотрудник, в публичный прайс она не попадает. ``newest`` оставляет
+    самый свежий пост, ``cheapest`` — сравнение двух цен.
     """
     order_sql = _AGGREGATE_ORDERS[mode]
     return f"""
@@ -904,11 +905,7 @@ def _aggregate_rows_sql(*, scope_sql: str, mode: str) -> str:
 
 
 async def aggregate_today(session: AsyncSession) -> list[dict[str, Any]]:
-    """
-    Min-price aggregation for today's parsed items (D2/D3).
-
-    Groups by ``(sku_key, currency)``; draft path uses RUB only.
-    """
+    """Максимальная цена за сегодня по ``(sku_key, currency)``. В черновик идёт только RUB."""
     day_start = _today_start_utc(get_settings().tz)
     day_end = day_start + timedelta(days=1)
     # Канал и ручной /price не имеют telegram_message_at и остаются на received_at.
@@ -924,7 +921,7 @@ async def aggregate_today(session: AsyncSession) -> list[dict[str, Any]]:
             )
         )
     """
-    sql = text(_aggregate_rows_sql(scope_sql=scope, mode="cheapest"))
+    sql = text(_aggregate_rows_sql(scope_sql=scope, mode="highest"))
     result = await session.execute(sql, {"day_start": day_start, "day_end": day_end})
     return [dict(row) for row in result.mappings().all()]
 
@@ -948,8 +945,8 @@ async def aggregate_from_raw_price_ids(
 ) -> list[dict[str, Any]]:
     """Цена по sku только среди переданных raw_prices (ручной прайс).
 
-    ``cheapest`` отдаёт минимум набора — то же, что видит утренний прогон и чего
-    просит заказчик; ``newest`` оставляет поведение «канал поправил цену».
+    ``highest`` — то, что попадает в прайс: максимальная закупка. ``cheapest``
+    остаётся для сравнения двух цен в одном наборе.
     """
     if not raw_price_ids:
         return []
@@ -1113,7 +1110,7 @@ async def lookup_approved_price_list(
         )
     if matches:
         return PriceListLookup(
-            match=min(matches, key=lambda match: match.client_price),
+            match=max(matches, key=lambda match: match.client_price),
             reason=None,
             draft_id=draft.id,
             draft_age_hours=age_hours,
@@ -1274,10 +1271,10 @@ def build_review_sources(
     aggregated: list[dict[str, Any]],
     draft_items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Откуда взялась каждая строка черновика: канал минимума, закуп, альтернатива.
+    """Откуда взялась каждая строка черновика: максимальный закуп и кто дешевле.
 
-    Хранится отдельно от ``items``: черновик остаётся публично-безопасным, а
-    владелец по этим данным проверяет, что выбран именно минимум между каналами.
+    Хранится отдельно от ``items``: клиентский прайс остаётся без закупа и без
+    имени того, у кого дешевле.
     """
     pending = {item["sku_key"]: item for item in draft_items}
     review: list[dict[str, Any]] = []
@@ -1735,7 +1732,7 @@ def format_draft_lines(items: list[dict[str, Any]]) -> str:
 
 
 def format_review_sources_lines(review: list[dict[str, Any]] | None) -> str:
-    """Строка владельцу: цена плюс канал, из которого пришёл минимум, и вторая цена.
+    """Строка сотруднику: максимальная цена и кто дешевле. Клиенту это не уходит.
 
     В публичный прайс закупы каналов не попадают — он идёт через
     ``format_published_price_html``.
@@ -1752,7 +1749,9 @@ def format_review_sources_lines(review: list[dict[str, Any]] | None) -> str:
             notes.append(f"{channel}: закуп {format_rub_amount(row['purchase'])}")
         alt = row.get("alt_channel")
         if alt and alt != channel and row.get("alt_purchase") is not None:
-            notes.append(f"{alt} — {format_rub_amount(row['alt_purchase'])}")
+            notes.append(
+                f"дешевле: {format_rub_amount(row['alt_purchase'])} — {alt}"
+            )
         if row.get("markup") is not None:
             notes.append(f"+{format_rub_amount(row['markup'])}")
         if row.get("source") == "regex":
@@ -2155,6 +2154,7 @@ async def _draft_or_alert(
         result["reused"] = False
         needs_approval = True
     draft_id = result.get("draft_id")
+    outcome: str | None = None
     if draft_id is not None:
         await supersede_other_pending_drafts(session, keep_id=int(draft_id))
         if needs_approval:
@@ -2182,6 +2182,7 @@ async def _draft_or_alert(
             current = await session.get(PriceListDraft, int(draft_id))
             if current is not None:
                 await session.refresh(current)
+    result["approve_outcome"] = outcome
     result["notify_draft"] = False
     return result
 
@@ -2340,9 +2341,9 @@ async def build_full_history_price(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
 ) -> dict[str, Any]:
-    """Ручная кнопка: последние N постов каждого канала, минимум по sku и наценка.
+    """Ручная кнопка: последние N постов каждого канала, максимальная цена по sku и наценка.
 
-    Минимум берётся между каналами; внутри канала пост уже склеен в один
+    Побеждает максимальный закуп; внутри канала пост уже склеен в один
     raw_price, поэтому старая цена не перекрывает исправленную.
     ``our_price`` в черновике — закуп плюс наценка. «Собранные цены» и новый
     запрос в чате заказчика читают именно это поле после утверждения.
@@ -2355,7 +2356,7 @@ async def build_full_history_price(
     aggregated = await aggregate_from_raw_price_ids(
         session,
         ingest.raw_price_ids,
-        mode="cheapest",
+        mode="highest",
     )
     rules = await load_rules(session)
     unknown_rules = await collect_unknown_markup_products(session, aggregated, rules)

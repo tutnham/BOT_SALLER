@@ -147,6 +147,6 @@ async def test_two_channels_merge_into_one_minimum(
 
     rows = await aggregate_today(db_session)
     assert len(rows) == 1
-    assert Decimal(str(rows[0]["min_price"])) == Decimal("100000")
-    assert rows[0]["supplier_id"] == seed_suppliers[0].id
-    assert Decimal(str(rows[0]["alt_price"])) == Decimal("110000")
+    assert Decimal(str(rows[0]["min_price"])) == Decimal("110000")
+    assert rows[0]["supplier_id"] == seed_suppliers[1].id
+    assert Decimal(str(rows[0]["alt_price"])) == Decimal("100000")

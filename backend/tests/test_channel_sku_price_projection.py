@@ -1,4 +1,4 @@
-"""Проекция channel_sku_prices: минимум дня, свежий upsert, срок годности."""
+"""Проекция channel_sku_prices: свежая цена дня, upsert, срок годности."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def projection_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_projection_holds_cheapest_channel_price(
+async def test_projection_holds_latest_channel_price(
     db_session: AsyncSession,
     mock_llm: MockLLMClient,
     seed_suppliers: list[Supplier],
@@ -90,23 +90,24 @@ async def test_projection_holds_cheapest_channel_price(
     set_llm_client(mock_llm)
     try:
         await _seed_channel_price(
-            db_session, mock_llm, seed_suppliers[1], 110000, post_date=TODAY
-        )
-        await _seed_channel_price(
             db_session, mock_llm, seed_suppliers[0], 100000, post_date=TODAY
+        )
+        later = TODAY + timedelta(hours=2)
+        await _seed_channel_price(
+            db_session, mock_llm, seed_suppliers[1], 110000, post_date=later
         )
 
         aggregated = await aggregate_today(db_session)
         assert len(aggregated) == 1
-        assert await rebuild_channel_sku_prices(db_session, aggregated, now=TODAY) == 1
+        assert await rebuild_channel_sku_prices(db_session, aggregated, now=later) == 1
 
         row = (await _projection_rows(db_session)).pop()
         assert row.canonical_sku_key == KEY_15
         assert row.sku_key == aggregated[0]["sku_key"]
-        assert row.purchase_unit_price == Decimal("100000.00")
-        assert row.client_unit_price == Decimal("100500.00")
+        assert row.purchase_unit_price == Decimal("110000.00")
+        assert row.client_unit_price == Decimal("110500.00")
         assert row.markup_rub == Decimal("500.00")
-        assert row.supplier_id == seed_suppliers[0].id
+        assert row.supplier_id == seed_suppliers[1].id
         assert row.parsed_item_id is not None
         assert row.normalizer_version == "v1"
         assert row.selection_version == 1

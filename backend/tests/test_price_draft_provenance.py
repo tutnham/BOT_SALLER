@@ -62,27 +62,27 @@ async def test_review_sources_keeps_channel_and_alternative(
     assert len(items) == 1
     # items — публичный payload: ни канала, ни закупа, ни наценки.
     assert set(items[0]) == {"sku_key", "title", "our_price", "currency"}
-    assert items[0]["our_price"] == "100800.00"
+    assert items[0]["our_price"] == "110800.00"
 
     assert len(review) == 1
     row = review[0]
-    assert row["our_price"] == "100800.00"
-    assert row["purchase"] == "100000.00"
-    assert row["channel"] == "@channel_a"
-    assert row["alt_purchase"] == "110000.00"
-    assert row["alt_channel"] == "@channel_b"
+    assert row["our_price"] == "110800.00"
+    assert row["purchase"] == "110000.00"
+    assert row["channel"] == "@channel_b"
+    assert row["alt_purchase"] == "100000.00"
+    assert row["alt_channel"] == "@channel_a"
     assert row["markup"] == "800.00"
 
     lines = format_review_sources_lines(review)
-    assert "iPhone 18 Pro Max 512GB Black US — 100 800 ₽" in lines
-    assert "@channel_a: закуп 100 000 ₽" in lines
-    assert "@channel_b — 110 000 ₽" in lines
+    assert "iPhone 18 Pro Max 512GB Black US — 110 800 ₽" in lines
+    assert "@channel_b: закуп 110 000 ₽" in lines
+    assert "дешевле: 100 000 ₽ — @channel_a" in lines
     assert "+800 ₽" in lines
 
     # Сообщение владельцу на одобрение по-прежнему без внутренних данных.
     public = format_draft_lines(items)
     assert "iPhone 18 Pro Max 512GB Black US" in public
-    assert "100800.00" in public
+    assert "110800.00" in public
     assert "@channel" not in public
 
 

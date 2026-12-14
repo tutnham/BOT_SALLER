@@ -165,6 +165,8 @@ async def test_employee_collected_prices_show_markup(
                     "purchase": "70000.00",
                     "markup": "0.00",
                     "channel": "Альфа",
+                    "alt_channel": "Гамма",
+                    "alt_purchase": "65000.00",
                 },
                 {
                     "sku_key": "marked",
@@ -208,7 +210,7 @@ async def test_employee_collected_prices_show_markup(
         telegram=telegram,
     )
     text = telegram.edited[-1][2]
-    assert "iPhone 15 128 — Альфа, закуп 70 000 ₽, с наценкой 70 500 ₽" in text
+    assert "iPhone 15 128 — Альфа, закуп 70 000 ₽, дешевле: 65 000 ₽ — Гамма, с наценкой 70 500 ₽" in text
     assert "iPhone 15 256 — Бета, закуп 70 000 ₽, с наценкой 70 500 ₽" in text
     assert "71 000" not in text
 

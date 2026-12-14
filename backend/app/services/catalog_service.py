@@ -321,6 +321,10 @@ def browse_price_line(row: CatalogRow, review: dict[str, Any] | None) -> str:
         parts.append(supplier)
     if purchase is not None:
         parts.append(f"закуп {format_rub_amount(purchase)}")
+    alt = str(source.get("alt_channel") or "").strip()
+    alt_purchase = source.get("alt_purchase")
+    if alt and alt != supplier and alt_purchase is not None:
+        parts.append(f"дешевле: {format_rub_amount(alt_purchase)} — {alt}")
     parts.append(f"с наценкой {client}")
     return f"{label} — " + ", ".join(parts)
 

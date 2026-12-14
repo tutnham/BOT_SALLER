@@ -97,4 +97,4 @@ async def test_sku_key_recompute_merges_today_partitions(
     rows = await aggregate_today(db_session)
     assert len(rows) == 1
     assert rows[0]["sku_key"] == pre_deploy.sku_key
-    assert Decimal(str(rows[0]["min_price"])) == Decimal("60500")
+    assert Decimal(str(rows[0]["min_price"])) == Decimal("61000")
