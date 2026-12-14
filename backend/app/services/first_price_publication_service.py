@@ -12,11 +12,16 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from loguru import logger
-from sqlalchemy import and_, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from typing import TYPE_CHECKING
+
 from app.config import get_settings
+
+if TYPE_CHECKING:
+    from app.services.price_service import ApprovedPriceListSnapshot
 from app.db.models import (
     ClientGroup,
     PriceSelectionStatus,
@@ -140,6 +145,7 @@ async def publish_price_list_price(
     *,
     request: Request,
     now: datetime | None = None,
+    price_snapshot: "ApprovedPriceListSnapshot | None" = None,
 ) -> bool:
     """Publish the approved list price once, without contacting suppliers."""
     settings = get_settings()
@@ -159,6 +165,7 @@ async def publish_price_list_price(
         session,
         canonical_sku_key=request.canonical_sku_key or "",
         price_list_sku_key=exact_sku_key,
+        snapshot=price_snapshot,
     )
     if match is None:
         return False
@@ -220,12 +227,19 @@ async def publish_price_list_price(
     return True
 
 
-async def publish_price_list_price_safe(session: AsyncSession, request: Request) -> bool:
+async def publish_price_list_price_safe(
+    session: AsyncSession,
+    request: Request,
+    *,
+    price_snapshot: "ApprovedPriceListSnapshot | None" = None,
+) -> bool:
     """Price lookup must not break the existing supplier request fallback."""
     request_id = request.id
     try:
         async with session.begin_nested():
-            return await publish_price_list_price(session, request=request)
+            return await publish_price_list_price(
+                session, request=request, price_snapshot=price_snapshot
+            )
     except Exception:
         logger.exception("price_list_instant_answer_failed request_id={}", request_id)
         await session.refresh(request)
@@ -336,37 +350,55 @@ async def replay_unresolved_price_list_requests(
     Уже опубликованная заявка сюда не попадает, ключ outbox всё равно один.
     """
     from app.services.alert_service import notify_request_staff
+    from app.services.price_service import load_approved_price_list_snapshot
 
-    rows = (
-        await session.scalars(
-            select(Request).where(
-                Request.status.notin_((RequestStatus.closed, RequestStatus.cancelled)),
-                or_(
-                    and_(
-                        Request.canonical_sku_key.is_not(None),
-                        Request.canonical_sku_key != "",
-                    ),
-                    Request.normalized_json[PRICE_LIST_SKU_KEY_FIELD].astext != "",
-                ),
-                or_(
-                    Request.price_state.is_(None),
-                    Request.price_state != RequestPriceState.published.value,
-                ),
-            )
-        )
-    ).all()
+    max_id = int(await session.scalar(select(func.max(Request.id))) or 0)
+    if max_id == 0:
+        return 0
+    snapshot = await load_approved_price_list_snapshot(session)
     published = 0
-    for request in rows:
-        if not await publish_price_list_price_safe(session, request):
-            continue
-        published += 1
-        await notify_request_staff(
-            session,
-            employee_id=request.employee_id,
-            client_group_id=int(request.group_chat_id),
-            text=render_template("price_lookup_done", request_id=request.id),
-            telegram=telegram,
-        )
+    last_id = 0
+    page_size = 100
+    status_open = Request.status.notin_((RequestStatus.closed, RequestStatus.cancelled))
+    has_sku = or_(
+        and_(Request.canonical_sku_key.is_not(None), Request.canonical_sku_key != ""),
+        Request.normalized_json[PRICE_LIST_SKU_KEY_FIELD].astext != "",
+    )
+    not_published = or_(
+        Request.price_state.is_(None),
+        Request.price_state != RequestPriceState.published.value,
+    )
+    while last_id < max_id:
+        rows = (
+            await session.scalars(
+                select(Request)
+                .where(
+                    Request.id > last_id,
+                    Request.id <= max_id,
+                    status_open,
+                    has_sku,
+                    not_published,
+                )
+                .order_by(Request.id.asc())
+                .limit(page_size)
+            )
+        ).all()
+        if not rows:
+            break
+        for request in rows:
+            last_id = int(request.id)
+            if not await publish_price_list_price_safe(
+                session, request, price_snapshot=snapshot
+            ):
+                continue
+            published += 1
+            await notify_request_staff(
+                session,
+                employee_id=request.employee_id,
+                client_group_id=int(request.group_chat_id),
+                text=render_template("price_lookup_done", request_id=request.id),
+                telegram=telegram,
+            )
     return published
 
 

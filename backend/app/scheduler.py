@@ -62,8 +62,6 @@ def build_job_specs(settings: Settings) -> tuple[JobSpec, ...]:
         specs.append(
             JobSpec("price_sync", price_sync_cron, "price-sync", 300.0, True, 300)
         )
-    if settings.supplier_rfq_enabled:
-        specs.append(JobSpec("recheck_due", "*/15 * * * *", "recheck-due", 120.0, False, 300))
     specs.extend(
         (
             JobSpec("daily_report_day", "0 21 * * *", "daily-report-day", 60.0, False, 300),

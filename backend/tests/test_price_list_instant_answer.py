@@ -200,7 +200,7 @@ async def test_create_request_publishes_price_and_skips_suppliers(
     ("status", "with_sources"),
     [("pending", True), ("rejected", True), ("approved", False)],
 )
-async def test_missing_usable_price_falls_back_to_supplier_request(
+async def test_missing_usable_price_leaves_request_unresolved_without_rfq(
     db_session: AsyncSession,
     seed_employee,
     seed_group_chat_id: int,
@@ -224,9 +224,9 @@ async def test_missing_usable_price_falls_back_to_supplier_request(
         )
     finally:
         set_llm_client(None)
-    assert outcome.sent_count >= 1
+    assert outcome.sent_count == 0
     request = outcome.requests[0]
-    assert request.price_state != RequestPriceState.published
+    assert request.price_state == RequestPriceState.unresolved
     assert (
         await db_session.scalars(
             select(TelegramOutbox).where(TelegramOutbox.request_id == request.id)
@@ -235,7 +235,7 @@ async def test_missing_usable_price_falls_back_to_supplier_request(
 
 
 @pytest.mark.asyncio
-async def test_publication_failure_rolls_back_and_keeps_supplier_fallback(
+async def test_publication_failure_rolls_back_without_supplier_rfq(
     db_session: AsyncSession,
     seed_employee,
     seed_group_chat_id: int,
@@ -261,7 +261,7 @@ async def test_publication_failure_rolls_back_and_keeps_supplier_fallback(
         )
     finally:
         set_llm_client(None)
-    assert outcome.sent_count >= 1
+    assert outcome.sent_count == 0
     request = outcome.requests[0]
     assert request.price_state != RequestPriceState.published
     assert (
@@ -495,7 +495,7 @@ async def test_cheaper_channel_reprice_and_staff_only_below_purchase(
 
 
 @pytest.mark.asyncio
-async def test_batch_skips_rfq_only_for_price_list_match(
+async def test_batch_publishes_price_list_match_only(
     db_session: AsyncSession,
     seed_employee,
     seed_client_group,
@@ -515,18 +515,10 @@ async def test_batch_skips_rfq_only_for_price_list_match(
     await confirm_batch(
         db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
     )
-    rfq_requests = set(
-        (await db_session.scalars(
-            select(SupplierRfqBatchItem.request_id).where(
-                SupplierRfqBatchItem.request_id.in_([item.id for item in batch.requests])
-            )
-        )).all()
-    )
     matched = next(item for item in batch.requests if item.canonical_sku_key == KEY_15)
     unmatched = next(item for item in batch.requests if item.canonical_sku_key != KEY_15)
     assert matched.price_state == RequestPriceState.published
-    assert matched.id not in rfq_requests
-    assert unmatched.id in rfq_requests
+    assert unmatched.price_state == RequestPriceState.unresolved
 
 
 @pytest.mark.asyncio

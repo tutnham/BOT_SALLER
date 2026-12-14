@@ -33,8 +33,8 @@ os.environ["SCHEDULER_ENABLED"] = "false"
 # Tests that exercise the async path opt in via monkeypatch.setenv.
 os.environ["WEBHOOK_ASYNC_ENABLED"] = "false"
 os.environ["OUTBOX_DELIVERY_ENABLED"] = "false"
-# Legacy suite keeps RFQ on; price-list-only mode is opt-in via rfq_off fixture.
-os.environ["SUPPLIER_RFQ_ENABLED"] = "true"
+# Production mode: prices from approved list only (RFQ removed).
+os.environ["SUPPLIER_RFQ_ENABLED"] = "false"
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql+asyncpg://zakupki:changeme@127.0.0.1:5432/zakupki",

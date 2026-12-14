@@ -392,7 +392,6 @@ async def handle_business_message(
         )
         return "ignored"
 
-    from app.config import get_settings
     from app.services.supplier_bot_business import maybe_ingest_business_message
 
     await maybe_ingest_business_message(
@@ -401,42 +400,4 @@ async def handle_business_message(
         telegram=telegram,
         actor_telegram_id=int(connection.tg_user_id),
     )
-    if not get_settings().supplier_rfq_enabled:
-        return "ignored"
-    if message.get("sender_business_bot"):
-        logger.info(
-            "business_message ignored: sender_business_bot connection_id={}",
-            mask_business_connection_id(str(connection_id)),
-        )
-        return "ignored"
-
-    from_user = message.get("from") or {}
-    from_id = from_user.get("id")
-    if from_id is None:
-        return "ignored"
-    if int(from_id) == int(connection.tg_user_id):
-        logger.info("business_message ignored: client own message tg_user_id={}", from_id)
-        return "ignored"
-
-    supplier = await get_supplier_by_telegram_id(session, int(from_id))
-    if supplier is None:
-        logger.info("business_message ignored: unknown supplier telegram_id={}", from_id)
-        return "ignored"
-
-    chat = message.get("chat") or {}
-    chat_id = chat.get("id")
-    if chat_id is None:
-        return "ignored"
-
-    await _autobind_business_dm(
-        session,
-        supplier_id=supplier.id,
-        chat_id=int(chat_id),
-        business_connection_id=str(connection_id),
-    )
-    return await handle_reply(
-        session,
-        message,
-        telegram=telegram,
-        business_connection_id=str(connection_id),
-    )
+    return "ignored"

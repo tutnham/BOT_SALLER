@@ -13,8 +13,8 @@ _RFQ_KINDS = {MessageKind.ask, MessageKind.bargain, MessageKind.recheck}
 
 
 def rfq_disabled(kind: MessageKind) -> bool:
-    """RFQ в личку выключен: ask/bargain/recheck не отправляются вообще."""
-    return not get_settings().supplier_rfq_enabled and kind in _RFQ_KINDS
+    """RFQ снят: ask/bargain/recheck не отправляются."""
+    return kind in _RFQ_KINDS
 
 
 async def deliver(

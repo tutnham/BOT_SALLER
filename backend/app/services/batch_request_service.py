@@ -30,7 +30,6 @@ from app.parsers.canonical_sku import (
     build_canonical_sku_key,
     parse_batch_line,
 )
-from app.services.channel_sku_price_service import offer_channel_price_safe
 from app.services.first_price_publication_service import publish_price_list_price_safe
 from app.services.product_classifier import classify_product_deterministic
 
@@ -327,54 +326,30 @@ async def confirm_batch(
         raise BatchNotEditableError(batch.id)
 
     settings = get_settings()
-    rfq_off = not settings.supplier_rfq_enabled
-    deadline = datetime.now(UTC) + timedelta(minutes=settings.quote_collection_window_minutes)
+    from app.services.price_service import load_approved_price_list_snapshot
+
+    price_snapshot = None
+    if settings.price_list_instant_answer_enabled:
+        price_snapshot = await load_approved_price_list_snapshot(session)
     for request in sorted(batch.requests, key=lambda r: r.line_no or 0):
         if request.status in (RequestStatus.closed, RequestStatus.cancelled):
             continue
         if request.price_state == RequestPriceState.published:
             continue
-        if rfq_off:
-            # Рассылка выключена: цена только из утверждённого прайса.
-            # Порог confidence относится к RFQ, не к точному SKU в прайсе.
-            if (
-                settings.price_list_instant_answer_enabled
-                and request.canonical_sku_key
-                and await publish_price_list_price_safe(session, request)
-            ):
-                continue
-            request.price_state = RequestPriceState.unresolved
+        if (
+            settings.price_list_instant_answer_enabled
+            and request.canonical_sku_key
+            and await publish_price_list_price_safe(
+                session, request, price_snapshot=price_snapshot
+            )
+        ):
             continue
-        conf = request.normalization_confidence or 0.0
-        if conf < settings.confidence_threshold:
-            request.price_state = RequestPriceState.unresolved
-            continue
-        if not request.canonical_sku_key:
-            request.price_state = RequestPriceState.unresolved
-            continue
-        request.quote_deadline_at = deadline
-        request.price_state = RequestPriceState.collecting
-        request.status = RequestStatus.open
+        request.price_state = RequestPriceState.unresolved
 
     batch.status = RequestBatchStatus.awaiting_quotes
     batch.version += 1
     batch.updated_at = datetime.now(UTC)
     await session.flush()
-
-    # B4: у заявки сразу есть кандидат из прайс-канала; рассылка поставщикам не отменяется.
-    for request in batch.requests:
-        pending = request.price_state in (
-            RequestPriceState.collecting,
-            RequestPriceState.collecting.value,
-        )
-        if pending:
-            if await publish_price_list_price_safe(session, request):
-                continue
-            await offer_channel_price_safe(session, request, telegram=telegram)
-
-    from app.services.supplier_rfq_batch_service import send_grouped_rfq_for_batch
-
-    await send_grouped_rfq_for_batch(session, batch=batch, telegram=telegram)
     await commit_or_flush(session)
     return batch
 

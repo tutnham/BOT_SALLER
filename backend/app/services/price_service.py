@@ -1037,50 +1037,58 @@ class PriceListLookup:
     draft_age_hours: float | None = None
 
 
-async def lookup_approved_price_list(
-    session: AsyncSession,
-    *,
-    canonical_sku_key: str,
-    price_list_sku_key: str | None = None,
-    now: datetime | None = None,
-) -> PriceListLookup:
-    """Точный поиск в последнем утверждённом прайсе + код причины промаха."""
-    moment = now or datetime.now(UTC)
-    exact_sku_key = (price_list_sku_key or "").strip() or None
-    if not canonical_sku_key and not exact_sku_key:
-        return PriceListLookup(match=None, reason=Reason("sku_unparsable"))
-    draft = await session.scalar(
+_APPROVED_DRAFT_STATUSES_LOOKUP = ("approved", "approved_partial", "approved_queued")
+
+
+async def _fetch_latest_approved_draft(session: AsyncSession) -> PriceListDraft | None:
+    return await session.scalar(
         select(PriceListDraft)
-        .where(
-            PriceListDraft.status.in_(("approved", "approved_partial", "approved_queued"))
-        )
+        .where(PriceListDraft.status.in_(_APPROVED_DRAFT_STATUSES_LOOKUP))
         .order_by(PriceListDraft.approved_at.desc().nulls_last(), PriceListDraft.id.desc())
         .limit(1)
     )
-    if draft is None or not draft.review_sources:
-        return PriceListLookup(match=None, reason=Reason("no_approved_price_list"))
 
-    approved_at = draft.approved_at
-    age_hours: float | None = None
-    if approved_at is not None:
-        approved_moment = approved_at if approved_at.tzinfo else approved_at.replace(tzinfo=UTC)
-        age_hours = (moment - approved_moment).total_seconds() / 3600
 
-    purchase_by_sku: dict[str, Any] = {}
-    supplier_by_sku: dict[str, int | None] = {}
-    for row in draft.review_sources:
-        if isinstance(row, dict) and row.get("sku_key"):
-            purchase_by_sku[str(row["sku_key"])] = row.get("purchase")
-            supplier_by_sku[str(row["sku_key"])] = row.get("supplier_id")
-    matches: list[ApprovedPriceListMatch] = []
-    sku_in_draft = False
-    for item in draft.items:
-        if not isinstance(item, dict):
-            continue
-        sku_key = str(item.get("sku_key") or "")
-        if exact_sku_key:
-            matched = sku_key == exact_sku_key
-        else:
+@dataclass(frozen=True)
+class ApprovedPriceListSnapshot:
+    """Один снимок утверждённого прайса на операцию (без повторного чтения БД)."""
+
+    draft_id: int | None
+    draft_age_hours: float | None
+    purchase_by_sku: dict[str, Any]
+    supplier_by_sku: dict[str, int | None]
+    items_by_exact_sku: dict[str, dict[str, Any]]
+    bridged_rows: tuple[tuple[str, dict[str, Any], str], ...]
+
+    @classmethod
+    def empty(cls) -> ApprovedPriceListSnapshot:
+        return cls(None, None, {}, {}, {}, ())
+
+    @classmethod
+    def from_draft(cls, draft: PriceListDraft, moment: datetime) -> ApprovedPriceListSnapshot:
+        approved_at = draft.approved_at
+        age_hours: float | None = None
+        if approved_at is not None:
+            approved_moment = (
+                approved_at if approved_at.tzinfo else approved_at.replace(tzinfo=UTC)
+            )
+            age_hours = (moment - approved_moment).total_seconds() / 3600
+        purchase_by_sku: dict[str, Any] = {}
+        supplier_by_sku: dict[str, int | None] = {}
+        for row in draft.review_sources or []:
+            if isinstance(row, dict) and row.get("sku_key"):
+                key = str(row["sku_key"])
+                purchase_by_sku[key] = row.get("purchase")
+                supplier_by_sku[key] = row.get("supplier_id")
+        items_by_exact: dict[str, dict[str, Any]] = {}
+        bridged: list[tuple[str, dict[str, Any], str]] = []
+        for item in draft.items if isinstance(draft.items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            sku_key = str(item.get("sku_key") or "")
+            if not sku_key:
+                continue
+            items_by_exact[sku_key] = item
             parts = sku_key.split("|")
             if len(parts) != 5:
                 continue
@@ -1091,48 +1099,116 @@ async def lookup_approved_price_list(
                 region=parts[3] or None,
                 sim=parts[4] or None,
             )
-            matched = canonical is not None and request_covers_price_key(
-                canonical_sku_key, canonical
-            )
-        if not matched:
-            continue
-        sku_in_draft = True
-        try:
-            client_price = Decimal(str(item["our_price"]))
-            purchase_raw = purchase_by_sku.get(sku_key)
-            if purchase_raw is None:
-                continue
-            purchase = Decimal(str(purchase_raw))
-        except (KeyError, InvalidOperation):
-            continue
-        matches.append(
-            ApprovedPriceListMatch(
-                draft_id=draft.id,
-                sku_key=sku_key,
-                client_price=client_price,
-                purchase_price=purchase,
-                supplier_id=supplier_by_sku.get(sku_key),
-            )
+            if canonical is not None:
+                bridged.append((sku_key, item, canonical))
+        return cls(
+            draft.id,
+            age_hours,
+            purchase_by_sku,
+            supplier_by_sku,
+            items_by_exact,
+            tuple(bridged),
         )
-    if matches:
-        return PriceListLookup(
-            match=max(matches, key=lambda match: match.client_price),
-            reason=None,
-            draft_id=draft.id,
-            draft_age_hours=age_hours,
-        )
-    if not sku_in_draft:
+
+    def lookup(
+        self,
+        *,
+        canonical_sku_key: str,
+        price_list_sku_key: str | None = None,
+    ) -> PriceListLookup:
+        exact_sku_key = (price_list_sku_key or "").strip() or None
+        if not canonical_sku_key and not exact_sku_key:
+            return PriceListLookup(match=None, reason=Reason("sku_unparsable"))
+        if self.draft_id is None:
+            return PriceListLookup(match=None, reason=Reason("no_approved_price_list"))
+
+        matches: list[ApprovedPriceListMatch] = []
+        sku_in_draft = False
+
+        def _try_item(sku_key: str, item: dict[str, Any]) -> None:
+            nonlocal sku_in_draft
+            sku_in_draft = True
+            try:
+                client_price = Decimal(str(item["our_price"]))
+                purchase_raw = self.purchase_by_sku.get(sku_key)
+                if purchase_raw is None:
+                    return
+                purchase = Decimal(str(purchase_raw))
+            except (KeyError, InvalidOperation):
+                return
+            matches.append(
+                ApprovedPriceListMatch(
+                    draft_id=int(self.draft_id),
+                    sku_key=sku_key,
+                    client_price=client_price,
+                    purchase_price=purchase,
+                    supplier_id=self.supplier_by_sku.get(sku_key),
+                )
+            )
+
+        if exact_sku_key:
+            item = self.items_by_exact_sku.get(exact_sku_key)
+            if item is not None:
+                _try_item(exact_sku_key, item)
+        else:
+            for sku_key, item, canonical in self.bridged_rows:
+                if not request_covers_price_key(canonical_sku_key, canonical):
+                    continue
+                _try_item(sku_key, item)
+
+        if matches:
+            return PriceListLookup(
+                match=max(matches, key=lambda match: match.client_price),
+                reason=None,
+                draft_id=self.draft_id,
+                draft_age_hours=self.draft_age_hours,
+            )
+        if not sku_in_draft:
+            return PriceListLookup(
+                match=None,
+                reason=Reason("sku_not_in_price_list"),
+                draft_id=self.draft_id,
+                draft_age_hours=self.draft_age_hours,
+            )
         return PriceListLookup(
             match=None,
-            reason=Reason("sku_not_in_price_list"),
-            draft_id=draft.id,
-            draft_age_hours=age_hours,
+            reason=Reason("sku_no_purchase_source"),
+            draft_id=self.draft_id,
+            draft_age_hours=self.draft_age_hours,
         )
-    return PriceListLookup(
-        match=None,
-        reason=Reason("sku_no_purchase_source"),
-        draft_id=draft.id,
-        draft_age_hours=age_hours,
+
+
+async def load_approved_price_list_snapshot(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> ApprovedPriceListSnapshot:
+    moment = now or datetime.now(UTC)
+    draft = await _fetch_latest_approved_draft(session)
+    if draft is None or not draft.review_sources:
+        return ApprovedPriceListSnapshot.empty()
+    return ApprovedPriceListSnapshot.from_draft(draft, moment)
+
+
+async def lookup_approved_price_list(
+    session: AsyncSession,
+    *,
+    canonical_sku_key: str,
+    price_list_sku_key: str | None = None,
+    now: datetime | None = None,
+    snapshot: ApprovedPriceListSnapshot | None = None,
+) -> PriceListLookup:
+    """Точный поиск в последнем утверждённом прайсе + код причины промаха."""
+    if snapshot is not None:
+        return snapshot.lookup(
+            canonical_sku_key=canonical_sku_key,
+            price_list_sku_key=price_list_sku_key,
+        )
+    moment = now or datetime.now(UTC)
+    loaded = await load_approved_price_list_snapshot(session, now=moment)
+    return loaded.lookup(
+        canonical_sku_key=canonical_sku_key,
+        price_list_sku_key=price_list_sku_key,
     )
 
 
@@ -1142,6 +1218,7 @@ async def find_approved_price_list_price(
     canonical_sku_key: str,
     price_list_sku_key: str | None = None,
     now: datetime | None = None,
+    snapshot: ApprovedPriceListSnapshot | None = None,
 ) -> ApprovedPriceListMatch | None:
     """Exact lookup in the latest approved price list, without guessing attrs."""
     lookup = await lookup_approved_price_list(
@@ -1149,6 +1226,7 @@ async def find_approved_price_list_price(
         canonical_sku_key=canonical_sku_key,
         price_list_sku_key=price_list_sku_key,
         now=now,
+        snapshot=snapshot,
     )
     return lookup.match
 

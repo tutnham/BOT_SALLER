@@ -177,52 +177,16 @@ async def render_admin_request_detail(
 
 
 async def render_request_card(session: AsyncSession, request: Request) -> str:
-    from app.config import get_settings
-
     published = await _published(session, request.id)
-    if not get_settings().supplier_rfq_enabled:
-        # RFQ выключен: счётчиков рассылки нет, цена приходит из прайса.
-        if published is not None and published.client_unit_price is not None:
-            when = published.published_at.strftime("%H:%M") if published.published_at else "—"
-            return (
-                f"Цена из прайса отправлена клиенту: {published.client_unit_price} ₽ в {when}"
-            )
-        return "Клиенту ещё не отправлено"
-
-    counters = await load_request_rfq_counters(session, request.id)
-    best = await select_best_quote_for_request(session, request.id)
-
-    lines = [
-        f"Отправлено: {counters.sent_count} · доставлено: {counters.delivered_count}",
-        f"Ответили: {counters.replied_count} · с ценой: {counters.quoted_count} · "
-        f"на проверке: {counters.pending_review_count}",
-    ]
     if published is not None and published.client_unit_price is not None:
         when = published.published_at.strftime("%H:%M") if published.published_at else "—"
-        lines.append(f"Клиенту отправлено: {published.client_unit_price} ₽ в {when}")
-    else:
-        lines.append("Клиенту ещё не отправлено")
-        if best.rejected_candidate_reasons:
-            reasons = ", ".join(
-                sorted(
-                    {
-                        _REJECT_LABELS.get(reason, reason)
-                        for reason in best.rejected_candidate_reasons.values()
-                    }
-                )
-            )
-            lines.append(f"Не опубликовано: {reasons}")
-    if best.purchase_unit_price is not None:
-        lines.append(
-            f"Лучшая закупочная: {best.purchase_unit_price} ₽ · "
-            f"для клиента: {best.client_unit_price} ₽"
+        return (
+            f"Цена из прайса отправлена клиенту: {published.client_unit_price} ₽ в {when}"
         )
-    return "\n".join(lines)
+    return "Клиенту ещё не отправлено"
 
 
 def request_card_keyboard(request: Request) -> dict:
-    from app.config import get_settings
-
     rows: list[list[dict]] = [
         [
             button("Все цены", cd=CallbackData(namespace="reqstatus", action="prices", arg=request.id)),
@@ -230,48 +194,19 @@ def request_card_keyboard(request: Request) -> dict:
         ]
     ]
     if request.status not in (RequestStatus.closed, RequestStatus.cancelled):
-        if get_settings().supplier_rfq_enabled:
+        rows.append(
+            [button("Проверить парсер",
+                    cd=CallbackData(namespace="reqstatus", action="parser", arg=request.id))]
+        )
+        if request.price_state != RequestPriceState.published.value:
             rows.append(
-                [button("Проверить парсер",
-                        cd=CallbackData(namespace="reqstatus", action="parser", arg=request.id))]
+                [button("Найти цену в прайсе",
+                        cd=CallbackData(namespace="reqstatus", action="lookup", arg=request.id))]
             )
-            rows.append(
-                [
-                    button("Отправить новую цену",
-                           cd=CallbackData(namespace="reprice", action="ask", arg=request.id)),
-                    button("Торг", cd=CallbackData(namespace="reqstatus", action="bargain", arg=request.id)),
-                ]
-            )
-            rows.append(
-                [
-                    button("Перепроверить",
-                           cd=CallbackData(namespace="reqstatus", action="recheck", arg=request.id)),
-                    button("Зафиксировать сделку",
-                           cd=CallbackData(namespace="reqstatus", action="deal", arg=request.id)),
-                ]
-            )
-            if request.status is RequestStatus.needs_recheck:
-                # A5: повтор рассылки RFQ после нулевой доставки
-                rows.append(
-                    [
-                        button("Повторить рассылку",
-                               cd=CallbackData(namespace="reqstatus", action="resend", arg=request.id)),
-                    ]
-                )
-        else:
-            rows.append(
-                [button("Проверить парсер",
-                        cd=CallbackData(namespace="reqstatus", action="parser", arg=request.id))]
-            )
-            if request.price_state != RequestPriceState.published.value:
-                rows.append(
-                    [button("Найти цену в прайсе",
-                            cd=CallbackData(namespace="reqstatus", action="lookup", arg=request.id))]
-                )
-            rows.append(
-                [button("Зафиксировать сделку",
-                        cd=CallbackData(namespace="reqstatus", action="deal", arg=request.id))]
-            )
+        rows.append(
+            [button("Зафиксировать сделку",
+                    cd=CallbackData(namespace="reqstatus", action="deal", arg=request.id))]
+        )
     rows.append(
         [button("Закрыть", cd=CallbackData(namespace="reqstatus", action="close", arg=request.id))]
     )

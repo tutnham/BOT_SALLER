@@ -260,12 +260,12 @@ async def _deliver_outbox_row(
             await record_reply_delivery_audit(session, row)
             await session.commit()
             return 0
-    if (
-        not settings.supplier_rfq_enabled
-        and row.kind
-        in (MessageKind.ask.value, MessageKind.bargain.value, MessageKind.recheck.value)
+    if row.kind in (
+        MessageKind.ask.value,
+        MessageKind.bargain.value,
+        MessageKind.recheck.value,
     ):
-        # Строки, поставленные до выключения RFQ: не отправляем, помечаем dead.
+        # RFQ снят: старые строки outbox не отправляются.
         row.status = TelegramOutboxStatus.dead.value
         row.last_error = "rfq_disabled"
         row.lease_owner = None

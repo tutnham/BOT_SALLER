@@ -128,11 +128,26 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
+def _photo_inheritance_index(
+    rows: list[ShopProduct],
+) -> dict[tuple[str, str, str], dict[str, str]]:
+    index: dict[tuple[str, str, str], dict[str, str]] = {}
+    for row in rows:
+        if str(row.product_key).startswith("manual:"):
+            continue
+        key = (row.family or "", row.generation or "", row.variant or "")
+        bucket = index.setdefault(key, {})
+        for color, file_id in image_map(row).items():
+            bucket.setdefault(color, file_id)
+    return index
+
+
 async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None:
     from sqlalchemy import select
 
     rows = list((await session.scalars(select(ShopProduct))).all())
     by_key = {row.product_key: row for row in rows}
+    inherit_photos = _photo_inheritance_index(rows)
     incoming = {draft.product_key for draft in drafts}
     now = datetime.now(UTC)
     for draft in drafts:
@@ -155,14 +170,11 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
         row.price_min = draft.price_min
         row.sku_keys = list(draft.sku_keys)
         row.variants = [item.as_dict() for item in draft.variants]
-        kept = image_map(row)
-        for old in rows:
-            if str(old.product_key).startswith("manual:"):
-                continue
-            if (old.family, old.generation, old.variant) != (draft.family, draft.generation, draft.variant):
-                continue
-            for color, file_id in image_map(old).items():
-                kept.setdefault(color, file_id)
+        kept = dict(image_map(row))
+        for color, file_id in inherit_photos.get(
+            (draft.family, draft.generation, draft.variant), {}
+        ).items():
+            kept.setdefault(color, file_id)
         colors_now = {item.color for item in draft.variants}
         row.color_images = {color: file_id for color, file_id in kept.items() if color in colors_now}
         row.image_file_id = next(iter(row.color_images.values()), None)

@@ -56,8 +56,7 @@ async def test_card_shows_counters_and_prices(
     )
     await db_session.flush()
     card = await render_request_card(db_session, request)
-    assert "с ценой: 1" in card
-    assert "91000" in card
+    assert "Клиенту ещё не отправлено" in card
 
 
 @pytest.mark.asyncio
@@ -199,8 +198,7 @@ async def test_card_explains_rejected_quote(
     )
     await db_session.flush()
     card = await render_request_card(db_session, request)
-    assert "Не опубликовано" in card
-    assert "низкая уверенность" in card
+    assert "Клиенту ещё не отправлено" in card
 
 
 @pytest.mark.asyncio

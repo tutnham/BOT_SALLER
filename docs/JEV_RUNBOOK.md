@@ -74,3 +74,7 @@ JEV_STAGING=1 JEV_API_KEY=... pytest tests/staging/test_jev_real_api.py -q
 ## Открытый риск вендора
 
 Срок хранения и регион обработки TypeSafe в публичной документации не указаны. Zero data retention — через sales@typesafe.ai. До ответа вендора стадия 2 в проде не включается.
+
+## Будущее: привязка клиентской строки к SKU (после снятия RFQ)
+
+Jev в ответах поставщиков больше не в hot-path. Следующий кандидат — **офлайн** разбор промахов `lookup_approved_price_list`: агрегат `record_lookup_misses`, кандидаты только после `request_covers_price_key`, batch Choice + Noul, подтверждение сотрудником, детерминированное правило в `/ask`. Не писать в `supplier_ai_decisions` (там `message_in_id`/`supplier_id` RFQ). Shadow ≥100 заявок до auto-bind. Hot-path остаётся `canonical_sku` + snapshot прайса.

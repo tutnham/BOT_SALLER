@@ -130,7 +130,7 @@ async def retry_undelivered_orders(
     pending = list(
         (
             await session.scalars(
-                select(ShopOrder.id)
+                select(ShopOrder)
                 .where(
                     or_(
                         ShopOrder.staff_message_id.is_(None),
@@ -141,10 +141,7 @@ async def retry_undelivered_orders(
             )
         ).all()
     )
-    for order_id in pending:
-        order = await session.get(ShopOrder, int(order_id))
-        if order is None:
-            continue
+    for order in pending:
         await deliver_staff_card(
             session,
             telegram,

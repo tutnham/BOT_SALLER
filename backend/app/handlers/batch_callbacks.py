@@ -139,59 +139,62 @@ async def handle_batch_callback(
             from app.config import get_settings
             from app.db.models import RequestPriceState, RequestStatus
             from app.services.parser_diagnostics import Reason, record_lookup_misses
-            from app.services.price_service import lookup_approved_price_list
+            from app.services.price_service import (
+                load_approved_price_list_snapshot,
+                lookup_approved_price_list,
+            )
             from app.services.request_service import lookup_miss_keyboard
 
-            rfq_off = not get_settings().supplier_rfq_enabled
             await telegram.send_message(
                 chat_id,
                 render_template("batch_status_card", batch_id=batch.id, items_total=batch.items_total,
-                                known_today=batch.items_priced, awaiting=0 if rfq_off else batch.items_total,
+                                known_today=batch.items_priced, awaiting=0,
                                 unresolved=batch.items_unresolved, ready=0, no_price=0),
             )
-            if rfq_off:
-                unresolved = [
+            unresolved = [
                     r
                     for r in batch.requests
                     if r.price_state == RequestPriceState.unresolved.value
                     and r.status not in (RequestStatus.closed, RequestStatus.cancelled)
                 ]
-                if unresolved:
-                    miss_pairs: list[tuple[Request, Reason]] = []
-                    for miss in unresolved:
-                        lookup = await lookup_approved_price_list(
-                            session,
-                            canonical_sku_key=miss.canonical_sku_key or "",
-                        )
-                        miss_pairs.append(
-                            (miss, lookup.reason or Reason("no_approved_price_list"))
-                        )
-                    lines = [
-                        render_template(
-                            "ask_lookup_miss_line",
-                            request_id=miss.id,
-                            source_text=miss.source_text,
-                            reason_text=reason.plain(),
-                        )
-                        for miss, reason in miss_pairs
-                    ]
-                    lines_block = "\n".join(lines)
-                    await telegram.send_message(
-                        chat_id, render_template("ask_client_no_price")
-                    )
-                    from app.services.alert_service import notify_request_staff
-
-                    await notify_request_staff(
+            if unresolved:
+                price_snapshot = await load_approved_price_list_snapshot(session)
+                miss_pairs: list[tuple[Request, Reason]] = []
+                for miss in unresolved:
+                    lookup = await lookup_approved_price_list(
                         session,
-                        employee_id=batch.employee_id,
-                        client_group_id=int(batch.group_chat_id),
-                        text=render_template("ask_lookup_miss", lines_block=lines_block),
-                        telegram=telegram,
-                        reply_markup=lookup_miss_keyboard(
-                            [miss for miss, _reason in miss_pairs]
-                        ),
+                        canonical_sku_key=miss.canonical_sku_key or "",
+                        snapshot=price_snapshot,
                     )
-                    await record_lookup_misses(session, telegram, miss_pairs)
+                    miss_pairs.append(
+                        (miss, lookup.reason or Reason("no_approved_price_list"))
+                    )
+                lines = [
+                    render_template(
+                        "ask_lookup_miss_line",
+                        request_id=miss.id,
+                        source_text=miss.source_text,
+                        reason_text=reason.plain(),
+                    )
+                    for miss, reason in miss_pairs
+                ]
+                lines_block = "\n".join(lines)
+                await telegram.send_message(
+                    chat_id, render_template("ask_client_no_price")
+                )
+                from app.services.alert_service import notify_request_staff
+
+                await notify_request_staff(
+                    session,
+                    employee_id=batch.employee_id,
+                    client_group_id=int(batch.group_chat_id),
+                    text=render_template("ask_lookup_miss", lines_block=lines_block),
+                    telegram=telegram,
+                    reply_markup=lookup_miss_keyboard(
+                        [miss for miss, _reason in miss_pairs]
+                    ),
+                )
+                await record_lookup_misses(session, telegram, miss_pairs)
         elif data.action == "cancel":
             await cancel_batch(session, batch=batch, expected_version=expected_version)
             await telegram.send_message(chat_id, f"Заявка-пакет #{batch.id} отменена.")

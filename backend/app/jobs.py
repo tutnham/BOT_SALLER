@@ -26,7 +26,6 @@ from app.services.price_service import (
     notify_unknown_markup_rules,
     resolve_price_draft_destinations,
 )
-from app.services.recheck_service import send_due_rechecks
 from app.services.report_service import build_report
 from app.telegram.client import TelegramClientProtocol, TelegramSendError
 from app.utils.html import TELEGRAM_HTML_PARSE_MODE
@@ -69,11 +68,11 @@ async def run_morning_price(
             draft_id=int(draft_id),
         )
     if prompt_ids:
-        rules: list[MarkupRule] = []
-        for rule_id in prompt_ids:
-            rule = await session.get(MarkupRule, rule_id)
-            if rule is not None:
-                rules.append(rule)
+        loaded = await session.scalars(
+            select(MarkupRule).where(MarkupRule.id.in_(prompt_ids))
+        )
+        by_id = {int(rule.id): rule for rule in loaded.all()}
+        rules = [by_id[rule_id] for rule_id in prompt_ids if rule_id in by_id]
         destinations = await resolve_price_draft_destinations(session)
         if not destinations:
             destinations = await _resolve_owner_destinations(
@@ -93,11 +92,7 @@ async def run_recheck_due(
     session: AsyncSession,
     telegram: TelegramClientProtocol,
 ) -> dict[str, Any]:
-    if not get_settings().supplier_rfq_enabled:
-        return {"status": "skipped", "reason": "rfq_disabled"}
-    result = await send_due_rechecks(session, telegram)
-    await session.commit()
-    return result
+    return {"status": "skipped", "reason": "rfq_removed"}
 
 
 async def run_price_sync_job(

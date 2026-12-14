@@ -1,4 +1,4 @@
-"""Жёсткая и мягкая остановка RFQ-рассылки при выключенном SUPPLIER_RFQ_ENABLED."""
+"""Legacy RFQ outbox/deliver paths stay dead after RFQ removal."""
 
 from __future__ import annotations
 
@@ -21,28 +21,19 @@ from app.services.outbox_service import (
     process_outbox_batch,
 )
 from app.services.supplier_delivery import deliver, rfq_disabled
-from app.services.supplier_rfq_batch_service import send_grouped_rfq_for_batch
 from tests.conftest import MockTelegramClient
 
 
-def test_rfq_disabled_blocks_rfq_kinds(rfq_off: None) -> None:
+def test_rfq_kinds_always_blocked() -> None:
     assert rfq_disabled(MessageKind.ask)
     assert rfq_disabled(MessageKind.bargain)
     assert rfq_disabled(MessageKind.recheck)
-
-
-def test_rfq_enabled_allows_all_kinds() -> None:
-    # conftest включает SUPPLIER_RFQ_ENABLED=true: ничего не блокируется.
-    assert not rfq_disabled(MessageKind.ask)
-    assert not rfq_disabled(MessageKind.bargain)
-    assert not rfq_disabled(MessageKind.recheck)
 
 
 @pytest.mark.asyncio
 async def test_deliver_marks_rfq_failed_without_sending(
     db_session: AsyncSession,
     seed_suppliers: list,
-    rfq_off: None,
     mock_telegram: MockTelegramClient,
 ) -> None:
     supplier = seed_suppliers[0]
@@ -63,10 +54,9 @@ async def test_deliver_marks_rfq_failed_without_sending(
 
 
 @pytest.mark.asyncio
-async def test_outbox_row_killed_when_rfq_off(
+async def test_outbox_row_killed_for_rfq_kind(
     db_session: AsyncSession,
     seed_suppliers: list,
-    rfq_off: None,
     mock_telegram: MockTelegramClient,
 ) -> None:
     supplier = seed_suppliers[0]
@@ -100,22 +90,15 @@ async def test_outbox_row_killed_when_rfq_off(
     assert refreshed.error_text == "rfq_disabled"
 
 
-def test_scheduler_omits_recheck_when_rfq_off(rfq_off: None) -> None:
+def test_scheduler_omits_recheck_job() -> None:
     specs = build_job_specs(get_settings())
 
     assert "recheck-due" not in [spec.name for spec in specs]
 
 
-def test_scheduler_keeps_recheck_when_rfq_on() -> None:
-    specs = build_job_specs(get_settings())
-
-    assert "recheck-due" in [spec.name for spec in specs]
-
-
 @pytest.mark.asyncio
-async def test_batch_rfq_sends_nothing_when_rfq_off(
+async def test_batch_confirm_sends_no_supplier_rfq(
     db_session: AsyncSession,
-    rfq_off: None,
     seed_employee,
     seed_client_group,
     mock_telegram: MockTelegramClient,
@@ -129,11 +112,6 @@ async def test_batch_rfq_sends_nothing_when_rfq_off(
     await confirm_batch(
         db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
     )
-    sent = await send_grouped_rfq_for_batch(
-        db_session, batch=batch, telegram=mock_telegram
-    )
-
-    assert sent == 0
     assert mock_telegram.sent == []
     assert (
         await db_session.scalars(
