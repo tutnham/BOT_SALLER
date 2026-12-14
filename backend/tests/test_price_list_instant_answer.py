@@ -23,8 +23,6 @@ from app.db.models import (
     RequestPriceSelection,
     RequestPriceState,
     Supplier,
-    SupplierRfqBatch,
-    SupplierRfqBatchItem,
     TelegramOutbox,
 )
 from app.handlers.employee_commands import handle_employee_message
@@ -86,6 +84,9 @@ async def _approved_draft(
     )
     session.add(draft)
     await session.flush()
+    from app.services.approved_price_list_cache import invalidate_approved_price_list_cache
+
+    invalidate_approved_price_list_cache()
     return draft
 
 
@@ -522,7 +523,7 @@ async def test_batch_publishes_price_list_match_only(
 
 
 @pytest.mark.asyncio
-async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
+async def test_batch_reconfirm_does_not_repeat_instant_publication(
     db_session: AsyncSession,
     seed_employee,
     seed_client_group,
@@ -552,11 +553,6 @@ async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
             select(TelegramOutbox).where(TelegramOutbox.request_id.in_(request_ids))
         )
     ).all()
-    rfq_batches_before = (
-        await db_session.scalars(
-            select(SupplierRfqBatch).where(SupplierRfqBatch.batch_id == batch.id)
-        )
-    ).all()
     with pytest.raises(BatchNotEditableError):
         await confirm_batch(
             db_session, batch=batch, expected_version=batch.version, telegram=mock_telegram
@@ -566,11 +562,6 @@ async def test_batch_reconfirm_does_not_repeat_instant_publication_or_rfq(
             select(TelegramOutbox).where(TelegramOutbox.request_id.in_(request_ids))
         )
     ).all() == outbox_before
-    assert (
-        await db_session.scalars(
-            select(SupplierRfqBatch).where(SupplierRfqBatch.batch_id == batch.id)
-        )
-    ).all() == rfq_batches_before
 
 
 @pytest.mark.asyncio

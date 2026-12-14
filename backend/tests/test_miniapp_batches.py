@@ -27,7 +27,7 @@ from app.db.unit_of_work import caller_owns_transaction
 from app.llm.client import set_llm_client
 from app.parsers.canonical_sku import NORMALIZER_VERSION
 from app.services import batch_request_service as batches
-from app.services import supplier_rfq_batch_service
+from app.services import channel_sku_price_service
 from tests.miniapp_support import (
     EMPLOYEE_TG_ID,
     OWNER_TG_ID,
@@ -55,10 +55,7 @@ def _mock_normalization_and_guard_delivery(
     set_llm_client(mock_llm)
     spies = [
         Spy(False).install(monkeypatch, batches, "publish_price_list_price_safe"),
-        Spy(False).install(monkeypatch, batches, "offer_channel_price_safe"),
-        Spy(0).install(
-            monkeypatch, supplier_rfq_batch_service, "send_grouped_rfq_for_batch"
-        ),
+        Spy(False).install(monkeypatch, channel_sku_price_service, "offer_channel_price_safe"),
     ]
     try:
         yield

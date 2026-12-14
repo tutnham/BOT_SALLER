@@ -22,7 +22,6 @@ from app.jobs import (
     run_llm_billing_reminder,
     run_morning_price,
     run_price_sync_job,
-    run_recheck_due,
     run_supplier_bot_sync,
 )
 from app.services.alert_service import send_admin_alert
@@ -74,7 +73,7 @@ def build_job_specs(settings: Settings) -> tuple[JobSpec, ...]:
                 True,
                 3600,
             ),
-            JobSpec("retention", "30 3 * * *", "retention", 120.0, False, 3600),
+            JobSpec("retention", "30 3 * * *", "retention", 120.0, True, 3600),
         )
     )
     return tuple(specs)
@@ -155,15 +154,6 @@ async def job_price_sync() -> None:
     )
 
 
-async def job_recheck_due() -> None:
-    await _run_guarded(
-        "recheck-due",
-        run_recheck_due,
-        timeout_seconds=120.0,
-        alert_on_failure=False,
-    )
-
-
 async def job_daily_report_day() -> None:
     await _run_guarded(
         "daily-report-day",
@@ -207,9 +197,9 @@ async def job_retention() -> None:
 
     await _run_guarded(
         "retention",
-        lambda session, telegram: run_retention(session),
+        lambda session, telegram: run_retention(session, telegram=telegram),
         timeout_seconds=120.0,
-        alert_on_failure=False,
+        alert_on_failure=True,
     )
 
 
@@ -226,7 +216,6 @@ _JOB_CALLABLES: dict[str, Callable[[], Awaitable[None]]] = {
     "morning_price": job_morning_price,
     "supplier_bot_sync": job_supplier_bot_sync,
     "price_sync": job_price_sync,
-    "recheck_due": job_recheck_due,
     "daily_report_day": job_daily_report_day,
     "weekly_report": job_weekly_report,
     "llm_billing_reminder": job_llm_billing_reminder,

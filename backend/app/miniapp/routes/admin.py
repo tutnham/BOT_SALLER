@@ -13,7 +13,7 @@ from app.db.unit_of_work import commit_or_flush
 from app.miniapp import labels
 from app.miniapp.deps import Owner, SessionDep, Staff
 from app.miniapp.errors import service_errors
-from app.miniapp.principal import log_action, require_rfq
+from app.miniapp.principal import log_action
 from app.miniapp.readmodel import employee_group_chat_ids, pending_chats
 from app.miniapp.schemas import BindSupplierIn, EmployeeIn, MarkupIn, SupplierIn
 from app.miniapp.serialize import day, stamp
@@ -234,7 +234,7 @@ async def new_chats(_: Owner, session: SessionDep) -> dict[str, Any]:
     }
 
 
-@router.post("/pending-chats/{chat_id}/supplier", dependencies=[Depends(require_rfq)])
+@router.post("/pending-chats/{chat_id}/supplier")
 async def bind_chat_supplier(
     chat_id: int, payload: BindSupplierIn, principal: Owner, session: SessionDep
 ) -> dict[str, Any]:
@@ -275,7 +275,7 @@ async def ignore_chat(chat_id: int, principal: Owner, session: SessionDep) -> di
     return {"bot_text": labels.UI_TEXTS["saved"]}
 
 
-@router.get("/business", dependencies=[Depends(require_rfq)])
+@router.get("/business")
 async def business_connections(_: Owner, session: SessionDep) -> dict[str, Any]:
     return {
         "items": [

@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any
 
 from loguru import logger
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -107,6 +107,7 @@ async def rebuild_channel_sku_prices(
 
     written = 0
     skipped = 0
+    upsert_rows: list[dict[str, Any]] = []
     for row in aggregated:
         canonical_key = bridge_parsed_to_canonical(
             model=row.get("model"),
@@ -157,38 +158,58 @@ async def rebuild_channel_sku_prices(
             "expires_at": expires,
             "normalizer_version": NORMALIZER_VERSION,
         }
-        stmt = (
-            pg_insert(ChannelSkuPrice)
-            .values(**values)
-            .on_conflict_do_update(
-                index_elements=["business_date", "canonical_sku_key", "currency"],
-                set_={
-                    **{key: values[key] for key in values if key != "business_date"},
-                    "invalidated_at": None,
-                    "selection_version": ChannelSkuPrice.selection_version + 1,
-                },
-                # Полный срез уже выбрал минимум. Более старый пост строку не
-                # перетирает; равная или более новая дата обновляет цену и наценку.
-                where=ChannelSkuPrice.observed_at <= observed,
-            )
+        upsert_rows.append(values)
+        projected.add((biz_date, canonical_key, str(values["currency"])))
+    if upsert_rows:
+        insert_stmt = pg_insert(ChannelSkuPrice).values(upsert_rows)
+        excluded = insert_stmt.excluded
+        stmt = insert_stmt.on_conflict_do_update(
+            index_elements=["business_date", "canonical_sku_key", "currency"],
+            set_={
+                "sku_key": excluded.sku_key,
+                "model": excluded.model,
+                "storage": excluded.storage,
+                "color": excluded.color,
+                "region": excluded.region,
+                "sim": excluded.sim,
+                "purchase_unit_price": excluded.purchase_unit_price,
+                "client_unit_price": excluded.client_unit_price,
+                "markup_rub": excluded.markup_rub,
+                "markup_rule_id": excluded.markup_rule_id,
+                "currency": excluded.currency,
+                "supplier_id": excluded.supplier_id,
+                "channel_id": excluded.channel_id,
+                "parsed_item_id": excluded.parsed_item_id,
+                "source_kind": excluded.source_kind,
+                "source_key": excluded.source_key,
+                "observed_at": excluded.observed_at,
+                "expires_at": excluded.expires_at,
+                "normalizer_version": excluded.normalizer_version,
+                "invalidated_at": None,
+                "selection_version": ChannelSkuPrice.selection_version + 1,
+            },
+            where=ChannelSkuPrice.observed_at <= excluded.observed_at,
         )
         result = await session.execute(stmt)
-        if result.rowcount:
-            written += 1
-            projected.add((biz_date, canonical_key, str(values["currency"])))
+        written = int(result.rowcount or 0)
     if invalidate_missing:
-        current = (
-            await session.scalars(
-                select(ChannelSkuPrice).where(
-                    ChannelSkuPrice.business_date == today,
-                    ChannelSkuPrice.invalidated_at.is_(None),
-                )
+        invalidate_stmt = (
+            update(ChannelSkuPrice)
+            .where(
+                ChannelSkuPrice.business_date == today,
+                ChannelSkuPrice.invalidated_at.is_(None),
             )
-        ).all()
-        for existing in current:
-            identity = (existing.business_date, existing.canonical_sku_key, existing.currency)
-            if identity not in projected:
-                existing.invalidated_at = moment
+            .values(invalidated_at=moment)
+        )
+        if projected:
+            invalidate_stmt = invalidate_stmt.where(
+                tuple_(
+                    ChannelSkuPrice.business_date,
+                    ChannelSkuPrice.canonical_sku_key,
+                    ChannelSkuPrice.currency,
+                ).not_in(list(projected))
+            )
+        await session.execute(invalidate_stmt)
     await session.flush()
     logger.info(
         "channel_sku_prices rebuilt: projected={} skipped={} day={}",

@@ -8,6 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Quote, Supplier
+
+pytestmark = pytest.mark.skip(reason="supplier RFQ inbound removed from runtime")
 from app.services.request_service import create_request
 from tests.conftest import load_supplier_outbound
 

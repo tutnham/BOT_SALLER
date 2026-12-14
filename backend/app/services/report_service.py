@@ -112,58 +112,54 @@ async def _collect_metrics(
     period_key: str,
     request_filters: list[Any],
 ) -> dict[str, Any]:
-    requests_total = (
-        await session.execute(select(func.count(Request.id)).where(*request_filters))
-    ).scalar_one()
-
-    deals_closed = (
-        await session.execute(
+    closed = (RequestStatus.closed, RequestStatus.cancelled)
+    bundle = await session.execute(
+        select(
+            select(func.count(Request.id))
+            .where(*request_filters)
+            .scalar_subquery(),
             select(func.count(Deal.id))
+            .select_from(Deal)
             .join(Request, Request.id == Deal.request_id)
             .where(*request_filters)
-        )
-    ).scalar_one()
-
-    messages_out_total = (
-        await session.execute(
+            .scalar_subquery(),
             select(func.count(MessageOut.id))
+            .select_from(MessageOut)
             .join(Request, Request.id == MessageOut.request_id)
             .where(*request_filters, MessageOut.send_status == "sent")
-        )
-    ).scalar_one()
-
-    messages_in_total = (
-        await session.execute(
+            .scalar_subquery(),
             select(func.count(MessageIn.id))
+            .select_from(MessageIn)
             .join(Request, Request.id == MessageIn.request_id)
             .where(*request_filters)
-        )
-    ).scalar_one()
-
-    avg_price_initial = (
-        await session.execute(
+            .scalar_subquery(),
             select(func.avg(Quote.price_initial))
+            .select_from(Quote)
             .join(Request, Request.id == Quote.request_id)
             .where(*request_filters)
-        )
-    ).scalar_one()
-
-    avg_final_price = (
-        await session.execute(
+            .scalar_subquery(),
             select(func.avg(Deal.final_price))
+            .select_from(Deal)
             .join(Request, Request.id == Deal.request_id)
             .where(*request_filters)
-        )
-    ).scalar_one()
-
-    open_requests = (
-        await session.execute(
-            select(func.count(Request.id)).where(
+            .scalar_subquery(),
+            select(func.count(Request.id))
+            .where(
                 *request_filters,
-                Request.status.not_in((RequestStatus.closed, RequestStatus.cancelled)),
+                Request.status.not_in(closed),
             )
+            .scalar_subquery(),
         )
-    ).scalar_one()
+    )
+    (
+        requests_total,
+        deals_closed,
+        messages_out_total,
+        messages_in_total,
+        avg_price_initial,
+        avg_final_price,
+        open_requests,
+    ) = bundle.one()
 
     top_rows = (
         await session.execute(

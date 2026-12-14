@@ -35,13 +35,13 @@ def test_head_matches_expected_revision() -> None:
     from app.db.revision import EXPECTED_ALEMBIC_REVISION
 
     head = _script_dir().get_current_head()
-    assert head == "0042_price_list_items"
+    assert head == "0044_drop_supplier_rfq_tables"
     assert EXPECTED_ALEMBIC_REVISION == head
 
 
 def test_miniapp_revisions_follow_0037_without_branching() -> None:
     script = _script_dir()
-    assert script.get_heads() == ["0042_price_list_items"]
+    assert script.get_heads() == ["0044_drop_supplier_rfq_tables"]
     chain = list(script.iterate_revisions(
         "0040_client_group_reads", "0037_client_group_messages"
     ))

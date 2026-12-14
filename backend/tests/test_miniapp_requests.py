@@ -900,7 +900,7 @@ async def test_batch_create_replay_preview_confirm_and_fresh_version_rejected(
     monkeypatch.setenv("SUPPLIER_RFQ_ENABLED", "false")
     monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "false")
     get_settings.cache_clear()
-    from app.services import batch_request_service, supplier_rfq_batch_service
+    from app.services import batch_request_service
 
     async def parsed(session, line):
         return batch_request_service.ParsedBatchLine(
@@ -912,9 +912,6 @@ async def test_batch_create_replay_preview_confirm_and_fresh_version_rejected(
         )
 
     monkeypatch.setattr(batch_request_service, "parse_batch_line_record", parsed)
-    rfq = Spy(0).install(
-        monkeypatch, supplier_rfq_batch_service, "send_grouped_rfq_for_batch"
-    )
     await _login(miniapp_client)
     body = {
         "source_text": "iPhone 17 256GB Black\niPhone 17 256GB Black",
@@ -941,13 +938,11 @@ async def test_batch_create_replay_preview_confirm_and_fresh_version_rejected(
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["batch"]["status"] == "awaiting_quotes"
     assert "bot_text" in confirmed.json()
-    assert len(rfq.calls) == 1
     repeated_confirm = await miniapp_client.post(
         f"/miniapp/requests/batches/{batch_id}/confirm",
         json={"version": confirmed.json()["batch"]["version"]},
     )
     assert repeated_confirm.status_code == 409
-    assert len(rfq.calls) == 1
 
 
 async def test_batch_access_and_cancel_version(

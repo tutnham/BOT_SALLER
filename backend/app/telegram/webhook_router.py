@@ -26,7 +26,6 @@ from app.handlers.llm_billing_commands import handle_set_llm_price
 from app.handlers.owner_commands import handle_owner_message
 from app.handlers.price_approval import handle_price_callback, handle_price_command
 from app.handlers.start_handler import handle_start, is_start_command
-from app.handlers.supplier_messages import handle_reply
 from app.services import admin_service
 from app.services.alert_service import send_admin_alert
 from app.services.client_transcript_service import record_client_group_message
@@ -54,7 +53,6 @@ from app.utils.telegram import extract_message_text
 from app.utils.whitelist import (
     is_employee,
     is_owner,
-    is_supplier,
     resolve_price_approver,
 )
 
@@ -256,9 +254,7 @@ async def _route_message(
                 )
             return "ignored"
         if role == "supplier_chat":
-            if not get_settings().supplier_rfq_enabled:
-                return "ignored"
-            return await handle_reply(session, message, telegram=telegram)
+            return "ignored"
         # Unknown group: allow owner to bind it via pending flow, otherwise ignore.
         if await is_owner(session, int(from_id)) and text.startswith("/"):
             return await handle_admin_message(session, message, telegram=telegram)
@@ -267,11 +263,6 @@ async def _route_message(
     if chat_type == "private":
         if is_start_command(message):
             return await handle_start(session, message, telegram=telegram)
-
-        if await is_supplier(session, int(from_id)):
-            if not get_settings().supplier_rfq_enabled:
-                return "ignored"
-            return await handle_reply(session, message, telegram=telegram)
 
         if text.startswith(_PRICE_COMMAND_PREFIXES):
             approver = await resolve_price_approver(session, int(from_id))
@@ -335,13 +326,8 @@ async def _route_message(
                     )
                     return "ok"
                 if text == HELP_BUTTON:
-                    help_key = (
-                        "help_rfq_off"
-                        if not get_settings().supplier_rfq_enabled
-                        else "help"
-                    )
                     await telegram.send_message(
-                        int(chat["id"]), render_template(help_key)
+                        int(chat["id"]), render_template("help_rfq_off")
                     )
                     return "ok"
             if text.startswith("/menu") or text.startswith("/admin") or text.startswith("/help"):
@@ -349,12 +335,9 @@ async def _route_message(
             if text.startswith("/menu") or text.startswith("/admin"):
                 return await handle_admin_message(session, message, telegram=telegram)
             if text.startswith("/help"):
-                help_key = (
-                    "help_rfq_off"
-                    if not get_settings().supplier_rfq_enabled
-                    else "help"
+                await telegram.send_message(
+                    int(chat["id"]), render_template("help_rfq_off")
                 )
-                await telegram.send_message(int(chat["id"]), render_template(help_key))
                 return "ok"
             if text.startswith("/set_llm_price"):
                 return await handle_set_llm_price(session, message, telegram=telegram)
@@ -468,22 +451,6 @@ async def _dispatch_callback(
             )
             return "ignored"
         return await handle_price_callback(session, callback_query)
-
-    if cd.namespace == "sup":
-        from app.config import get_settings
-
-        if not get_settings().supplier_rfq_enabled:
-            await telegram.answer_callback_query(
-                callback_id, text=render_template("rfq_disabled")[:200]
-            )
-            return "ignored"
-        from app.services.supplier_bind_session_service import (
-            handle_supplier_bind_callback,
-        )
-
-        return await handle_supplier_bind_callback(
-            session, callback_query=callback_query, telegram=telegram
-        )
 
     if cd.namespace == "reprice":
         from app.handlers.reprice_callbacks import handle_reprice_callback

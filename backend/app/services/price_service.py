@@ -1182,7 +1182,14 @@ async def load_approved_price_list_snapshot(
     session: AsyncSession,
     *,
     now: datetime | None = None,
+    bypass_cache: bool = False,
 ) -> ApprovedPriceListSnapshot:
+    if not bypass_cache:
+        from app.services.approved_price_list_cache import (
+            get_cached_approved_price_list_snapshot,
+        )
+
+        return await get_cached_approved_price_list_snapshot(session, now=now)
     moment = now or datetime.now(UTC)
     draft = await _fetch_latest_approved_draft(session)
     if draft is None or not draft.review_sources:
@@ -1205,7 +1212,7 @@ async def lookup_approved_price_list(
             price_list_sku_key=price_list_sku_key,
         )
     moment = now or datetime.now(UTC)
-    loaded = await load_approved_price_list_snapshot(session, now=moment)
+    loaded = await load_approved_price_list_snapshot(session, now=moment, bypass_cache=False)
     return loaded.lookup(
         canonical_sku_key=canonical_sku_key,
         price_list_sku_key=price_list_sku_key,
@@ -1580,6 +1587,20 @@ async def collect_unknown_markup_products(
 def _draft_items_fingerprint(items: list[dict[str, Any]]) -> str:
     canonical = json.dumps(items, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+async def _find_today_approved_draft(session: AsyncSession) -> PriceListDraft | None:
+    settings = get_settings()
+    day_start = _today_start_utc(settings.tz)
+    return await session.scalar(
+        select(PriceListDraft)
+        .where(
+            PriceListDraft.status.in_(_APPROVED_DRAFT_STATUSES_LOOKUP),
+            PriceListDraft.generated_at >= day_start,
+        )
+        .order_by(PriceListDraft.approved_at.desc().nulls_last(), PriceListDraft.id.desc())
+        .limit(1)
+    )
 
 
 async def _find_identical_pending_draft(
@@ -2224,19 +2245,39 @@ async def _draft_or_alert(
         existing.review_sources = review_sources
         needs_approval = existing.status == "pending"
     else:
-        draft = PriceListDraft(
-            items=draft_items, review_sources=review_sources, status="pending"
-        )
-        session.add(draft)
-        await session.flush()
-        from app.services.catalog_service import insert_draft_items
+        from app.services.catalog_service import insert_draft_items, replace_draft_items
 
-        await insert_draft_items(
-            session, int(draft.id), aggregated or [], draft_items
-        )
-        result["draft_id"] = draft.id
-        result["reused"] = False
-        needs_approval = True
+        today_approved = await _find_today_approved_draft(session)
+        if today_approved is not None:
+            today_approved.items = draft_items
+            today_approved.review_sources = review_sources
+            await session.flush()
+            await replace_draft_items(
+                session,
+                int(today_approved.id),
+                aggregated or [],
+                draft_items,
+            )
+            result["draft_id"] = today_approved.id
+            result["reused"] = True
+            needs_approval = False
+            from app.services.approved_price_list_cache import (
+                invalidate_approved_price_list_cache,
+            )
+
+            invalidate_approved_price_list_cache()
+        else:
+            draft = PriceListDraft(
+                items=draft_items, review_sources=review_sources, status="pending"
+            )
+            session.add(draft)
+            await session.flush()
+            await insert_draft_items(
+                session, int(draft.id), aggregated or [], draft_items
+            )
+            result["draft_id"] = draft.id
+            result["reused"] = False
+            needs_approval = True
     draft_id = result.get("draft_id")
     outcome: str | None = None
     if draft_id is not None:
@@ -2688,10 +2729,14 @@ async def approve_price_draft(
         },
     )
     if outcome in _PUBLISHED_OUTCOMES:
+        from app.services.approved_price_list_cache import (
+            invalidate_approved_price_list_cache,
+        )
         from app.services.first_price_publication_service import (
             replay_unresolved_price_list_requests,
         )
 
+        invalidate_approved_price_list_cache()
         await replay_unresolved_price_list_requests(session, telegram)
     return outcome
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.services.staff_ephemeral_notify import notify_staff_ephemeral_in_group
 from app.telegram.client import TelegramSendError
 from tests.conftest import MockTelegramClient
 
-pytestmark = pytest.mark.usefixtures("supplier_single_candidate_auto_bind")
+pytestmark = pytest.mark.skip(reason="supplier RFQ inbound removed from runtime")
 
 
 def _supplier_message(supplier_telegram_id: int, message_id: int, text: str) -> dict:

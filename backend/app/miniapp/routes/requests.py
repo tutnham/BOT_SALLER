@@ -35,7 +35,6 @@ from app.miniapp import labels
 from app.miniapp.config_gate import feature_flags
 from app.miniapp.deps import SessionDep, Staff, TelegramDep, load_request_for_principal
 from app.miniapp.errors import service_errors
-from app.miniapp.principal import require_rfq
 from app.miniapp.readmodel import (
     deal_for_request,
     employee_group_chat_ids,
@@ -57,7 +56,6 @@ from app.services.deal_service import DealNoPriceSourceError, cancel_request
 from app.services.price_actor_service import resolve_manual_price_supplier
 from app.services.purchase_confirmation_service import confirm_purchase_for_request
 from app.services.quote_service import upsert_quote
-from app.services.recheck_service import RECHECK_HOURS_DEFAULT, schedule_recheck
 from app.services.request_card_service import render_request_card
 from app.services.request_service import create_request
 from app.telegram.client import TelegramClientProtocol
@@ -87,15 +85,6 @@ def _actions(request: Request) -> list[dict[str, str]]:
         return []
     deal_button = {"key": "deal", "label": labels.BOT_LABELS["deal"]}
     cancel_button = {"key": "cancel", "label": labels.BOT_LABELS["cancel"]}
-    if feature_flags()["supplier_rfq_enabled"]:
-        return [
-            {"key": "parser", "label": "Проверить парсер"},
-            {"key": "cheaper", "label": labels.BOT_LABELS["cheaper"]},
-            {"key": "bargain", "label": labels.BOT_LABELS["bargain"]},
-            {"key": "recheck", "label": labels.BOT_LABELS["recheck"]},
-            deal_button,
-            cancel_button,
-        ]
     items: list[dict[str, str]] = []
     if request.price_state != RequestPriceState.published.value:
         items.append({"key": "lookup", "label": labels.BOT_LABELS["lookup"]})
@@ -711,68 +700,6 @@ async def cancel(
                 .on_conflict_do_nothing(index_elements=["dedupe_key"])
             )
         return {"bot_text": text}
-
-
-@router.post("/{request_id}/recheck", dependencies=[Depends(require_rfq)])
-async def recheck(
-    request_id: int,
-    payload: RecheckIn,
-    principal: Staff,
-    session: SessionDep,
-) -> dict[str, Any]:
-    hours = payload.hours if payload.hours is not None else RECHECK_HOURS_DEFAULT
-    with service_errors(request_id=request_id):
-        request = await load_request_for_principal(session, principal, request_id)
-        if request is None:
-            raise _not_found(request_id)
-        updated = await schedule_recheck(session, request_id=request_id, hours=hours)
-    await commit_or_flush(session)
-    await session.refresh(updated)
-    due_at = updated.recheck_at.isoformat() if updated.recheck_at else "—"
-    return {
-        "bot_text": render_template(
-            "recheck_scheduled", request_id=request_id, hours=hours, due_at=due_at
-        ),
-        "request": request_row(updated),
-    }
-
-
-@router.post("/{request_id}/bargain", dependencies=[Depends(require_rfq)])
-async def bargain(
-    request_id: int,
-    payload: BargainIn,
-    principal: Staff,
-    session: SessionDep,
-    telegram: TelegramDep,
-) -> dict[str, Any]:
-    """Торг: текст поставщику формируется только шаблонами внутри bargain_service."""
-    from app.services.bargain_service import start_bargain
-
-    price = payload.amount()
-    with service_errors(request_id=request_id):
-        request = await load_request_for_principal(session, principal, request_id)
-        if request is None:
-            raise _not_found(request_id)
-        supplier_id = payload.supplier_id or await resolve_manual_price_supplier(
-            session, request_id=request_id
-        )
-        await start_bargain(
-            session,
-            request_id=request_id,
-            target_price=price,
-            telegram=telegram,
-            supplier_id=supplier_id,
-        )
-    await commit_or_flush(session)
-    return {
-        "bot_text": render_template(
-            "bargain_sent",
-            request_id=request_id,
-            target_price=price,
-            supplier_name=None,
-            supplier_id=supplier_id,
-        )
-    }
 
 
 @router.post("/{request_id}/lookup")

@@ -88,13 +88,6 @@ async def run_morning_price(
     return result
 
 
-async def run_recheck_due(
-    session: AsyncSession,
-    telegram: TelegramClientProtocol,
-) -> dict[str, Any]:
-    return {"status": "skipped", "reason": "rfq_removed"}
-
-
 async def run_price_sync_job(
     session: AsyncSession,
     telegram: TelegramClientProtocol,

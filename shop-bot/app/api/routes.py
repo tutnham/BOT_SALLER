@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from decimal import Decimal
 from pathlib import Path
@@ -94,23 +95,35 @@ def get_telegram_client(request: Request) -> TelegramClient:
     return client
 
 
+def _catalog_family_sql(family: str):
+    from sqlalchemy import and_, or_
+
+    manual_title = and_(
+        ShopProduct.product_key.like("manual:%"),
+        ShopProduct.family.in_(("", "other")),
+        ShopProduct.title == family,
+    )
+    return or_(ShopProduct.family == family, manual_title)
+
+
 @router.get("/catalog")
 async def catalog(
     family: str | None = None,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    rows = list(
-        (
-            await session.scalars(
-                select(ShopProduct)
-                .where(ShopProduct.active.is_(True), ShopProduct.published.is_(True))
-                .order_by(ShopProduct.family.asc(), ShopProduct.title.asc())
-            )
-        ).all()
+    base = (
+        select(ShopProduct)
+        .where(ShopProduct.active.is_(True), ShopProduct.published.is_(True))
+        .order_by(ShopProduct.family.asc(), ShopProduct.title.asc())
     )
-    families = sorted({catalog_family(row) for row in rows if catalog_family(row)})
+    all_for_families = list((await session.scalars(base)).all())
+    families = sorted({catalog_family(row) for row in all_for_families if catalog_family(row)})
     if family:
-        rows = [row for row in rows if catalog_family(row) == family]
+        rows = list(
+            (await session.scalars(base.where(_catalog_family_sql(family)))).all()
+        )
+    else:
+        rows = all_for_families
     return {
         "families": families,
         "items": [_catalog_row(row) for row in rows],
@@ -204,12 +217,12 @@ async def media(
         file_id = row.image_file_id
     if row is None or not row.published or not file_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
-    path = _media_path(product_id, file_id)
-    if not path.is_file():
+    path = await asyncio.to_thread(_media_path, product_id, file_id)
+    if not await asyncio.to_thread(path.is_file):
         try:
             file_path = await telegram.get_file_path(file_id)
             payload = await telegram.download_file(file_path)
         except TelegramSendError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="media_unavailable") from exc
-        path.write_bytes(payload)
+        await asyncio.to_thread(path.write_bytes, payload)
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})

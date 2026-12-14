@@ -87,14 +87,3 @@ async def require_owner(principal: Principal = Depends(get_principal)) -> Princi
     return principal
 
 
-async def require_rfq(principal: Principal = Depends(get_principal)) -> Principal:
-    """Экраны рассылки поставщикам: 403 в режиме «цены из прайса».
-
-    Зависит от get_principal, а не проверяется раньше: иначе без сессии флаг
-    стало бы можно считать по тексту ошибки.
-    """
-    from app.config import get_settings
-
-    if not get_settings().supplier_rfq_enabled:
-        raise HTTPException(status_code=403, detail=render_template("rfq_disabled"))
-    return principal

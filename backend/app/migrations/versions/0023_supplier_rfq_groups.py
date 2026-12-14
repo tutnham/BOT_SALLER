@@ -67,5 +67,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_table("supplier_rfq_batch_items")
-    op.drop_table("supplier_rfq_batches")
+    op.drop_table("supplier_rfq_batch_items", if_exists=True)
+    op.drop_table("supplier_rfq_batches", if_exists=True)

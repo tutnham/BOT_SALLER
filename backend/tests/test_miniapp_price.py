@@ -565,12 +565,14 @@ async def test_group_picker_requires_assignment_not_history_and_owner_sees_all_a
     assert all(row["active"] is True for row in response.json()["items"])
 
 
-async def test_pending_supplier_binding_requires_rfq(
-    miniapp_client, seed_owner, rfq_off, monkeypatch  # noqa: F811
+async def test_pending_supplier_binding_without_rfq_gate(
+    miniapp_client, seed_owner, monkeypatch  # noqa: F811
 ) -> None:
     bind = AsyncMock()
     monkeypatch.setattr(admin_service, "bind_pending_chat_as_supplier", bind)
     await login(miniapp_client, OWNER_TG_ID)
-    response = await miniapp_client.post("/miniapp/pending-chats/-100777/supplier", json={"supplier_id": 1})
-    assert response.status_code == 403
-    bind.assert_not_awaited()
+    response = await miniapp_client.post(
+        "/miniapp/pending-chats/-100777/supplier", json={"supplier_id": 1}
+    )
+    assert response.status_code == 200
+    bind.assert_awaited_once()

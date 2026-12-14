@@ -5,9 +5,11 @@ from __future__ import annotations
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+
+import httpx
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from loguru import logger
 from sqlalchemy import text
@@ -66,7 +68,8 @@ def _static_response(path: Path, *, index: bool) -> FileResponse:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _configure_logging()
     settings = get_settings()
-    app.state.telegram = TelegramClient(settings.shop_bot_token)
+    app.state.http = httpx.AsyncClient(timeout=30)
+    app.state.telegram = TelegramClient(settings.shop_bot_token, http=app.state.http)
     if settings.miniapp_url:
         try:
             await app.state.telegram.set_chat_menu_button(text="Витрина", url=settings.miniapp_url)
@@ -83,6 +86,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         if scheduler is not None:
             scheduler.shutdown(wait=False)
+        await app.state.http.aclose()
         await dispose_engine()
 
 
@@ -108,16 +112,21 @@ def create_app() -> FastAPI:
 
     web = _web_dir()
     if web is not None:
+        spa_root = web.resolve()
+        spa_index = spa_root / "index.html"
+        application.state.spa_root = spa_root
+        application.state.spa_index = spa_index if spa_index.is_file() else None
+
         @application.get("/{full_path:path}", include_in_schema=False)
-        async def spa(full_path: str) -> FileResponse:
+        async def spa(full_path: str, request: Request) -> FileResponse:
             if _reserved_path(full_path):
                 raise HTTPException(status_code=404, detail="not_found")
-            root = web.resolve()
+            root: Path = request.app.state.spa_root
             candidate = (root / full_path).resolve() if full_path else root / "index.html"
             if full_path and candidate.is_file() and candidate.is_relative_to(root):
                 return _static_response(candidate, index=candidate.name == "index.html")
-            index = root / "index.html"
-            if not index.is_file():
+            index: Path | None = request.app.state.spa_index
+            if index is None or not index.is_file():
                 raise HTTPException(status_code=404, detail="miniapp_missing")
             return _static_response(index, index=True)
 

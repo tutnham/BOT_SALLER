@@ -236,8 +236,19 @@ async def create_request(
         normalized_json = await build_normalized_json(session, segment)
         attrs = parse_batch_line(segment)
         sku_key = build_canonical_sku_key(attrs)
-        if exact_sku_key:
-            normalized_json[PRICE_LIST_SKU_KEY_FIELD] = exact_sku_key
+        segment_price_sku = exact_sku_key
+        if sku_key is None and segment_price_sku is None:
+            from app.services.request_sku_jev_service import maybe_bind_request_sku_with_jev
+
+            jev_decision = await maybe_bind_request_sku_with_jev(
+                session,
+                source_line=segment,
+                normalized=normalized_json,
+            )
+            if jev_decision.auto_applied and jev_decision.sku_key:
+                segment_price_sku = jev_decision.sku_key
+        if segment_price_sku:
+            normalized_json[PRICE_LIST_SKU_KEY_FIELD] = segment_price_sku
         request = Request(
             group_chat_id=group_chat_id,
             employee_id=employee_id,

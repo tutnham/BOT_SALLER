@@ -20,8 +20,6 @@ from app.db.models import (
     RequestStatus,
     Supplier,
     SupplierBindPrompt,
-    SupplierRfqBatch,
-    SupplierRfqBatchItem,
     TelegramOutbox,
 )
 
@@ -123,7 +121,6 @@ async def count_request_ops(session: AsyncSession) -> dict[str, int]:
         ("messages_out", MessageOut),
         ("messages_in", MessageIn),
         ("supplier_bind_prompts", SupplierBindPrompt),
-        ("supplier_rfq_batches", SupplierRfqBatch),
         ("telegram_outbox", TelegramOutbox),
         ("markup_rules", MarkupRule),
         ("suppliers", Supplier),
@@ -138,8 +135,6 @@ async def purge_all_request_data(session: AsyncSession) -> dict[str, dict[str, i
     await session.execute(delete(SupplierBindPrompt))
     await session.execute(delete(Deal))
     await session.execute(delete(RequestPriceSelection))
-    await session.execute(delete(SupplierRfqBatchItem))
-    await session.execute(delete(SupplierRfqBatch))
     await session.execute(delete(DailySkuPrice))
     await session.execute(delete(Quote))
     await session.execute(delete(TelegramOutbox))

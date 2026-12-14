@@ -149,36 +149,8 @@ async def handle_request_status_callback(
         return "ok"
 
     if cd.action == "resend":
-        # A5: повтор рассылки RFQ после нулевой доставки.
-        from app.config import get_settings
-
-        if not get_settings().supplier_rfq_enabled:
-            await telegram.answer_callback_query(callback_id, text="Рассылка поставщикам отключена")
-            await telegram.send_message(
-                chat_id,
-                await render_request_card(session, request),
-                reply_markup=request_card_keyboard(request),
-            )
-            return "ok"
-        if request.status in (RequestStatus.closed, RequestStatus.cancelled):
-            await telegram.answer_callback_query(callback_id, text="Заявка закрыта")
-            return "ok"
-        from app.services.request_service import _broadcast_request
-
-        category = str((request.normalized_json or {}).get("category") or "unknown")
-        sent_count, _failed_lines = await _broadcast_request(
-            session,
-            request=request,
-            source_text=request.source_text,
-            category=category,
-            telegram=telegram,
-        )
-        if sent_count >= 1:
-            request.status = RequestStatus.awaiting_answers
-        await session.flush()
         await telegram.answer_callback_query(
-            callback_id,
-            text=f"Отправлено: {sent_count}" if sent_count else "Доставка снова не удалась",
+            callback_id, text="Рассылка поставщикам отключена"
         )
         await telegram.send_message(
             chat_id,
@@ -254,42 +226,17 @@ async def handle_request_status_callback(
         return "ok"
 
     if cd.action in {"deal", "deal_ok", "deal_custom", "bargain", "recheck"}:
-        from app.config import get_settings
-
         from app.handlers.employee_home import (
             begin_price_dialog,
-            run_request_recheck,
             show_deal_choices,
         )
 
-        rfq = get_settings().supplier_rfq_enabled
-        if cd.action in {"bargain", "recheck"} and not rfq:
+        if cd.action in {"bargain", "recheck"}:
             notice = render_template("rfq_disabled")
             await telegram.answer_callback_query(callback_id, text=notice[:200])
             await telegram.send_message(chat_id, notice)
             return "ok"
-        if cd.action == "recheck":
-            await telegram.answer_callback_query(callback_id)
-            await run_request_recheck(
-                session, request_id=request.id, chat_id=chat_id, telegram=telegram
-            )
-            return "ok"
-        if cd.action == "bargain":
-            if employee is None:
-                await telegram.answer_callback_query(callback_id, text="Доступно сотруднику")
-                return "ok"
-            await telegram.answer_callback_query(callback_id)
-            await begin_price_dialog(
-                session,
-                telegram_id=from_id,
-                chat_id=chat_id,
-                request_id=request.id,
-                kind="req_bargain",
-                employee_id=employee.id,
-                telegram=telegram,
-            )
-            return "ok"
-        if cd.action == "deal" and not rfq:
+        if cd.action == "deal":
             await telegram.answer_callback_query(callback_id)
             await show_deal_choices(
                 session,
@@ -300,7 +247,7 @@ async def handle_request_status_callback(
                 message_id=int(message_id) if message_id and chat_id == source_chat_id else None,
             )
             return "ok"
-        if cd.action == "deal_custom" or (cd.action == "deal" and rfq):
+        if cd.action == "deal_custom":
             actor_id = employee.id if employee is not None else request.employee_id
             if actor_id is None:
                 await telegram.answer_callback_query(callback_id, text="Доступно сотруднику")

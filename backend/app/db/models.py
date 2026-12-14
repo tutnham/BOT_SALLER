@@ -524,6 +524,14 @@ class Request(Base):
     __table_args__ = (
         Index("ix_requests_employee_id", "employee_id"),
         Index(
+            "ix_requests_status_sku_price_state",
+            "status",
+            "canonical_sku_key",
+            "price_state",
+        ),
+        Index("ix_requests_canonical_sku_key", "canonical_sku_key"),
+        Index("ix_requests_group_chat_id", "group_chat_id"),
+        Index(
             "uq_requests_batch_line_no",
             "batch_id",
             "line_no",
@@ -746,7 +754,10 @@ class QuotePriceEvent(Base):
 
 class Quote(Base):
     __tablename__ = "quotes"
-    __table_args__ = (UniqueConstraint("request_id", "supplier_id"),)
+    __table_args__ = (
+        UniqueConstraint("request_id", "supplier_id"),
+        Index("ix_quotes_supplier_id", "supplier_id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     request_id: Mapped[int] = mapped_column(
@@ -883,61 +894,6 @@ class RequestPriceSelection(Base):
     selected_quote: Mapped[Quote | None] = relationship(foreign_keys=[selected_quote_id])
 
 
-class SupplierRfqBatch(Base):
-    __tablename__ = "supplier_rfq_batches"
-    __table_args__ = (Index("ix_supplier_rfq_batches_batch_id", "batch_id"),)
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    batch_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("request_batches.id", ondelete="CASCADE"), nullable=False
-    )
-    supplier_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("suppliers.id"), nullable=False
-    )
-    business_connection_id: Mapped[str | None] = mapped_column(Text)
-    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    chunk_no: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("1"))
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-
-    items: Mapped[list[SupplierRfqBatchItem]] = relationship(back_populates="rfq_batch")
-
-
-class SupplierRfqBatchItem(Base):
-    __tablename__ = "supplier_rfq_batch_items"
-    __table_args__ = (
-        UniqueConstraint(
-            "rfq_batch_id",
-            "request_id",
-            name="uq_supplier_rfq_batch_items_batch_request",
-        ),
-        Index("ix_supplier_rfq_batch_items_message_out_id", "message_out_id"),
-    )
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    rfq_batch_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("supplier_rfq_batches.id", ondelete="CASCADE"), nullable=False
-    )
-    request_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("requests.id", ondelete="CASCADE"), nullable=False
-    )
-    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
-    line_code: Mapped[str] = mapped_column(Text, nullable=False)
-    message_out_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("messages_out.id", ondelete="SET NULL")
-    )
-    delivery_status: Mapped[str] = mapped_column(
-        String(16),
-        nullable=False,
-        server_default=sa_text("'pending'"),
-    )
-
-    rfq_batch: Mapped[SupplierRfqBatch] = relationship(back_populates="items")
-    request: Mapped[Request] = relationship()
-    message_out: Mapped[MessageOut | None] = relationship()
-
-
 class DailySkuPrice(Base):
     __tablename__ = "daily_sku_prices"
     __table_args__ = (
@@ -950,6 +906,7 @@ class DailySkuPrice(Base):
             "purchase_unit_price >= 0 AND client_unit_price >= 0",
             name="ck_daily_sku_prices_nonneg",
         ),
+        Index("ix_daily_sku_prices_supplier_id", "supplier_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -1171,7 +1128,10 @@ class SupplierBotButtonRef(Base):
 
 class ParsedItem(Base):
     __tablename__ = "parsed_items"
-    __table_args__ = (Index("ix_parsed_items_raw_price_id", "raw_price_id"),)
+    __table_args__ = (
+        Index("ix_parsed_items_raw_price_id", "raw_price_id"),
+        Index("ix_parsed_items_sku_key", "sku_key"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     raw_price_id: Mapped[int] = mapped_column(
@@ -1222,6 +1182,14 @@ class MarkupRule(Base):
 
 class PriceListDraft(Base):
     __tablename__ = "price_list_drafts"
+    __table_args__ = (
+        Index(
+            "ix_price_list_drafts_status_approved_at",
+            "status",
+            "approved_at",
+            postgresql_ops={"approved_at": "DESC NULLS LAST"},
+        ),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     generated_at: Mapped[datetime] = mapped_column(
@@ -1458,6 +1426,8 @@ class TelegramOutbox(Base):
             name="ck_telegram_outbox_status",
         ),
         Index("ix_telegram_outbox_claim", "status", "next_attempt_at"),
+        Index("ix_telegram_outbox_request_id", "request_id"),
+        Index("ix_telegram_outbox_chat_id", "chat_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -1559,6 +1529,9 @@ class JobRun(Base):
     """Recent cron outcomes for the owner error screen and /health/details."""
 
     __tablename__ = "job_runs"
+    __table_args__ = (
+        Index("ix_job_runs_job_name_started_at", "job_name", "started_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     job_name: Mapped[str] = mapped_column(Text, nullable=False)
@@ -1635,6 +1608,7 @@ class AdminAuditLog(Base):
     """Operator actions. No foreign keys, so business deletes cannot erase it."""
 
     __tablename__ = "admin_audit_log"
+    __table_args__ = (Index("ix_admin_audit_log_actor_telegram_id", "actor_telegram_id"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     actor_telegram_id: Mapped[int | None] = mapped_column(BigInteger)

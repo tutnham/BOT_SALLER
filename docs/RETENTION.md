@@ -9,8 +9,12 @@
 - `webhook_inbox` со статусом `done` и `processed_at` старше `RETENTION_INBOX_DAYS`
 - `telegram_outbox` со статусом `sent` и `sent_at` старше `RETENTION_OUTBOX_DAYS`
 - `parse_cache` старше `RETENTION_PARSE_CACHE_DAYS`
+- `price_list_drafts` в статусах `superseded`/`rejected` и старые `approved`, кроме **последнего** утверждённого драфта (`PRICE_DRAFT_RETENTION_DAYS`, по умолчанию 7)
+- строки `price_list_items` каскадом вместе с удалёнными драфтами
+- `parsed_items` и `raw_prices` старше того же срока
+- `job_runs` старше `RETENTION_JOB_RUNS_DAYS` (по умолчанию 30)
 
-`pending`, `processing`, `dead`, `uncertain` и заявки, сделки, котировки, сообщения не удаляются. Финансовая история остаётся.
+`pending`, `processing`, `dead`, `uncertain` и заявки, сделки, котировки, сообщения не удаляются. Финансовая история остаётся. Сбой удаления шлёт алерт оператору (`alert_on_failure=true` у джоба retention).
 
 ## Включение в prod (C4)
 

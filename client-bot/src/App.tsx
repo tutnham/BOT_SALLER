@@ -308,10 +308,10 @@ export default function App() {
   useEffect(() => {
     let cancelled = false
     setCatalogLoading(true)
-    loadCatalog()
+    loadCatalog(catalogFamily ?? undefined)
       .then((catalog) => {
         if (cancelled) return
-        setFamilies(catalog.families)
+        if (catalog.families.length > 0) setFamilies(catalog.families)
         setItems(catalog.items)
         setCatalogError("")
       })
@@ -324,10 +324,9 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [catalogReload])
+  }, [catalogReload, catalogFamily])
 
-  const generationItems =
-    catalogFamily == null ? [] : items.filter((item) => item.family === catalogFamily)
+  const generationItems = catalogFamily == null ? [] : items
 
   async function openProduct(id: number) {
     if (openingId != null) return

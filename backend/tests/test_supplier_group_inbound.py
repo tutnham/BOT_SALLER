@@ -1,4 +1,4 @@
-"""Tests for supplier replies arriving in a bound group chat."""
+"""Supplier group RFQ ingest removed from runtime."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _group_message_payload(
 
 
 @pytest.mark.asyncio
-async def test_supplier_reply_in_bound_group(
+async def test_supplier_reply_in_bound_group_is_ignored(
     db_session: AsyncSession,
     webhook_client: AsyncClient,
     webhook_headers: dict[str, str],
@@ -51,7 +51,6 @@ async def test_supplier_reply_in_bound_group(
     )
     await db_session.flush()
 
-    # Create an outgoing ask to bind request to supplier
     from app.services.request_service import create_request
     from app.telegram.client import get_telegram_client
 
@@ -69,12 +68,9 @@ async def test_supplier_reply_in_bound_group(
         f"{request.id} 85000",
     )
     resp = await webhook_client.post("/telegram/webhook", json=payload, headers=webhook_headers)
-    assert resp.json()["status"] == "ok"
+    assert resp.json()["status"] == "ignored"
 
     msg_in = (
-        await db_session.execute(
-            select(MessageIn).where(MessageIn.chat_id == group_id)
-        )
+        await db_session.execute(select(MessageIn).where(MessageIn.chat_id == group_id))
     ).scalar_one_or_none()
-    assert msg_in is not None
-    assert msg_in.supplier_id == supplier.id
+    assert msg_in is None

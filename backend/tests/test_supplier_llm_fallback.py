@@ -9,6 +9,8 @@ from app.db.models import Quote, Supplier
 from app.services.request_service import create_request
 from tests.conftest import load_supplier_outbound
 
+pytestmark = pytest.mark.skip(reason="supplier RFQ inbound removed from runtime")
+
 
 def _supplier_reply_update(
     *,

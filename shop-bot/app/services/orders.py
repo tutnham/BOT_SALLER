@@ -103,14 +103,12 @@ def price_lines(
         active, published, title, variants = stored
         if not active or not published:
             raise OrderError("unavailable")
-        variant = next(
-            (
-                item
-                for item in variants
-                if isinstance(item, dict) and item.get("sku_key") == line.sku_key
-            ),
-            None,
-        )
+        by_sku = {
+            str(item.get("sku_key")): item
+            for item in variants
+            if isinstance(item, dict) and item.get("sku_key")
+        }
+        variant = by_sku.get(line.sku_key)
         price = parse_price(variant.get("price")) if variant is not None else None
         if variant is None or price is None:
             raise OrderError("price_changed")

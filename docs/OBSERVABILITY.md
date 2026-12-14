@@ -43,9 +43,13 @@ C1: inline-цикл доставки пишет heartbeat `worker` только 
 
 Владелец: Меню → Настройки → Ошибки системы. Там видны необработанные `dead` входа и `dead`/`uncertain` выхода: номер, статус, попытки, заявка, поставщик, укороченная ошибка без секретов. Повтор исходящего спрашивает подтверждение, потому что сообщение уйдёт снова. `uncertain` для `ask` и `bargain` без подтверждения в очередь не возвращается. «Закрыть без повтора» пишет `resolved_at` и строку в `admin_audit_log`.
 
+## Ретеншн `job_runs`
+
+Ночной job `retention` (03:30 по `TZ`) удаляет строки `job_runs` старше `RETENTION_JOB_RUNS_DAYS` (по умолчанию 30). Сбой retention шлёт admin-алерт (`alert_on_failure=true`).
+
 ## Процессы
 
-- `backend` — HTTP (`uvicorn`). В `docker-compose.yml` по умолчанию `SCHEDULER_ENABLED=false`, `SCHEDULER_EXPECTED=true`: cron на web не запускается, `/ready` ждёт heartbeat отдельного scheduler.
+- `backend` — HTTP (`uvicorn`). В `docker-compose.yml` по умолчанию `SCHEDULER_ENABLED=false`, `SCHEDULER_EXPECTED=true`: cron на web не запускается, `/ready` ждёт heartbeat отдельного scheduler. Отдельный сервис `backend-scheduler` включают только после согласования с Coolify (один экземпляр cron на прод).
 - `backend-worker` — `python -m app.workers.main`, `SCHEDULER_ENABLED=false`.
 - `backend-scheduler` — `python -m app.scheduler`; пишет `process_heartbeats` с `process_type=scheduler` каждые ~15 с. Health orchestrator — через `/ready` на web (свежесть heartbeat в Postgres), не через HTTP у scheduler.
 

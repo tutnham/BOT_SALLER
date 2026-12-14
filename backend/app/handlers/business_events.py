@@ -126,8 +126,7 @@ async def handle_edited_business_message(
     from app.services.alert_service import notify_operators
     from app.services.quote_service import display_price_for_group
     from app.services.supplier_bot_business import maybe_ingest_business_edit
-    from app.services.supplier_correction_service import record_quote_correction
-    from app.services.supplier_review_service import ensure_review_item_for_message
+    from app.services.quote_service import record_quote_correction
     from app.templates.messages_ru import render_template
 
     if await maybe_ingest_business_edit(session, payload, telegram=telegram):
@@ -156,44 +155,11 @@ async def handle_edited_business_message(
     message_in.raw_text = new_text[:4000]
     await session.flush()
 
-    from app.config import get_settings
     from app.services.jev_decision_store import supersede_decisions_for_message
 
     await supersede_decisions_for_message(session, message_in.id)
-    if get_settings().jev_enabled:
-        from app.db.models import Supplier
-        from app.services.candidate_loader_service import load_eligible_candidates
-        from app.services.jev_supplier_classifier import classify_with_jev
-
-        supplier = await session.get(Supplier, message_in.supplier_id)
-        if supplier is not None:
-            candidates = await load_eligible_candidates(
-                session,
-                supplier=supplier,
-                chat_id=int(chat_id),
-                business_connection_id=str(connection_id),
-                # Edited message is usually a price correction on an already
-                # quoted request — without this flag candidates would be empty
-                # and the new text would never be reclassified.
-                include_quoted_ask_for_correction=True,
-            )
-            await classify_with_jev(
-                session,
-                supplier=supplier,
-                business_connection_id=str(connection_id),
-                chat_id=int(chat_id),
-                message_id=int(message_id),
-                message_text=new_text,
-                candidates=candidates,
-                message_in_id=message_in.id,
-            )
 
     if message_in.bind_status != "bound" or message_in.request_id is None:
-        await ensure_review_item_for_message(
-            session,
-            message_in=message_in,
-            conflict_reason="edited_message",
-        )
         return "ok"
 
     price_result = parse_price_from_text(new_text)
@@ -204,11 +170,6 @@ async def handle_edited_business_message(
         )
     )
     if quote is None or price_result.price is None:
-        await ensure_review_item_for_message(
-            session,
-            message_in=message_in,
-            conflict_reason="edited_bound_no_price",
-        )
         return "ok"
 
     if quote.price_initial == price_result.price:
@@ -220,11 +181,6 @@ async def handle_edited_business_message(
     if request is None:
         return "ignored"
 
-    await ensure_review_item_for_message(
-        session,
-        message_in=message_in,
-        conflict_reason="edited_price_change",
-    )
     await record_quote_correction(
         session,
         quote_id=quote.id,

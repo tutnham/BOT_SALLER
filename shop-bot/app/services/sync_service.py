@@ -27,7 +27,7 @@ from app.services.projection import ProductDraft, group_rows, rows_from_records
 
 _DRAFT_SQL = text(
     """
-    SELECT id
+    SELECT id, approved_at
     FROM price_list_drafts
     WHERE status = 'approved'
     ORDER BY CASE WHEN approved_at IS NULL THEN 1 ELSE 0 END, approved_at DESC, id DESC
@@ -62,6 +62,25 @@ class MessageSink(Protocol):
     ) -> None: ...
 
 
+def _row_hash(draft: ProductDraft) -> str:
+    payload = json.dumps(
+        {
+            "product_key": draft.product_key,
+            "family": draft.family,
+            "generation": draft.generation,
+            "variant": draft.variant,
+            "storage": draft.storage,
+            "title": draft.title,
+            "price_min": format(draft.price_min, "f"),
+            "sku_keys": draft.sku_keys,
+            "variants": [variant.as_dict() for variant in draft.variants],
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def catalog_hash(drafts: list[ProductDraft]) -> str:
     parts: list[str] = []
     for draft in sorted(drafts, key=lambda item: item.product_key):
@@ -74,10 +93,11 @@ def catalog_hash(drafts: list[ProductDraft]) -> str:
 
 
 async def load_latest_approved(session: AsyncSession) -> tuple[int, list[ProductDraft]] | None:
-    draft_id = (await session.execute(_DRAFT_SQL)).scalar_one_or_none()
-    if draft_id is None:
+    row = (await session.execute(_DRAFT_SQL)).mappings().first()
+    if row is None:
         return None
-    result = await session.execute(_ITEMS_SQL, {"draft_id": int(draft_id)})
+    draft_id = int(row["id"])
+    result = await session.execute(_ITEMS_SQL, {"draft_id": draft_id})
     records = [dict(row) for row in result.mappings().all()]
     source_row = (
         await session.execute(
@@ -85,7 +105,7 @@ async def load_latest_approved(session: AsyncSession) -> tuple[int, list[Product
             {"draft_id": int(draft_id)},
         )
     ).scalar_one_or_none()
-    return int(draft_id), group_rows(rows_from_records(records, _sources_by_sku(source_row)))
+    return draft_id, group_rows(rows_from_records(records, _sources_by_sku(source_row)))
 
 
 def _sources_by_sku(raw: object) -> dict[str, tuple[int | None, str]]:
@@ -151,7 +171,10 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
     incoming = {draft.product_key for draft in drafts}
     now = datetime.now(UTC)
     for draft in drafts:
+        digest = _row_hash(draft)
         row = by_key.get(draft.product_key)
+        if row is not None and row.row_hash == digest and row.active:
+            continue
         if row is None:
             row = ShopProduct(
                 product_key=draft.product_key,
@@ -178,6 +201,7 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
         colors_now = {item.color for item in draft.variants}
         row.color_images = {color: file_id for color, file_id in kept.items() if color in colors_now}
         row.image_file_id = next(iter(row.color_images.values()), None)
+        row.row_hash = digest
         row.active = True
         row.published = bool(row.color_images)
         row.updated_at = now
@@ -278,10 +302,25 @@ async def sync_catalog(
     cooldown: timedelta | None = None,
 ) -> dict[str, int | None]:
     moment = now or datetime.now(UTC)
-    loaded = await load_latest_approved(session)
     state = await _state(session)
+    head = (await session.execute(_DRAFT_SQL)).mappings().first()
+    draft_id: int | None = int(head["id"]) if head is not None else None
     applied = 0
-    draft_id: int | None = None
+    if (
+        draft_id is not None
+        and state.last_draft_id == draft_id
+        and state.last_price_hash
+    ):
+        requested = await notify_missing_photos(
+            session,
+            telegram,
+            owners_chat_id=owners_chat_id,
+            now=moment,
+            cooldown=cooldown or timedelta(hours=24),
+        )
+        await session.commit()
+        return {"draft_id": draft_id, "applied": 0, "photo_requests": requested}
+    loaded = await load_latest_approved(session)
     if loaded is not None:
         draft_id, drafts = loaded
         digest = catalog_hash(drafts)

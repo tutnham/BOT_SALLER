@@ -137,7 +137,6 @@ async def test_batch_cannot_be_confirmed_again_even_with_current_version(
 ):
     from app.config import get_settings
     from app.db.unit_of_work import caller_owns_transaction
-    from app.services import supplier_rfq_batch_service
     from app.services.batch_request_service import (
         BatchNotEditableError,
         BatchVersionConflictError,
@@ -156,13 +155,6 @@ async def test_batch_cannot_be_confirmed_again_even_with_current_version(
     )
     db_session.add(batch)
     await db_session.flush()
-    calls = []
-
-    async def send(*args, **kwargs):
-        calls.append(1)
-        return 0
-
-    monkeypatch.setattr(supplier_rfq_batch_service, "send_grouped_rfq_for_batch", send)
     token = caller_owns_transaction.set(True)
     try:
         await confirm_batch(
@@ -185,7 +177,6 @@ async def test_batch_cannot_be_confirmed_again_even_with_current_version(
             )
     finally:
         caller_owns_transaction.reset(token)
-    assert len(calls) == 1
 
 
 async def test_parallel_batch_confirm_uses_row_lock(engine, monkeypatch):
@@ -201,21 +192,12 @@ async def test_parallel_batch_confirm_uses_row_lock(engine, monkeypatch):
     from app.miniapp.principal import Principal
     from app.miniapp.routes.requests import confirm_batch_route
     from app.miniapp.schemas import BatchVersionIn
-    from app.services import supplier_rfq_batch_service
-
     monkeypatch.setenv("SUPPLIER_RFQ_ENABLED", "false")
     monkeypatch.setenv("PRICE_LIST_INSTANT_ANSWER_ENABLED", "false")
     get_settings.cache_clear()
     factory = async_sessionmaker(engine, expire_on_commit=False)
     identity = int(uuid4().hex[:12], 16)
     batch_id = employee_id = None
-    calls = []
-
-    async def send(*args, **kwargs):
-        calls.append(1)
-        return 0
-
-    monkeypatch.setattr(supplier_rfq_batch_service, "send_grouped_rfq_for_batch", send)
     try:
         async with factory() as seed:
             employee = Employee(
@@ -255,7 +237,6 @@ async def test_parallel_batch_confirm_uses_row_lock(engine, monkeypatch):
             asyncio.gather(confirm(), confirm()), timeout=15
         )
         assert sorted(results) == [200, 409]
-        assert len(calls) == 1
     finally:
         async with factory() as cleanup:
             if batch_id is not None:

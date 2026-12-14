@@ -23,12 +23,6 @@ from app.db.models import (
     Supplier,
 )
 from app.parsers.nl_commands import parse_nl_command
-from app.services.bargain_service import (
-    BargainStatusError,
-    NoEligibleQuoteError,
-    SupplierUnavailableError,
-    start_bargain,
-)
 from app.services.batch_request_service import create_draft_batch, should_use_batch_flow
 from app.services.deal_service import (
     DealAlreadyExistsError,
@@ -41,13 +35,6 @@ from app.services.deal_service import (
     create_deal_from_selection,
 )
 from app.services.quote_service import upsert_quote
-from app.services.recheck_service import (
-    RECHECK_HOURS_DEFAULT,
-    RECHECK_HOURS_MAX,
-    RECHECK_HOURS_MIN,
-    InvalidRecheckHoursError,
-    schedule_recheck,
-)
 from app.services.request_card_service import format_supplier_quote_lines
 from app.services.request_service import create_request, load_request_for_employee
 from app.telegram.client import TelegramClientProtocol
@@ -75,16 +62,8 @@ _DEAL_NO_SUPPLIER_RE = re.compile(
 )
 _STATUS_COMMAND_RE = re.compile(r"^/status(?:@\w+)?\s+(\d+)\s*$", re.IGNORECASE)
 _CANCEL_COMMAND_RE = re.compile(r"^/cancel(?:@\w+)?\s+(\d+)\s*$", re.IGNORECASE)
-_BARGAIN_COMMAND_RE = re.compile(
-    r"^/bargain(?:@\w+)?\s+(\d+)\s+([\d.]+)(?:\s+(\d+))?\s*$",
-    re.IGNORECASE,
-)
 _CHEAPER_COMMAND_RE = re.compile(
     r"^/cheaper(?:@\w+)?\s+(\d+)\s*$", re.IGNORECASE,
-)
-_RECHECK_COMMAND_RE = re.compile(
-    r"^/recheck(?:@\w+)?\s+(\d+)(?:\s+(\d+))?\s*$",
-    re.IGNORECASE,
 )
 def extract_ask_text(message: dict) -> str:
     """Build request text from reply + text after ``/ask``."""
@@ -159,197 +138,6 @@ def _format_due_at(dt: datetime) -> str:
         tz = UTC
     local = dt.astimezone(tz) if dt.tzinfo else dt.replace(tzinfo=UTC).astimezone(tz)
     return local.strftime("%Y-%m-%d %H:%M %Z")
-
-
-async def _run_bargain(
-    session: AsyncSession,
-    *,
-    chat_id: int,
-    employee_id: int,
-    is_private_chat: bool,
-    telegram: TelegramClientProtocol,
-    request_id: int,
-    target_price: Decimal,
-    supplier_id: int | None = None,
-) -> str:
-    request = await load_request_for_employee(
-        session,
-        request_id=request_id,
-        employee_id=employee_id,
-        chat_id=chat_id,
-        is_private_chat=is_private_chat,
-    )
-    if request is None:
-        await telegram.send_message(
-            chat_id,
-            render_template("request_not_found", request_id=request_id),
-        )
-        return "ok"
-
-    try:
-        outbound = await start_bargain(
-            session,
-            request_id=request_id,
-            target_price=target_price,
-            telegram=telegram,
-            supplier_id=supplier_id,
-        )
-    except RequestNotFoundError:
-        await telegram.send_message(
-            chat_id,
-            render_template("request_not_found", request_id=request_id),
-        )
-        return "ok"
-    except BargainStatusError:
-        status = request.status.value
-        await telegram.send_message(
-            chat_id,
-            render_template(
-                "bargain_not_allowed",
-                request_id=request_id,
-                status=status,
-            ),
-        )
-        return "ok"
-    except NoEligibleQuoteError:
-        await telegram.send_message(
-            chat_id,
-            render_template("bargain_no_quote", request_id=request_id),
-        )
-        return "ok"
-    except SupplierNotFoundError:
-        await telegram.send_message(
-            chat_id,
-            render_template(
-                "supplier_not_found",
-                supplier_id=supplier_id if supplier_id is not None else 0,
-            ),
-        )
-        return "ok"
-    except SupplierUnavailableError:
-        await telegram.send_message(
-            chat_id,
-            render_template(
-                "bargain_supplier_unavailable",
-                request_id=request_id,
-            ),
-        )
-        return "ok"
-
-    supplier = await session.get(Supplier, outbound.supplier_id)
-    await telegram.send_message(
-        chat_id,
-        render_template(
-            "bargain_sent",
-            request_id=request_id,
-            target_price=target_price,
-            supplier_name=supplier.name if supplier else None,
-            supplier_id=outbound.supplier_id,
-        ),
-    )
-    return "ok"
-
-
-async def _run_recheck(
-    session: AsyncSession,
-    *,
-    chat_id: int,
-    employee_id: int,
-    is_private_chat: bool,
-    telegram: TelegramClientProtocol,
-    request_id: int,
-    hours: int = RECHECK_HOURS_DEFAULT,
-) -> str:
-    request = await load_request_for_employee(
-        session,
-        request_id=request_id,
-        employee_id=employee_id,
-        chat_id=chat_id,
-        is_private_chat=is_private_chat,
-    )
-    if request is None:
-        await telegram.send_message(
-            chat_id,
-            render_template("request_not_found", request_id=request_id),
-        )
-        return "ok"
-
-    try:
-        request = await schedule_recheck(
-            session,
-            request_id=request_id,
-            hours=hours,
-        )
-    except RequestNotFoundError:
-        await telegram.send_message(
-            chat_id,
-            render_template("request_not_found", request_id=request_id),
-        )
-        return "ok"
-    except RequestNotOpenError:
-        await telegram.send_message(
-            chat_id,
-            render_template("request_not_open", request_id=request_id),
-        )
-        return "ok"
-    except InvalidRecheckHoursError:
-        await telegram.send_message(
-            chat_id,
-            render_template(
-                "recheck_invalid_hours",
-                min_hours=RECHECK_HOURS_MIN,
-                max_hours=RECHECK_HOURS_MAX,
-            ),
-        )
-        return "ok"
-
-    due_text = _format_due_at(request.recheck_at) if request.recheck_at else "—"
-    await telegram.send_message(
-        chat_id,
-        render_template(
-            "recheck_scheduled",
-            request_id=request_id,
-            hours=hours,
-            due_at=due_text,
-        ),
-    )
-    return "ok"
-
-
-async def _handle_bargain(
-    session: AsyncSession,
-    message: dict,
-    *,
-    chat_id: int,
-    employee_id: int,
-    is_private_chat: bool,
-    telegram: TelegramClientProtocol,
-) -> str:
-    if not get_settings().supplier_rfq_enabled:
-        await telegram.send_message(chat_id, render_template("rfq_disabled"))
-        return "ok"
-    text = _message_text(message)
-    match = _BARGAIN_COMMAND_RE.match(text)
-    if not match:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
-        return "ok"
-
-    request_id = int(match.group(1))
-    target_price = _parse_decimal_token(match.group(2))
-    if target_price is None:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
-        return "ok"
-    supplier_id = int(match.group(3)) if match.group(3) else None
-    return await _run_bargain(
-        session,
-        chat_id=chat_id,
-        employee_id=employee_id,
-        is_private_chat=is_private_chat,
-        telegram=telegram,
-        request_id=request_id,
-        target_price=target_price,
-        supplier_id=supplier_id,
-    )
 
 
 async def _run_cheaper(
@@ -448,37 +236,6 @@ async def _handle_cheaper(
     )
 
 
-async def _handle_recheck(
-    session: AsyncSession,
-    message: dict,
-    *,
-    chat_id: int,
-    employee_id: int,
-    is_private_chat: bool,
-    telegram: TelegramClientProtocol,
-) -> str:
-    if not get_settings().supplier_rfq_enabled:
-        await telegram.send_message(chat_id, render_template("rfq_disabled"))
-        return "ok"
-    text = _message_text(message)
-    match = _RECHECK_COMMAND_RE.match(text)
-    if not match:
-        await telegram.send_message(chat_id, render_template("invalid_command"))
-        return "ok"
-
-    request_id = int(match.group(1))
-    hours = int(match.group(2)) if match.group(2) else RECHECK_HOURS_DEFAULT
-    return await _run_recheck(
-        session,
-        chat_id=chat_id,
-        employee_id=employee_id,
-        is_private_chat=is_private_chat,
-        telegram=telegram,
-        request_id=request_id,
-        hours=hours,
-    )
-
-
 async def _handle_nl_command(
     session: AsyncSession,
     message: dict,
@@ -495,10 +252,7 @@ async def _handle_nl_command(
     if parsed is None:
         return "ignored"
 
-    if (
-        parsed.intent in ("bargain", "recheck")
-        and not get_settings().supplier_rfq_enabled
-    ):
+    if parsed.intent in ("bargain", "recheck"):
         await telegram.send_message(chat_id, render_template("rfq_disabled"))
         return "ok"
 
@@ -520,25 +274,6 @@ async def _handle_nl_command(
             final_price=parsed.price,
         )
 
-    if parsed.request_id is None:
-        return "ignored"
-
-    if parsed.intent == "recheck":
-        hours = (
-            parsed.hours
-            if parsed.hours is not None
-            else RECHECK_HOURS_DEFAULT
-        )
-        return await _run_recheck(
-            session,
-            chat_id=chat_id,
-            employee_id=employee_id,
-            is_private_chat=is_private_chat,
-            telegram=telegram,
-            request_id=parsed.request_id,
-            hours=hours,
-        )
-
     if parsed.intent == "cheaper":
         if parsed.request_id is None:
             return "ignored"
@@ -554,22 +289,7 @@ async def _handle_nl_command(
             request_id=parsed.request_id,
         )
 
-    if parsed.target_price is None:
-        await telegram.send_message(
-            chat_id,
-            render_template("bargain_need_price"),
-        )
-        return "ok"
-
-    return await _run_bargain(
-        session,
-        chat_id=chat_id,
-        employee_id=employee_id,
-        is_private_chat=is_private_chat,
-        telegram=telegram,
-        request_id=parsed.request_id,
-        target_price=parsed.target_price,
-    )
+    return "ignored"
 
 
 async def _handle_setprice(
@@ -988,25 +708,11 @@ async def handle_employee_message(
             telegram=telegram,
         )
 
-    if text.startswith("/bargain"):
-        return await _handle_bargain(
-            session,
-            message,
-            chat_id=int(chat_id),
-            employee_id=employee.id,
-            is_private_chat=is_private_chat,
-            telegram=telegram,
+    if text.startswith("/bargain") or text.startswith("/recheck"):
+        await telegram.send_message(
+            int(chat_id), render_template("rfq_disabled")
         )
-
-    if text.startswith("/recheck"):
-        return await _handle_recheck(
-            session,
-            message,
-            chat_id=int(chat_id),
-            employee_id=employee.id,
-            is_private_chat=is_private_chat,
-            telegram=telegram,
-        )
+        return "ok"
 
     if text.startswith("/status"):
         return await _handle_status(

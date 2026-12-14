@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
-from app.db.models import Quote, QuoteSource, Request, RequestStatus
+from app.db.models import Quote, QuotePriceEvent, QuoteSource, Request, RequestStatus
 from app.services.markup_service import apply_markup, load_rules
 
 
@@ -256,3 +256,29 @@ async def _maybe_transition_to_priced(session: AsyncSession, request_id: int) ->
     if has_priced_quote:
         request.status = RequestStatus.priced
         await session.flush()
+
+
+async def record_quote_correction(
+    session: AsyncSession,
+    *,
+    quote_id: int,
+    old_price: Decimal,
+    new_price: Decimal,
+    message_in_id: int,
+    reason: str,
+) -> None:
+    quote = await session.get(Quote, quote_id)
+    if quote is None:
+        return
+    quote.price_initial = new_price
+    session.add(
+        QuotePriceEvent(
+            quote_id=quote_id,
+            old_price=old_price,
+            new_price=new_price,
+            message_in_id=message_in_id,
+            reason=reason,
+        )
+    )
+    await _apply_markup_from_request(session, quote, quote.request_id)
+    await session.flush()

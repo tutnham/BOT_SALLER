@@ -541,15 +541,22 @@ async def process_channel_publish(session: AsyncSession, task: ParserTask, clien
     task.result_message_id = int(message_id) if message_id else None
 
 
-async def _claim_next_task_id() -> int | None:
+_CLAIM_BATCH = 10
+
+
+async def _claim_task_ids() -> list[int]:
     factory = get_session_factory()
     async with factory() as session:
-        task = await claim_next_task(session)
-        if task is None:
-            return None
-        task_id = task.id
+        claimed: list[int] = []
+        for _ in range(_CLAIM_BATCH):
+            task = await claim_next_task(session)
+            if task is None:
+                break
+            claimed.append(int(task.id))
+        if not claimed:
+            return []
         await session.commit()
-        return task_id
+        return claimed
 
 
 async def _process_claimed_task(task_id: int, client: Any) -> None:
@@ -603,34 +610,37 @@ async def _recover_crashed_task(task_id: int, error: str) -> None:
 async def run_task_poll_loop(client: Any) -> None:
     """Claim and process parser_tasks using the shared MTProto client."""
     settings = get_settings()
+    iteration = 0
     while True:
         try:
-            factory = get_session_factory()
-            async with factory() as session:
-                reclaimed = await reclaim_stale_processing(session)
-                if reclaimed:
-                    logger.warning("Reclaimed {} stale processing tasks", reclaimed)
-                skipped = await skip_supplier_price_media_downloads(session)
-                if skipped:
-                    logger.info("Skipped {} price-channel media downloads", skipped)
-                await session.commit()
-            task_id = await _claim_next_task_id()
+            if iteration % 30 == 0:
+                factory = get_session_factory()
+                async with factory() as session:
+                    reclaimed = await reclaim_stale_processing(session)
+                    if reclaimed:
+                        logger.warning("Reclaimed {} stale processing tasks", reclaimed)
+                    skipped = await skip_supplier_price_media_downloads(session)
+                    if skipped:
+                        logger.info("Skipped {} price-channel media downloads", skipped)
+                    await session.commit()
+            task_ids = await _claim_task_ids()
         except Exception:
             logger.exception("Task poll failed before processing")
             await asyncio.sleep(settings.task_poll_interval_seconds)
+            iteration += 1
             continue
-        if task_id is None:
+        iteration += 1
+        if not task_ids:
             await asyncio.sleep(settings.task_poll_interval_seconds)
             continue
-        try:
-            await _process_claimed_task(task_id, client)
-        except Exception as exc:
-            # Ошибка одного обработчика не должна убивать весь воркер:
-            # иначе каналы навсегда остаются pending при живом heartbeat.
-            logger.exception("Task {} crashed the processor", task_id)
-            await _recover_crashed_task(
-                task_id, f"processor_crash:{type(exc).__name__}:{exc}"
-            )
+        for task_id in task_ids:
+            try:
+                await _process_claimed_task(task_id, client)
+            except Exception as exc:
+                logger.exception("Task {} crashed the processor", task_id)
+                await _recover_crashed_task(
+                    task_id, f"processor_crash:{type(exc).__name__}:{exc}"
+                )
 
 
 def main() -> None:

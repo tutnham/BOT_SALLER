@@ -148,9 +148,9 @@ async def _reload_loop(
             if new_ids == last_ids:
                 continue
             logger.info("Reloading listener channel filter channels={}", sorted(new_ids))
-            for old_handler in handlers:
+            for old_handler in list(handlers):
                 client.remove_handler(old_handler)
-            handlers = _build_handlers(list(new_ids))
+            handlers[:] = _build_handlers(list(new_ids))
             for new_handler in handlers:
                 client.add_handler(new_handler)
             last_ids = new_ids

@@ -159,6 +159,19 @@ def fields_from_price_row(row: dict[str, Any], title: str) -> dict[str, str]:
     return fields
 
 
+async def replace_draft_items(
+    session: AsyncSession,
+    draft_id: int,
+    aggregated: list[dict[str, Any]],
+    draft_items: list[dict[str, Any]],
+) -> None:
+    """Перезаписать строки каталога существующего черновика (пересборка дня)."""
+    from sqlalchemy import delete
+
+    await session.execute(delete(PriceListItem).where(PriceListItem.draft_id == draft_id))
+    await insert_draft_items(session, draft_id, aggregated, draft_items)
+
+
 async def insert_draft_items(
     session: AsyncSession,
     draft_id: int,

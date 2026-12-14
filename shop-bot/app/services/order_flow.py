@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 
 from loguru import logger
@@ -22,6 +23,7 @@ from app.services.orders import (
     retry_keyboard,
     status_keyboard,
 )
+from app.db.session import get_session_factory
 from app.telegram.client import TelegramClient, TelegramSendError
 
 
@@ -240,12 +242,27 @@ async def place_order(
             owners_chat_id=owners_chat_id,
         )
     await session.refresh(order)
-    await deliver_staff_card(
-        session,
-        telegram,
-        order,
-        staff_chat_id=staff_chat_id,
-        owners_chat_id=owners_chat_id,
-    )
-    await deliver_customer_card(session, telegram, order, owners_chat_id=owners_chat_id)
+    order_id = int(order.id)
+
+    async def _deliver_in_background() -> None:
+        factory = get_session_factory()
+        async with factory() as bg_session:
+            persisted = await bg_session.get(ShopOrder, order_id)
+            if persisted is None:
+                return
+            await deliver_staff_card(
+                bg_session,
+                telegram,
+                persisted,
+                staff_chat_id=staff_chat_id,
+                owners_chat_id=owners_chat_id,
+            )
+            await deliver_customer_card(
+                bg_session,
+                telegram,
+                persisted,
+                owners_chat_id=owners_chat_id,
+            )
+
+    asyncio.create_task(_deliver_in_background())
     return order, True

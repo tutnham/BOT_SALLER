@@ -67,7 +67,7 @@ async def test_jobs_reject_telegram_secret_token(
     webhook_client: AsyncClient,
 ) -> None:
     resp = await webhook_client.post(
-        "/jobs/recheck-due",
+        "/jobs/morning-price",
         json={},
         headers={"X-Telegram-Bot-Api-Secret-Token": TELEGRAM_WEBHOOK_SECRET_TOKEN},
     )

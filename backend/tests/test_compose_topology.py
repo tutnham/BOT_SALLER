@@ -20,7 +20,7 @@ def test_dedicated_scheduler_command() -> None:
     assert "backend-scheduler:" in text
     scheduler_block = text.split("backend-scheduler:")[1].split("networks:")[0]
     assert 'python", "-m", "app.scheduler"' in scheduler_block.replace("\n", " ")
-    assert 'SCHEDULER_ENABLED: "false"' in scheduler_block
+    assert 'SCHEDULER_ENABLED: "true"' in scheduler_block
 
 
 def test_worker_scheduler_disabled() -> None:

@@ -157,13 +157,16 @@ async def _daily_source_quote_eligible(
     """The projection is reusable only while its source quote stays eligible today."""
     if row.source_quote_id is None:
         return False
-    quote = await session.get(Quote, row.source_quote_id)
-    if quote is None:
+    joined = await session.execute(
+        select(Quote, Request, Supplier)
+        .join(Request, Request.id == Quote.request_id)
+        .join(Supplier, Supplier.id == Quote.supplier_id)
+        .where(Quote.id == row.source_quote_id)
+    )
+    row_tuple = joined.one_or_none()
+    if row_tuple is None:
         return False
-    request = await session.get(Request, quote.request_id)
-    supplier = await session.get(Supplier, quote.supplier_id)
-    if request is None or supplier is None:
-        return False
+    quote, request, supplier = row_tuple
 
     settings = get_settings()
     day_start, next_day_start = get_business_day_bounds(now, settings.tz)

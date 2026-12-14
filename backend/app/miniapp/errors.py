@@ -11,11 +11,9 @@ from fastapi import HTTPException
 from app.miniapp.labels import UI_TEXTS
 from app.services import (
     admin_service,
-    bargain_service,
     batch_request_service,
     dlq_service,
     publish_channel_service,
-    recheck_service,
 )
 from app.services import deal_service as deal
 from app.templates.messages_ru import render_template
@@ -55,16 +53,6 @@ def service_errors(
         raise _http(404, "supplier_not_found", supplier_id=supplier_id) from exc
     except admin_service.EmployeeNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Сотрудник не найден") from exc
-    except bargain_service.BargainStatusError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except bargain_service.NoEligibleQuoteError as exc:
-        raise _http(409, "bargain_no_quote", request_id=request_id) from exc
-    except bargain_service.SupplierUnavailableError as exc:
-        raise HTTPException(
-            status_code=409, detail="Поставщик сейчас недоступен для отправки."
-        ) from exc
-    except recheck_service.InvalidRecheckHoursError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except batch_request_service.BatchVersionConflictError as exc:
         raise HTTPException(status_code=409, detail="Данные устарели. Обновите карточку.") from exc
     except batch_request_service.BatchNotEditableError as exc:

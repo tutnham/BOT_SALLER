@@ -16,7 +16,6 @@ from app.jobs import (
     run_llm_billing_reminder,
     run_morning_price,
     run_price_sync_job,
-    run_recheck_due,
     run_supplier_bot_sync,
 )
 from app.telegram.client import TelegramClientProtocol, get_telegram_client
@@ -119,18 +118,6 @@ async def price_sync_job(
 ) -> JobResult:
     """Cron entry for periodic price channel sync (§9.5.1). Always 200 when handled."""
     return await _run_locked(session, "price-sync", run_price_sync_job)
-
-
-@router.post("/recheck-due", dependencies=[Depends(verify_webhook_secret)])
-async def recheck_due_job(
-    session: AsyncSession = Depends(get_db),
-) -> JobResult:
-    """Cron entry for §9.4 recheck poller. Always 200 when handled."""
-    return await _run_locked(
-        session,
-        "recheck-due",
-        run_recheck_due,
-    )
 
 
 @router.post("/llm-billing-reminder", dependencies=[Depends(verify_webhook_secret)])

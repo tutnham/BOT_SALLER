@@ -511,6 +511,10 @@ def test_staff_send_failure_alerts_then_retries_once(tmp_path: Path) -> None:
                 staff_chat_id=settings.shop_staff_chat_id,
                 owners_chat_id=settings.shop_owners_chat_id,
             )
+            for _ in range(30):
+                if any(item["chat_id"] == 42 for item in fake.sent):
+                    break
+                await asyncio.sleep(0.01)
             assert created is True
             assert order.staff_message_id is None
             customer = [item for item in fake.sent if item["chat_id"] == 42]

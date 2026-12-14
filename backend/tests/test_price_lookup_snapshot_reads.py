@@ -18,8 +18,12 @@ from tests.test_channel_sku_price_projection import KEY_15
 
 @pytest.fixture(autouse=True)
 async def _isolate_drafts(db_session: AsyncSession) -> None:
+    from app.services.approved_price_list_cache import invalidate_approved_price_list_cache
+
+    invalidate_approved_price_list_cache()
     await db_session.execute(delete(PriceListDraft))
     await db_session.flush()
+    invalidate_approved_price_list_cache()
 
 
 @pytest.mark.asyncio
@@ -42,7 +46,7 @@ async def test_repeated_lookup_without_snapshot_refetches_draft(
         await lookup_approved_price_list(
             db_session, canonical_sku_key=KEY_15 or ""
         )
-    assert calls["n"] == 20
+    assert calls["n"] == 1
 
 
 @pytest.mark.asyncio

@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     retention_inbox_days: int = 30
     retention_outbox_days: int = 30
     retention_parse_cache_days: int = 14
+    price_draft_retention_days: int = 7
+    retention_job_runs_days: int = 30
     retention_batch_size: int = 500
 
     # Morning price (Phase 4)

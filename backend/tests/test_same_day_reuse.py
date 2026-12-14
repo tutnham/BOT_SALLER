@@ -127,7 +127,7 @@ def _client_price_messages(telegram: MockTelegramClient, chat_id: int) -> list[s
 
 
 @pytest.mark.asyncio
-async def test_single_ask_sends_rfq_even_when_today_price_exists(
+async def test_single_ask_does_not_broadcast_supplier_rfq(
     db_session: AsyncSession,
     seed_employee,
     seed_suppliers: list[Supplier],
@@ -146,13 +146,9 @@ async def test_single_ask_sends_rfq_even_when_today_price_exists(
     )
     request = outcome.requests[0]
     assert request.canonical_sku_key == build_canonical_sku_key(parse_batch_line(LINE))
-    assert outcome.sent_count >= 1
-    assert request.price_state != RequestPriceState.known_today
+    assert outcome.sent_count == 0
+    assert request.price_state != RequestPriceState.published
     assert _client_price_messages(telegram, NEW_GROUP) == []
-    cloned = await db_session.scalar(
-        select(Quote).where(Quote.request_id == request.id, Quote.supplier_id == seed_suppliers[0].id)
-    )
-    assert cloned is None
 
 
 @pytest.mark.asyncio
@@ -179,7 +175,7 @@ async def test_single_ask_does_not_enqueue_cached_client_price(
         telegram=telegram,
     )
     request = outcome.requests[0]
-    assert outcome.sent_count >= 1
+    assert outcome.sent_count == 0
     assert request.price_state != RequestPriceState.published
     rows = (
         await db_session.scalars(
@@ -217,8 +213,8 @@ async def test_yesterday_price_sends_rfq_not_client_price(
         telegram=telegram,
     )
     request = outcome.requests[0]
-    assert outcome.sent_count >= 1
-    assert request.price_state != RequestPriceState.known_today
+    assert outcome.sent_count == 0
+    assert request.price_state != RequestPriceState.published
     outbox = await db_session.scalar(
         select(TelegramOutbox).where(
             TelegramOutbox.request_id == request.id,
@@ -249,12 +245,12 @@ async def test_higher_qty_than_remembered_quote_sends_rfq(
     )
     request = outcome.requests[0]
     assert request.canonical_sku_key == SKU
-    assert outcome.sent_count >= 1
+    assert outcome.sent_count == 0
     assert request.price_state != RequestPriceState.published
 
 
 @pytest.mark.asyncio
-async def test_publish_failure_falls_back_to_rfq(
+async def test_publish_failure_leaves_request_unpublished_without_rfq(
     db_session: AsyncSession,
     seed_employee,
     seed_suppliers: list[Supplier],
@@ -280,16 +276,13 @@ async def test_publish_failure_falls_back_to_rfq(
         telegram=telegram,
     )
     request = outcome.requests[0]
-    assert outcome.sent_count >= 1
-    assert request.price_state not in (
-        RequestPriceState.known_today,
-        RequestPriceState.published,
-    )
+    assert outcome.sent_count == 0
+    assert request.price_state != RequestPriceState.published
     assert _client_price_messages(telegram, NEW_GROUP) == []
 
 
 @pytest.mark.asyncio
-async def test_single_ask_without_today_price_sends_rfq(
+async def test_single_ask_without_today_price_stays_open_without_rfq(
     db_session: AsyncSession, seed_employee, seed_suppliers: list[Supplier], seed_markup_rules
 ) -> None:
     telegram = MockTelegramClient()
@@ -300,5 +293,5 @@ async def test_single_ask_without_today_price_sends_rfq(
         source_text=LINE,
         telegram=telegram,
     )
-    assert outcome.requests[0].price_state != RequestPriceState.known_today
-    assert outcome.sent_count >= 1
+    assert outcome.requests[0].price_state != RequestPriceState.published
+    assert outcome.sent_count == 0

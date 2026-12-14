@@ -84,9 +84,6 @@ def test_setup_scheduler_registers_expected_jobs() -> None:
     assert str(jobs["morning_price"].trigger) == (
         "cron[month='*', day='*', day_of_week='*', hour='11', minute='0']"
     )
-    assert str(jobs["recheck_due"].trigger) == (
-        "cron[month='*', day='*', day_of_week='*', hour='*', minute='*/15']"
-    )
     assert str(jobs["daily_report_day"].trigger) == (
         "cron[month='*', day='*', day_of_week='*', hour='21', minute='0']"
     )
@@ -103,7 +100,7 @@ def test_setup_scheduler_registers_expected_jobs() -> None:
         assert job.trigger.timezone == tz
 
     assert jobs["llm_billing_reminder"].misfire_grace_time == 3600
-    for job_id in ("morning_price", "recheck_due", "daily_report_day", "weekly_report"):
+    for job_id in ("morning_price", "daily_report_day", "weekly_report"):
         assert jobs[job_id].misfire_grace_time == 300
 
 
@@ -111,7 +108,6 @@ def test_job_specs_timeouts_and_alert_flags() -> None:
     specs = build_job_specs(get_settings())
     by_id = {spec.job_id: (spec.timeout_seconds, spec.alert_on_failure) for spec in specs}
     assert by_id["morning_price"] == (300.0, True)
-    assert by_id["recheck_due"] == (120.0, False)
     assert by_id["daily_report_day"] == (60.0, False)
     assert by_id["weekly_report"] == (60.0, False)
     assert by_id["llm_billing_reminder"] == (60.0, True)
@@ -178,7 +174,6 @@ async def test_run_guarded_alerts_after_rollback_failure(
 @pytest.mark.parametrize(
     "job_name,runner_name",
     [
-        ("recheck-due", "run_recheck_due"),
         ("daily-report-day", "run_daily_report"),
         ("weekly-report", "run_daily_report"),
     ],
@@ -233,23 +228,6 @@ async def test_job_llm_billing_reminder_alerts_on_failure(
     assert "llm-billing-reminder" in alert.await_args.args[0]
 
 
-@pytest.mark.asyncio
-async def test_job_recheck_due_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
-    session_factory = _DummySessionFactory()
-    telegram = _DummyTelegram()
-    runner = AsyncMock(return_value={"status": "ok"})
-    alert = AsyncMock()
-
-    monkeypatch.setattr(scheduler_mod, "get_scheduler_session_factory", lambda: session_factory)
-    monkeypatch.setattr(scheduler_mod, "get_telegram_client", lambda: telegram)
-    monkeypatch.setattr(scheduler_mod, "run_recheck_due", runner)
-    monkeypatch.setattr(scheduler_mod, "send_admin_alert", alert)
-    _patch_scheduler_job_lock(monkeypatch)
-
-    await scheduler_mod.job_recheck_due()
-
-    runner.assert_awaited_once()
-    assert alert.await_count == 0
 
 
 @pytest.mark.asyncio

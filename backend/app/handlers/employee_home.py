@@ -13,10 +13,8 @@ from app.db.models import (
     RequestPriceState,
 )
 from app.services import admin_service
-from app.services.bargain_service import start_bargain
 from app.services.deal_service import SupplierNotFoundError, create_deal
 from app.services.price_actor_service import resolve_manual_price_supplier
-from app.services.recheck_service import RECHECK_HOURS_DEFAULT, schedule_recheck
 from app.services.request_card_service import (
     format_published_price,
     load_published_selection,
@@ -359,17 +357,11 @@ async def handle_employee_callback(
         )
         return "ok"
 
-    if data.action == "req_recheck":
-        await run_request_recheck(
-            session, request_id=data.arg, chat_id=chat_id, telegram=telegram
-        )
-        return "ok"
-
-    if data.action == "req_bargain" and not get_settings().supplier_rfq_enabled:
+    if data.action in {"req_recheck", "req_bargain"}:
         await telegram.send_message(chat_id, render_template("rfq_disabled"))
         return "ok"
 
-    if data.action == "req_deal" and not get_settings().supplier_rfq_enabled:
+    if data.action == "req_deal":
         request = await session.get(Request, data.arg)
         if request is None:
             await telegram.send_message(
@@ -405,18 +397,6 @@ async def handle_employee_callback(
             chat_id=chat_id,
             request_id=data.arg,
             kind="req_deal",
-            employee_id=employee.id,
-            telegram=telegram,
-        )
-        return "ok"
-
-    if data.action == "req_bargain":
-        await begin_price_dialog(
-            session,
-            telegram_id=telegram_id,
-            chat_id=chat_id,
-            request_id=data.arg,
-            kind="req_bargain",
             employee_id=employee.id,
             telegram=telegram,
         )
@@ -810,22 +790,14 @@ async def _send_request_actions(
     )
     if notice:
         text = f"{notice}\n\n{text}"
-    if get_settings().supplier_rfq_enabled:
-        rows = [
-            [_emp_button("Перепроверка", "req_recheck", request.id, list_page)],
-            [_emp_button("Торг", "req_bargain", request.id, list_page)],
-            [_emp_button("Сделка", "req_deal", request.id, list_page)],
-            [_emp_button("Отменить заявку", "req_cancel", request.id, list_page)],
-        ]
-    else:
-        rows = [
-            [_emp_button("Проверить парсер", "req_parser", request.id, list_page)],
-            [
-                _emp_button("Найти цену в прайсе", "req_lookup", request.id, list_page),
-                _emp_button("Сделка", "req_deal", request.id, list_page),
-            ],
-            [_emp_button("Отменить заявку", "req_cancel", request.id, list_page)],
-        ]
+    rows = [
+        [_emp_button("Проверить парсер", "req_parser", request.id, list_page)],
+        [
+            _emp_button("Найти цену в прайсе", "req_lookup", request.id, list_page),
+            _emp_button("Сделка", "req_deal", request.id, list_page),
+        ],
+        [_emp_button("Отменить заявку", "req_cancel", request.id, list_page)],
+    ]
     rows.append(
         [
             _emp_button("◀ Назад", "menu_requests", page=list_page),
@@ -933,22 +905,7 @@ async def run_request_recheck(
     chat_id: int,
     telegram: TelegramClientProtocol,
 ) -> None:
-    if not get_settings().supplier_rfq_enabled:
-        await telegram.send_message(chat_id, render_template("rfq_disabled"))
-        return
-    updated = await schedule_recheck(
-        session, request_id=request_id, hours=RECHECK_HOURS_DEFAULT
-    )
-    due_at = updated.recheck_at.isoformat() if updated.recheck_at else "—"
-    await telegram.send_message(
-        chat_id,
-        render_template(
-            "recheck_scheduled",
-            request_id=request_id,
-            hours=RECHECK_HOURS_DEFAULT,
-            due_at=due_at,
-        ),
-    )
+    await telegram.send_message(chat_id, render_template("rfq_disabled"))
 
 
 async def _close_deal_from_selection(
@@ -1095,20 +1052,5 @@ async def _apply_price_text(
             ),
         )
         return True
-    await start_bargain(
-        session,
-        request_id=request_id,
-        target_price=price,
-        telegram=telegram,
-        supplier_id=supplier_id,
-    )
-    await telegram.send_message(
-        chat_id,
-        render_template(
-            "bargain_sent",
-            request_id=request_id,
-            target_price=price,
-            supplier_label=format_supplier_label(None, supplier_id),
-        ),
-    )
+    await telegram.send_message(chat_id, render_template("rfq_disabled"))
     return True
