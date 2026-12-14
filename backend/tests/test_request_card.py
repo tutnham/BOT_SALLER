@@ -8,8 +8,10 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    ParsedItem,
     Quote,
     QuoteSource,
+    RawPrice,
     Request,
     RequestPriceSelection,
     RequestStatus,
@@ -128,6 +130,56 @@ async def test_admin_detail_shows_published_purchase_source_and_sale(
     assert "От кого: Supplier One" in text
     assert "Цена продажи: 85000.00 ₽" in text
     assert "по закупу" in text
+
+
+@pytest.mark.asyncio
+async def test_admin_detail_names_price_bot_or_channel(
+    db_session: AsyncSession, seed_employee, seed_suppliers: list[Supplier]
+) -> None:
+    supplier = seed_suppliers[0]
+    supplier.price_channel_username = "всего поМногу"
+    request = await _request(db_session, seed_employee.id)
+    request.normalized_json = {"price_list_sku_key": "macbook neo 13|512GB|blush||"}
+    db_session.add(
+        RequestPriceSelection(
+            request_id=request.id,
+            status="published",
+            selected_supplier_id=supplier.id,
+            purchase_unit_price=Decimal("72000.00"),
+            client_unit_price=Decimal("73000.00"),
+            selection_version=1,
+        )
+    )
+    await db_session.flush()
+    detail = await render_admin_request_detail(
+        db_session, request, status_label="закрыта"
+    )
+    assert "От кого: @всего поМногу" in detail
+    assert "Supplier One" not in detail
+
+    raw = RawPrice(
+        supplier_id=supplier.id,
+        text="MacBook Neo 72000",
+        content_hash=f"bot-origin-{request.id}",
+        source="supplier_bot_feed",
+        source_kind="supplier_bot_feed",
+        source_key="vsegopomnogu_bot",
+    )
+    db_session.add(raw)
+    await db_session.flush()
+    db_session.add(
+        ParsedItem(
+            raw_price_id=raw.id,
+            sku_key="macbook neo 13|512GB|blush||",
+            price=Decimal("72000.00"),
+            currency="RUB",
+        )
+    )
+    await db_session.flush()
+    detail = await render_admin_request_detail(
+        db_session, request, status_label="закрыта"
+    )
+    assert "От кого: @vsegopomnogu_bot" in detail
 
 
 @pytest.mark.asyncio

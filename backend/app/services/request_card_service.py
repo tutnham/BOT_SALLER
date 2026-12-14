@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.models import (
+    ParsedItem,
     PriceSelectionStatus,
     Quote,
+    RawPrice,
     Request,
     RequestPriceSelection,
     RequestPriceState,
@@ -23,6 +25,7 @@ from app.telegram.keyboards import CallbackData, button, inline_keyboard
 from app.templates.messages_ru import format_supplier_label, render_template
 
 PAGE_SIZE = 5
+_BOT_PRICE_KINDS = ("supplier_bot_feed", "supplier_bot_business", "supplier_bot_click")
 
 _REJECT_LABELS = {
     "low_confidence": "низкая уверенность",
@@ -87,18 +90,61 @@ async def load_published_selection(
     )
 
 
+def _source_handle(value: str | None) -> str | None:
+    handle = str(value or "").strip()
+    if not handle:
+        return None
+    if not handle.startswith("@"):
+        handle = f"@{handle}"
+    return handle
+
+
+async def _published_origin_label(
+    session: AsyncSession,
+    request_id: int,
+    selection: RequestPriceSelection,
+    supplier: Supplier | None,
+) -> str:
+    """Бот, с которого взята цена, иначе канал этого поставщика."""
+    request = await session.get(Request, request_id)
+    sku = ""
+    if request is not None and isinstance(request.normalized_json, dict):
+        sku = str(request.normalized_json.get("price_list_sku_key") or "").strip()
+    if supplier is not None and sku and selection.purchase_unit_price is not None:
+        source_key = await session.scalar(
+            select(RawPrice.source_key)
+            .join(ParsedItem, ParsedItem.raw_price_id == RawPrice.id)
+            .where(
+                RawPrice.supplier_id == supplier.id,
+                RawPrice.source_kind.in_(_BOT_PRICE_KINDS),
+                ParsedItem.sku_key == sku,
+                ParsedItem.price == selection.purchase_unit_price,
+            )
+            .order_by(RawPrice.id.desc())
+            .limit(1)
+        )
+        handle = _source_handle(source_key)
+        if handle is not None:
+            return handle
+    if supplier is not None:
+        channel = _source_handle(supplier.price_channel_username)
+        if channel is not None:
+            return channel
+    return format_supplier_label(
+        supplier.name if supplier is not None else None,
+        selection.selected_supplier_id,
+    )
+
+
 async def format_published_price(session: AsyncSession, request_id: int) -> str | None:
-    """Закуп без наценки, поставщик и цена продажи из опубликованной цены."""
+    """Закуп без наценки, источник цены и цена продажи из опубликованной цены."""
     selection = await load_published_selection(session, request_id)
     if selection is None or selection.purchase_unit_price is None:
         return None
     supplier = None
     if selection.selected_supplier_id is not None:
         supplier = await session.get(Supplier, selection.selected_supplier_id)
-    label = format_supplier_label(
-        supplier.name if supplier is not None else None,
-        selection.selected_supplier_id,
-    )
+    label = await _published_origin_label(session, request_id, selection, supplier)
     sale = (
         f"{selection.client_unit_price} ₽"
         if selection.client_unit_price is not None

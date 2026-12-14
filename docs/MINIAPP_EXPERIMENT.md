@@ -173,7 +173,7 @@ Kill switch закрывает маршруты данных, но не стат
 ## 7. Транскрипт клиентских бесед
 
 Новая таблица `client_group_messages` (миграция `0037_client_group_messages`,
-head: `0041_client_group_closed_at`) — потому что в `messages_in`/`messages_out`
+тогда head был `0041_client_group_closed_at`; сейчас head `0042_price_list_items`) — потому что в `messages_in`/`messages_out`
 `supplier_id` `nullable=False`, а клиентская группа к ним не привязывается.
 Три миграции поверх — уже про сам экран: `0038_miniapp_submissions` (актор-скоуп
 дедуп создания заявок: двойной тап по «Создать» не плодит дубли),
@@ -419,7 +419,7 @@ rm -rf backend/app/miniapp backend/app/services/client_transcript_service.py \
 | `backend/app/main.py` | +3 | импорт `from app.miniapp.router import router as miniapp_router` и `app.include_router(miniapp_router)` |
 | `backend/app/config.py` | +5 | `miniapp_enabled`, `miniapp_url`, `miniapp_cookie_secure` |
 | `backend/app/db/models.py` | +99 | модели `ClientGroupMessage`, `ClientGroupAssignment`, `ClientGroupRead` (+ импорт в `__all__`, если был) |
-| `backend/app/db/revision.py` | ±1 | `EXPECTED_ALEMBIC_REVISION` обратно на `"0036_supplier_bot_inbox"` (сейчас `0040_client_group_reads`) |
+| `backend/app/db/revision.py` | ±1 | `EXPECTED_ALEMBIC_REVISION` обратно на `"0036_supplier_bot_inbox"` (сейчас `0042_price_list_items`) |
 | `backend/tests/test_migration_head_contract.py` | +3/−2 | expected head и позиция `0037`-`0040` в цепочке |
 | `backend/app/telegram/webhook_router.py` | +5 и далее | хук `record_client_group_message` + импорт; эфемерные ответы в группе — через `app/telegram/staff_send.StaffOnlyGroupClient` |
 | `backend/app/telegram/staff_send.py` | новый | `StaffOnlyGroupClient`, захват служебного `bot_text` для мини-аппа; при сносе мини-аппа файл оставить, если вебхук на него опирается |
@@ -674,8 +674,7 @@ head `0040_client_group_reads`, сид 17 заявок), ссылка `scripts/m
 переведены на `aria-pressed` (правило `.chip.on` заменено на `.chip[aria-pressed="true"]`),
 строка списка потеряла статусную метку, закрытие получило подтверждение через штатный
 `askConfirm` (новый ключ `confirm_chat_close`, осиротевший `chat_closed` удалён).
-Новый head-контракт `0041_client_group_closed_at` зашит в `EXPECTED_ALEMBIC_REVISION` и
-`test_migration_head_contract.py`.
+Head мини-аппа на том срезе был `0041_client_group_closed_at`. Сейчас `EXPECTED_ALEMBIC_REVISION` и `test_migration_head_contract.py` держат `0042_price_list_items` (каталог прайса, не экран бесед).
 
 Заплачено за это: +27 Б в `app.js` (подтверждение) и −74 Б в `styles.css` (правило на
 `aria-pressed` вместо класса), итог 98 234 из 98 304 — запас 70 байт. Тесты:
