@@ -604,12 +604,6 @@ async def _rebind_supplier(
     if supplier is None or not key:
         await telegram.send_message(chat_id, render_template("admin_bot_not_ready", reason="поставщик не найден"))
         return
-    taken = await session.scalar(
-        select(Supplier).where(Supplier.bot_source_key == key, Supplier.id != supplier.id)
-    )
-    if taken is not None:
-        await telegram.send_message(chat_id, render_template("admin_bot_taken"))
-        return
     try:
         remote = await parser_client.patch_bot_source(key, {"backend_supplier_id": supplier.id})
     except parser_client.ParserClientError as exc:

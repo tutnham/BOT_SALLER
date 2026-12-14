@@ -944,6 +944,17 @@ async def test_supplier_bot_card_deletes_the_feed(
     labels = [button["text"] for row in telegram.edited[-1][3]["inline_keyboard"] for button in row]
     assert "Сменить поставщика" in labels
 
+    other = await add_supplier(db_session, name="Другой", telegram_id=910112)
+    await db_session.flush()
+    rebound = await handle_bot_action(
+        db_session, telegram, 1, 42, "bot_bind_pick", ref_id, other.id, 10
+    )
+    assert rebound is True
+    assert patched["backend_supplier_id"] == other.id
+    assert supplier.bot_source_key is None
+    assert other.bot_source_key == "pricebot"
+    assert "другому поставщику" not in (telegram.sent[-1][1] if telegram.sent else "")
+
     deleted = await handle_bot_action(db_session, telegram, 1, 42, "bot_del_yes", ref_id, 0, 10)
     assert deleted is True
     assert patched["archive"] is True
