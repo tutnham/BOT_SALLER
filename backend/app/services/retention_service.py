@@ -19,8 +19,8 @@ from app.db.models import (
     WebhookInbox,
 )
 from app.services.audit_service import record_audit
-from app.services.retention_policy import retention_live_deletes_enabled
 from app.services.price_service import _APPROVED_DRAFT_STATUSES_LOOKUP
+from app.services.retention_policy import retention_live_deletes_enabled
 from app.telegram.client import TelegramClientProtocol
 
 
@@ -238,6 +238,14 @@ async def run_retention(
         except Exception as exc:
             logger.exception("retention delete batch failed")
             failures.append(str(exc))
+            await session.rollback()
+            deleted_inbox = 0
+            deleted_outbox = 0
+            deleted_cache = 0
+            deleted_drafts = 0
+            deleted_parsed = 0
+            deleted_raw = 0
+            deleted_job_runs = 0
 
     if failures and live_deletes and telegram is not None:
         from app.services.alert_service import notify_operators
@@ -274,6 +282,7 @@ async def run_retention(
             "failures": failures,
         },
     )
+    await session.commit()
     return {
         "dry_run": not live_deletes,
         "retention_dry_run": settings.retention_dry_run,

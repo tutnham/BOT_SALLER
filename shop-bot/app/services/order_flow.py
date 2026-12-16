@@ -26,6 +26,8 @@ from app.services.orders import (
 from app.db.session import get_session_factory
 from app.telegram.client import TelegramClient, TelegramSendError
 
+_background_tasks: set[asyncio.Task[None]] = set()
+
 
 async def _by_key(session: AsyncSession, tg_id: int, key: str) -> ShopOrder | None:
     return await session.scalar(
@@ -245,24 +247,35 @@ async def place_order(
     order_id = int(order.id)
 
     async def _deliver_in_background() -> None:
-        factory = get_session_factory()
-        async with factory() as bg_session:
-            persisted = await bg_session.get(ShopOrder, order_id)
-            if persisted is None:
-                return
-            await deliver_staff_card(
-                bg_session,
+        try:
+            factory = get_session_factory()
+            async with factory() as bg_session:
+                persisted = await bg_session.get(ShopOrder, order_id)
+                if persisted is None:
+                    return
+                await deliver_staff_card(
+                    bg_session,
+                    telegram,
+                    persisted,
+                    staff_chat_id=staff_chat_id,
+                    owners_chat_id=owners_chat_id,
+                )
+                await deliver_customer_card(
+                    bg_session,
+                    telegram,
+                    persisted,
+                    owners_chat_id=owners_chat_id,
+                )
+        except Exception:
+            logger.exception("order {} background delivery failed", order_id)
+            await _alert_owners(
                 telegram,
-                persisted,
-                staff_chat_id=staff_chat_id,
-                owners_chat_id=owners_chat_id,
-            )
-            await deliver_customer_card(
-                bg_session,
-                telegram,
-                persisted,
-                owners_chat_id=owners_chat_id,
+                owners_chat_id,
+                order_id,
+                "внутренняя ошибка доставки",
             )
 
-    asyncio.create_task(_deliver_in_background())
+    task = asyncio.create_task(_deliver_in_background())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
     return order, True

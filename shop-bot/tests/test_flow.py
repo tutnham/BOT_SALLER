@@ -524,7 +524,8 @@ def test_staff_send_failure_alerts_then_retries_once(tmp_path: Path) -> None:
                     owners_chat_id=settings.shop_owners_chat_id,
                 )
                 for _ in range(100):
-                    if any(item["chat_id"] == 42 for item in fake.sent):
+                    await session.refresh(order)
+                    if order.customer_message_id is not None:
                         break
                     await asyncio.sleep(0.01)
                 await session.refresh(order)
@@ -608,6 +609,20 @@ def test_same_draft_price_edit_updates_showcase(tmp_path: Path) -> None:
             assert product.price_min == Decimal("105000.00")
             assert product.variants[0]["supplier_id"] == "12"
             assert product.variants[0]["supplier_name"] == "BigOpt"
+
+            await session.execute(
+                text(
+                    "UPDATE price_list_items SET color = 'White', title = 'White 256' "
+                    "WHERE id = 1"
+                )
+            )
+            await session.commit()
+            third = await sync_catalog(session, fake, owners_chat_id=-1002)
+            assert third["applied"] == 1
+            await session.refresh(product)
+            assert product.variants[0]["color"] == "White"
+            assert product.variants[0]["title"] == "White 256"
+
             state = await session.get(ShopSyncState, 1)
             assert state is not None
             assert state.last_price_hash
@@ -706,6 +721,72 @@ def test_broken_owners_lookup_alerts(tmp_path: Path) -> None:
                 item["chat_id"] == -1002 and "Чтение owners сломалось" in item["text"]
                 for item in fake.sent
             )
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_background_delivery_exception_alerts_owners(tmp_path: Path) -> None:
+    url = "sqlite+aiosqlite:///" + (tmp_path / "bg_fail.db").as_posix()
+
+    async def run() -> None:
+        engine = _engine(url)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with factory() as session:
+            product = ShopProduct(
+                product_key="bgfail",
+                family="iphone",
+                generation="16",
+                variant="Pro",
+                storage="256",
+                title="iPhone 16 Pro 256",
+                price_min=Decimal("100000.00"),
+                sku_keys=["sku-black"],
+                variants=[{"sku_key": "sku-black", "price": "100000.00", "label": "Black"}],
+                image_file_id="file-1",
+                active=True,
+                published=True,
+            )
+            session.add(product)
+            await session.commit()
+            await session.refresh(product)
+            fake = FakeTelegram()
+            settings = get_settings()
+
+            async def boom(*args, **kwargs):
+                raise RuntimeError("delivery boom")
+
+            with (
+                patch("app.services.order_flow.get_session_factory", return_value=factory),
+                patch("app.services.order_flow.deliver_staff_card", side_effect=boom),
+            ):
+                order, created = await place_order(
+                    session,
+                    fake,
+                    identity=InitData(tg_id=77, auth_date=1, username="client"),
+                    idempotency_key="bg-fail-key",
+                    name="Анна",
+                    phone="+79990000000",
+                    comment="",
+                    lines=[OrderLineIn(int(product.id), "sku-black", 1)],
+                    staff_chat_id=settings.shop_staff_chat_id,
+                    owners_chat_id=settings.shop_owners_chat_id,
+                )
+                for _ in range(100):
+                    if any(item["chat_id"] == settings.shop_owners_chat_id for item in fake.sent):
+                        break
+                    await asyncio.sleep(0.01)
+            assert created is True
+            assert order.id is not None
+            alerts = [
+                item
+                for item in fake.sent
+                if item["chat_id"] == settings.shop_owners_chat_id
+            ]
+            assert len(alerts) == 1
+            assert "внутренняя ошибка доставки" in alerts[0]["text"]
         await engine.dispose()
 
     asyncio.run(run())

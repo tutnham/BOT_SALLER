@@ -10,9 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import AdminAuditLog, JobRun, TelegramOutbox, WebhookInbox
-from app.services.retention_policy import retention_live_deletes_enabled
 from app.db.revision import EXPECTED_ALEMBIC_REVISION
 from app.services.heartbeat_service import heartbeat_is_fresh, latest_heartbeat_at
+from app.services.retention_policy import retention_live_deletes_enabled
 
 
 def metrics_token_ok(presented: str | None) -> bool:
@@ -177,7 +177,8 @@ def retention_ops_snapshot() -> dict[str, object]:
     settings = get_settings()
     live = retention_live_deletes_enabled(settings)
     return {
-        "dry_run": settings.retention_dry_run,
+        "dry_run": not live,
+        "retention_dry_run": settings.retention_dry_run,
         "live_deletes": live,
         "scheduler_enabled": settings.scheduler_enabled,
         "inbox_days": settings.retention_inbox_days,

@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import get_settings
 from app.db.models import AdminAuditLog, ParseCache, TelegramOutbox, WebhookInbox
@@ -36,6 +37,8 @@ async def test_live_ready_and_metrics(client) -> None:
     assert "dead_inbox" in body
     assert "retention" in body
     assert body["retention"]["live_deletes"] is False
+    assert body["retention"]["dry_run"] is True
+    assert body["retention"]["retention_dry_run"] is True
 
     metrics = await client.get("/metrics")
     assert metrics.status_code == 401
@@ -294,3 +297,92 @@ async def test_retention_audit_lists_stale_cache_by_kind(db_session) -> None:
     ).scalars().first()
     assert row is not None
     assert row.new_state["cache_candidates_by_kind"].get("supplier_reply", 0) >= 1
+
+
+@pytest.mark.asyncio
+async def test_retention_persists_dry_run_and_live_delete(engine) -> None:
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    marker = 91004
+    settings = get_settings()
+    previous = {
+        "retention_dry_run": settings.retention_dry_run,
+        "scheduler_enabled": settings.scheduler_enabled,
+        "retention_outbox_days": settings.retention_outbox_days,
+        "retention_parse_cache_days": settings.retention_parse_cache_days,
+        "price_draft_retention_days": settings.price_draft_retention_days,
+        "retention_job_runs_days": settings.retention_job_runs_days,
+    }
+    async with factory() as session:
+        baseline_audit_id = await session.scalar(select(func.max(AdminAuditLog.id))) or 0
+
+    settings.retention_dry_run = True
+    settings.scheduler_enabled = True
+    settings.retention_outbox_days = 36500
+    settings.retention_parse_cache_days = 36500
+    settings.price_draft_retention_days = 36500
+    settings.retention_job_runs_days = 36500
+    try:
+        old = datetime.now(UTC) - timedelta(days=90)
+        async with factory() as session:
+            session.add(
+                WebhookInbox(
+                    tg_update_id=marker,
+                    payload={},
+                    status="done",
+                    processed_at=old,
+                    created_at=old,
+                )
+            )
+            await session.commit()
+            await run_retention(session)
+
+        async with factory() as fresh:
+            kept = await fresh.scalar(
+                select(WebhookInbox.id).where(WebhookInbox.tg_update_id == marker)
+            )
+            assert kept is not None
+            audit = await fresh.scalar(
+                select(AdminAuditLog)
+                .where(
+                    AdminAuditLog.action == "retention_run",
+                    AdminAuditLog.id > baseline_audit_id,
+                )
+                .order_by(AdminAuditLog.id.desc())
+            )
+            assert audit is not None
+            assert audit.new_state["dry_run"] is True
+            assert audit.new_state["live_deletes"] is False
+
+        settings.retention_dry_run = False
+        async with factory() as session:
+            await run_retention(session)
+
+        async with factory() as fresh:
+            deleted = await fresh.scalar(
+                select(WebhookInbox.id).where(WebhookInbox.tg_update_id == marker)
+            )
+            assert deleted is None
+            audit = await fresh.scalar(
+                select(AdminAuditLog)
+                .where(
+                    AdminAuditLog.action == "retention_run",
+                    AdminAuditLog.id > baseline_audit_id,
+                )
+                .order_by(AdminAuditLog.id.desc())
+            )
+            assert audit is not None
+            assert audit.new_state["dry_run"] is False
+            assert audit.new_state["live_deletes"] is True
+            assert audit.new_state["deleted_inbox"] >= 1
+    finally:
+        for name, value in previous.items():
+            setattr(settings, name, value)
+        async with factory() as cleanup:
+            await cleanup.execute(delete(WebhookInbox).where(WebhookInbox.tg_update_id == marker))
+            await cleanup.execute(
+                delete(AdminAuditLog).where(
+                    AdminAuditLog.action == "retention_run",
+                    AdminAuditLog.id > baseline_audit_id,
+                )
+            )
+            await cleanup.commit()

@@ -82,7 +82,7 @@ UNION `/posts`, удалён мёртвый код, миграция drop `parse
 1. `alembic upgrade head` (0045 / 0014), если ещё не накатано.
 2. `python -m scripts.block_f_preflight` на staging → `issues: []`.
 3. Coolify scheduler: `RETENTION_DRY_RUN=false`, Restart; web/worker **не** трогать.
-4. Три ночи мониторить `admin_audit_log` / алерты; `GET /health/details` → `retention.live_deletes=true` только на scheduler pod.
+4. Три ночи мониторить `admin_audit_log` / алерты. Факт live-запуска проверять в `/health/details` по `last_retention_run.live_deletes=true`. Поле `retention.live_deletes` относится к web-процессу и остаётся `false`.
 
 ---
 

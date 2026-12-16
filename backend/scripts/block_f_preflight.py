@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 
 from sqlalchemy import func, select, text
 
@@ -19,7 +18,6 @@ from app.db.revision import EXPECTED_ALEMBIC_REVISION
 from app.db.session import get_session_factory
 from app.services.retention_policy import retention_live_deletes_enabled
 
-
 _RFQ_TABLES = ("supplier_rfq_batches", "supplier_rfq_batch_items")
 
 
@@ -28,6 +26,20 @@ async def _main() -> int:
     factory = get_session_factory()
     issues: list[str] = []
     async with factory() as session:
+        dialect = session.get_bind().dialect.name
+        if dialect != "postgresql":
+            print(
+                json.dumps(
+                    {
+                        "dialect": dialect,
+                        "issues": [f"PostgreSQL required; got {dialect}"],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 1
+
         revision = (
             await session.execute(text("SELECT version_num FROM alembic_version"))
         ).scalar_one_or_none()

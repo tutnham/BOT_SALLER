@@ -4,7 +4,7 @@
 
 Задача `retention` в 03:30 по `TZ`. Пока `RETENTION_DRY_RUN=true`, она только считает строки и пишет это в `admin_audit_log`.
 
-Физическое удаление включается только если **одновременно** `SCHEDULER_ENABLED=true` (контейнер `backend-scheduler`) и `RETENTION_DRY_RUN=false`. На web/worker в `docker-compose.yml` зафиксировано `RETENTION_DRY_RUN=true`, чтобы общий `.env` случайно не включил delete на HTTP-процессе. В Coolify `RETENTION_DRY_RUN=false` выставляют **только** у приложения scheduler.
+Физическое удаление включается только если **одновременно** `SCHEDULER_ENABLED=true` (контейнер `backend-scheduler`) и `RETENTION_DRY_RUN=false`. На web/worker в `docker-compose.yml` зафиксировано `RETENTION_DRY_RUN=true`, чтобы общий `.env` случайно не включил delete на HTTP-процессе. В Coolify `RETENTION_DRY_RUN=false` выставляют **только** у приложения scheduler. У scheduler нет HTTP. `/health/details` на web показывает конфигурацию web-процесса. Факт запуска scheduler проверяют по `last_retention_run.live_deletes`.
 
 Когда live-режим активен, один запуск удаляет не больше `RETENTION_BATCH_SIZE` строк каждого вида:
 

@@ -82,13 +82,7 @@ def _row_hash(draft: ProductDraft) -> str:
 
 
 def catalog_hash(drafts: list[ProductDraft]) -> str:
-    parts: list[str] = []
-    for draft in sorted(drafts, key=lambda item: item.product_key):
-        for variant in sorted(draft.variants, key=lambda item: item.sku_key):
-            supplier = "" if variant.supplier_id is None else str(variant.supplier_id)
-            parts.append(
-                f"{draft.product_key}|{variant.sku_key}|{format(variant.price, 'f')}|{supplier}|{variant.supplier_name}"
-            )
+    parts = [_row_hash(draft) for draft in sorted(drafts, key=lambda item: item.product_key)]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
