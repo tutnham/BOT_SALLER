@@ -1,87 +1,94 @@
 # Промпт: что осталось после оптимизации (фазы 1–7)
 
-Используй как ТЗ для следующей сессии агента. Базовый план: `docs/OPTIMIZATION_PROMPT.md`. Alembic backend head: `0045_request_ai_decisions`. Блоки **A–C закрыты** (pytest backend зелёный, parser posts/0014, Jev `request_ai_decisions`). Следующий объём: **`docs/OPTIMIZATION_BLOCKS_DEF_PROMPT.md`** (D, E, F).
+Используй как ТЗ для следующей сессии агента. Базовый план: `docs/OPTIMIZATION_PROMPT.md`. Alembic backend head: `0045_request_ai_decisions`. Parser head: `0014_drop_parser_ai_results`. Детальный промт D–F: **`docs/OPTIMIZATION_BLOCKS_DEF_PROMPT.md`**.
+
+## Статус блоков
+
+| Блок | Приоритет | Статус |
+|------|-----------|--------|
+| **A** — backend pytest без RFQ | P0 | **Закрыт** (0 failed, допустимы `skip` `rfq_removed`) |
+| **B** — parser `/posts`, dead code, `parser_ai_results` | P1 | **Закрыт** |
+| **C** — Jev Choice+Noul, `request_ai_decisions` | P1 | **Закрыт** |
+| **D** — хвост RFQ в miniapp/UI | P2 | **Закрыт** (вариант A: флаг `supplier_rfq_enabled` остаётся в API; D.4 group ingest не делали) |
+| **E** — shop-bot / витрина | P1 | **Закрыт** в репо (`shop-bot` pytest 22 passed, ruff OK; стенд Coolify — вручную) |
+| **F** — ops после стабильности | P3 | **Подготовка** (чеклисты в `RETENTION.md`; prod `RETENTION_DRY_RUN=false` только после ≥7 дней и явного «да») |
 
 ## Контекст сделанного
 
 - Индексы `0043_hot_indexes`, кэш `approved_price_list_cache`, N+1 в channel/daily/report, ретеншн драфтов/`job_runs`, дедуп пересборки approved-драфта.
 - RFQ: сервисы/классификатор поставщика удалены, `recheck-due` снят, таблицы `supplier_rfq_*` drop в `0044`, модели ORM убраны.
-- Shop-bot: `row_hash`, family SQL, фоновая доставка заказов, early-exit синка; parser: batch claim, throttle reclaim/skip, индекс `edited_at`.
-- Jev SKU: `request_sku_jev_service` (эвристика `attrs_match_score`, shadow по `JEV_SHADOW_MODE`).
+- Shop-bot: `row_hash`, `catalog_hash` early-exit, family SQL, фоновая доставка заказов; parser: batch claim, UNION `/posts`, drop `parser_ai_results`.
+- Jev SKU заявок: Noul + Choice, `request_ai_decisions`, shadow report.
+- Miniapp (D): `rfqEnabled()` только из `flags.supplier_rfq_enabled`; фильтры заявок без RFQ-статусов; экран pending — `rfq_disabled`.
 - `docker-compose`: `backend-scheduler` с `SCHEDULER_ENABLED=true`.
 - Доки: `RETENTION.md`, `JEV_RUNBOOK.md`, `PRICE_PUBLICATION_RUNBOOK.md`, `OBSERVABILITY.md`.
 
 ## Обязательная приёмка перед продом
 
 1. **Тесты backend:** `cd backend && python -m pytest -q` → **0 failed** (допустимы `skip` с `rfq_removed`).
-2. **Миграции:** `alembic upgrade head` на staging Supabase до **`0045_request_ai_decisions`**; parser до **`0014_drop_parser_ai_results`**.
-3. **Coolify:** cron только в одном месте — `backend-scheduler`; web/worker с `SCHEDULER_ENABLED=false`, `SCHEDULER_EXPECTED=true` как в compose.
+2. **Тесты shop-bot:** `cd shop-bot && python -m pytest -q`.
+3. **Миграции:** `alembic upgrade head` на staging Supabase до **`0045_request_ai_decisions`**; parser до **`0014_drop_parser_ai_results`**.
+4. **Coolify:** cron только в одном месте — `backend-scheduler`; web/worker с `SCHEDULER_ENABLED=false`, `SCHEDULER_EXPECTED=true` как в compose.
 
 ---
 
-## Блок A — зелёные тесты (приоритет P0)
+## Блок A — зелёные тесты — **закрыт**
 
-Прогони кластеры по отдельности, чини ожидания под **без-RFQ** runtime и `price_list_items`:
-
-| Кластер | Файлы | Типичная причина |
-|--------|--------|------------------|
-| Прайс / approve | `test_price_draft_workflow.py`, `test_price_approval_buttons.py`, `test_price_delta.py`, `test_channel_price_callbacks.py` | цепочка `price_list_items` + approve/publish |
-| Lookup / cache | `test_price_lookup_snapshot_reads.py`, `test_price_list_instant_answer.py` | процессный кэш, изоляция между тестами |
-| Webhook ask | `test_webhook_ask.py`, `test_ask_normalize_request.py`, `test_first_price_publication.py` | ожидание `messages_out` RFQ → только прайс/парсер |
-| Miniapp | `test_miniapp_group_assignments.py`, `test_miniapp_menus.py`, `test_miniapp_labels_match_bot.py` | флейки БД или изменённые флаги UI |
-| Прочее | `test_quote_markup.py`, `test_channel_sku_price_projection.py`, `test_admin_menu.py`, `test_ask_channel_price_offer_confirm.py` | сверить с новым потоком цен |
-
-**Правило:** не восстанавливать RFQ inbound; тесты либо обновить, либо `skip` с причиной `rfq_removed`.
+См. коммит закрытия A–C. Кластеры прайс/cache/webhook/miniapp приведены к runtime без RFQ inbound.
 
 ---
 
-## Блок B — фаза 5 parser (не закрыто полностью)
+## Блок B — parser — **закрыт**
 
-1. **`GET /posts`:** фильтр `from_` по `post_date` **или** `edited_at` — вынести в UNION двух индексированных веток или двух запросов с merge (см. `tg-channel-parser/app/api/routers/posts.py`).
-2. **Мёртвый код:** удалить shim `run_realtime`/`task_worker.main`, лишние `Dockerfile.worker`/`Dockerfile.listener`, дубль `mtproto/backfill.py` если не в entrypoint, миграция drop `parser_ai_results` если таблица не используется.
-3. **Контракт:** если есть тест head parser — обновить revision.
+UNION `/posts`, удалён мёртвый код, миграция drop `parser_ai_results`.
 
 ---
 
-## Блок C — фаза 6 Jev SKU-binding (не закрыто полностью)
+## Блок C — Jev SKU-binding — **закрыт**
 
-Сейчас только эвристика в `request_sku_jev_service.py`.
-
-1. **Провайдер:** один batch Choice (option names = `sku_key`) + Noul «строка — запрос цены из списка?» на топ-N≤10 кандидатов; reuse `jev` client/breaker/decision-store.
-2. **Аудит:** таблица `request_ai_decisions` (не `supplier_ai_decisions`) — Alembic + запись в shadow.
-3. **Промоушен:** переписать `backend/scripts/jev_shadow_report.py` под заявки; auto только при ≥95% на ≥100 кейсах.
-4. **Интеграция:** вызов из `request_service` при пустом `sku_key` с записью shadow-решения.
+`request_ai_decisions`, `request_sku_jev_service`, truth-table тесты, `jev_shadow_report` по заявкам.
 
 ---
 
-## Блок D — продуктовый хвост RFQ (опционально)
+## Блок D — продуктовый хвост RFQ — **закрыт**
 
-- UI/miniapp: убрать или скрыть навигацию/лейблы, завязанные на `supplier_rfq_enabled` (`labels.py`, `app.js`, кнопки employee_home).
-- `config.py`: `supplier_rfq_enabled` и `supplier_bind_*` — удалить или оставить только для read-only флагов в API (согласовать с miniapp).
-- **Supplier group ingest:** если нужны котировки из групп поставщиков без RFQ — отдельный узкий ingest (regex + `quote_service`), не восстанавливать полный `supplier_messages`.
-
----
-
-## Блок E — shop-bot / витрина
-
-- Прогнать `shop-bot` tests после фоновой доставки.
-- На стенде: прокликать каталог с `family` в query, заказ, повторный sync без чтения items (early-exit).
+- **`backend/app/miniapp/web/app.js`:** `rfqEnabled()` без эвристики `nav.pending`; фильтр статусов заявок без `awaiting_answers` / `bargaining` / `needs_recheck` при выключенном RFQ; `bargain`/`recheck` → `rfq_disabled`.
+- **`labels.py` / API:** вариант A — `supplier_rfq_enabled` в `GET /me` (prod **false**).
+- **Supplier group ingest (D.4):** не реализовывать без отдельного запроса владельца.
 
 ---
 
-## Блок F — ops после недели стабильности
+## Блок E — shop-bot / витрина — **закрыт в репозитории**
 
-- Миграция `0044` уже в head; в проде убедиться, что backup не нужен для `supplier_rfq_*`.
-- `RETENTION_DRY_RUN=false` по `docs/RETENTION.md`.
-- Сверить `parse_cache` kinds `supplier_reply` — почистит retention после отсутствия RFQ.
+- pytest + ruff зелёные; исправлен `sync_catalog` (изменение цены в том же `draft_id` снова применяется по `catalog_hash`).
+- Тесты фоновой доставки заказов: единый `DATABASE_URL` в фикстуре + ожидание async-доставки.
+
+**Стендовый чеклист (оператор, Coolify):**
+
+1. Каталог: `family` в query → карточка (цвет, память, sim).
+2. Заказ → карточка в `SHOP_STAFF_CHAT_ID`; повтор `idempotency_key` не дублирует.
+3. Повторный sync того же драфта без смены хеша → `applied: 0`.
+4. Изменение `our_price` в прайсе → витрина обновилась после sync.
+5. `GET /ready` shop-bot — 200.
 
 ---
 
-## Команды для агента
+## Блок F — ops после недели стабильности — **только подготовка**
+
+Жёсткое условие prod: **≥7 дней** без инцидентов по ценам / outbox / `/ready` и явное «да» в чате.
+
+1. Staging/prod: `alembic upgrade head` (0045 / 0014), если ещё не накатано.
+2. `RETENTION_DRY_RUN=false` **только на `backend-scheduler`** — см. `docs/RETENTION.md`.
+3. `parse_cache` kind `supplier_reply`: **новых writer нет** после RFQ; retention чистит только исторические строки.
+4. Coolify: scheduler matrix как в compose / `СЕРВИСЫ.md`.
+5. Observability: `GET /ready`, `/metrics`, `jev_shadow_report` (auto-bind не включать без гейта).
+
+---
+
+## Команды для агента (если осталось только F в prod)
 
 ```
-Прочитай docs/OPTIMIZATION_PROMPT.md и docs/OPTIMIZATION_REMAINING.md.
-Сначала блок A: pytest -q, исправь все FAIL без возврата RFQ.
-Затем блоки B–C по порядку; каждый блок — отдельный коммит по команде владельца.
-Не push без явного запроса.
+Прочитай docs/RETENTION.md и docs/OBSERVABILITY.md.
+Проверь dry-run retention в admin_audit_log, согласуй с владельцем включение RETENTION_DRY_RUN=false.
+Не push и не менять prod env без явного запроса.
 ```

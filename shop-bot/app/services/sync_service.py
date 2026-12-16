@@ -303,23 +303,8 @@ async def sync_catalog(
 ) -> dict[str, int | None]:
     moment = now or datetime.now(UTC)
     state = await _state(session)
-    head = (await session.execute(_DRAFT_SQL)).mappings().first()
-    draft_id: int | None = int(head["id"]) if head is not None else None
     applied = 0
-    if (
-        draft_id is not None
-        and state.last_draft_id == draft_id
-        and state.last_price_hash
-    ):
-        requested = await notify_missing_photos(
-            session,
-            telegram,
-            owners_chat_id=owners_chat_id,
-            now=moment,
-            cooldown=cooldown or timedelta(hours=24),
-        )
-        await session.commit()
-        return {"draft_id": draft_id, "applied": 0, "photo_requests": requested}
+    draft_id: int | None = None
     loaded = await load_latest_approved(session)
     if loaded is not None:
         draft_id, drafts = loaded

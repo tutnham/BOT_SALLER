@@ -303,7 +303,13 @@ function activeItems(data) {
 }
 
 function rfqEnabled() {
-  return Boolean(state.me && ((state.me.flags && state.me.flags.supplier_rfq_enabled) || (state.me.nav || []).some((item) => item.key === "pending")));
+  return Boolean(state.me && state.me.flags && state.me.flags.supplier_rfq_enabled);
+}
+
+function requestStatusFilterKeys() {
+  const core = ["open", "all", "priced", "closed", "cancelled"];
+  if (!rfqEnabled()) return core;
+  return ["open", "all", "awaiting_answers", "priced", "bargaining", "needs_recheck", "closed", "cancelled"];
 }
 
 /* ariaName короткий: имя кнопки не раздуто. */
@@ -811,7 +817,7 @@ async function screenRequests(parts) {
   const data = await get("/requests?" + query);
   const search = h("input", { type: "search", class: "input", value: filters.q, placeholder: U("search_hint"), maxlength: 256 });
   search.addEventListener("input", () => { filters.q = search.value; });
-  const status = picker(["open", "all", "awaiting_answers", "priced", "bargaining", "needs_recheck", "closed", "cancelled"].map((key) => ({ value: key, label: U("status_" + key) })), filters.status);
+  const status = picker(requestStatusFilterKeys().map((key) => ({ value: key, label: U("status_" + key) })), filters.status);
   // Фильтры не являются несохранённой бизнес-формой.
   status.addEventListener("change", () => { filters.status = status.value; markClean(); page.offset = 0; render(); });
   const filterForm = h("form", { class: "filters", onSubmit: (event) => { event.preventDefault(); page.offset = 0; render(); } }, [
@@ -1020,6 +1026,10 @@ function purchaseForm(request, data, suppliers) {
 }
 
 async function requestAction(key, id) {
+  if ((key === "bargain" || key === "recheck") && !rfqEnabled()) {
+    notify(U("rfq_disabled"));
+    return;
+  }
   if (key === "cancel" && !(await askConfirm(U("confirm_cancel")))) return;
   const body = {};
   if (key === "deal") return go("/requests/" + id + "/deal");

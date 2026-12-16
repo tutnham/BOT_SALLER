@@ -3,6 +3,7 @@ import json
 import time
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import hashlib
 import hmac
@@ -18,7 +19,7 @@ from app.bot.handlers import handle_update
 from app.config import get_settings
 from app.db.base import Base
 from app.db.models import ShopProduct, ShopSyncState
-from app.db.session import get_db
+from app.db.session import dispose_engine, get_db, get_session_factory
 from app.main import app, create_app
 from app.services.order_flow import place_order, retry_undelivered_orders
 from app.services.orders import OrderLineIn
@@ -26,6 +27,14 @@ from app.services.sync_service import sync_catalog
 from tests.fakes import FakeTelegram
 
 TOKEN = "123456:TESTTOKEN"
+
+
+def _wait_for_sent(fake: FakeTelegram, predicate, attempts: int = 100) -> None:
+    for _ in range(attempts):
+        if predicate(fake.sent):
+            return
+        time.sleep(0.01)
+    raise AssertionError("timeout waiting for telegram send")
 
 
 def _init(connection) -> None:
@@ -135,11 +144,12 @@ def _sign(user_id: int = 42, username: str = "client") -> str:
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     url = "sqlite+aiosqlite:///" + (tmp_path / "shop.db").as_posix()
+    monkeypatch.setenv("DATABASE_URL", url)
     monkeypatch.setenv("MEDIA_DIR", str(tmp_path / "media"))
     get_settings.cache_clear()
+    asyncio.run(dispose_engine())
     asyncio.run(_prepare(url))
-    engine = _engine(url)
-    factory = async_sessionmaker(engine, expire_on_commit=False)
+    factory = get_session_factory()
     fake = FakeTelegram()
 
     async def override():
@@ -151,7 +161,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         app.state.telegram = fake
         yield test_client, fake
     app.dependency_overrides.clear()
-    asyncio.run(engine.dispose())
+    asyncio.run(dispose_engine())
 
 
 def test_webhook_secret_and_start(client) -> None:
@@ -190,6 +200,7 @@ def test_catalog_and_idempotent_order(client) -> None:
     assert first.status_code == 200
     assert first.json()["created"] is True
     assert first.json()["total"] == "200000.00"
+    _wait_for_sent(fake, lambda sent: any(row["chat_id"] == -1001 for row in sent))
     staff = [row for row in fake.sent if row["chat_id"] == -1001]
     assert len(staff) == 1
     assert "Анна" in staff[0]["text"]
@@ -499,22 +510,24 @@ def test_staff_send_failure_alerts_then_retries_once(tmp_path: Path) -> None:
             await session.refresh(product)
             fake = FakeTelegram(fail_chats={-1001})
             settings = get_settings()
-            order, created = await place_order(
-                session,
-                fake,
-                identity=InitData(tg_id=42, auth_date=1, username="client"),
-                idempotency_key="order-key-9",
-                name="Анна",
-                phone="+79990000000",
-                comment="",
-                lines=[OrderLineIn(int(product.id), "sku-black", 1)],
-                staff_chat_id=settings.shop_staff_chat_id,
-                owners_chat_id=settings.shop_owners_chat_id,
-            )
-            for _ in range(30):
-                if any(item["chat_id"] == 42 for item in fake.sent):
-                    break
-                await asyncio.sleep(0.01)
+            with patch("app.services.order_flow.get_session_factory", return_value=factory):
+                order, created = await place_order(
+                    session,
+                    fake,
+                    identity=InitData(tg_id=42, auth_date=1, username="client"),
+                    idempotency_key="order-key-9",
+                    name="Анна",
+                    phone="+79990000000",
+                    comment="",
+                    lines=[OrderLineIn(int(product.id), "sku-black", 1)],
+                    staff_chat_id=settings.shop_staff_chat_id,
+                    owners_chat_id=settings.shop_owners_chat_id,
+                )
+                for _ in range(100):
+                    if any(item["chat_id"] == 42 for item in fake.sent):
+                        break
+                    await asyncio.sleep(0.01)
+                await session.refresh(order)
             assert created is True
             assert order.staff_message_id is None
             customer = [item for item in fake.sent if item["chat_id"] == 42]
@@ -656,6 +669,7 @@ def test_foreign_idempotency_key_does_not_return_other_order(client) -> None:
     assert second.status_code == 200
     assert second.json()["created"] is True
     assert second.json()["id"] != first.json()["id"]
+    _wait_for_sent(fake, lambda sent: sum(1 for item in sent if item["chat_id"] == -1001) >= 2)
     cards = [item["text"] for item in fake.sent if item["chat_id"] == -1001]
     boris = next(card for card in cards if "Борис" in card)
     assert "+79990000001" not in boris

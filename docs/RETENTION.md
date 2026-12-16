@@ -16,6 +16,10 @@
 
 `pending`, `processing`, `dead`, `uncertain` и заявки, сделки, котировки, сообщения не удаляются. Финансовая история остаётся. Сбой удаления шлёт алерт оператору (`alert_on_failure=true` у джоба retention).
 
+### `parse_cache` после отключения RFQ
+
+Kind **`supplier_reply`** в runtime **больше не пишется** (inbound RFQ и `handle_reply` сняты). В таблице могут остаться только **исторические** строки до отключения RFQ. Ночной retention удаляет их по `RETENTION_PARSE_CACHE_DAYS` как обычный cache — это безопасно: повторный разбор возможен только там, где ещё есть живой writer (`price_list`, normalize заявки и т.д.). Перед `RETENTION_DRY_RUN=false` в prod сверить dry-run count по `parse_cache`; резкий скачок без роста inbox/outbox — ожидаем при первой ночи после недели стабильности.
+
 ## Включение в prod (C4)
 
 Дефолт `RETENTION_DRY_RUN=true` означает, что в проде `webhook_inbox`, `telegram_outbox` и `parse_cache` растут, пока ретеншн явно не включён. Порядок включения:
