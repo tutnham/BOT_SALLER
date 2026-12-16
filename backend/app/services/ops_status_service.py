@@ -9,7 +9,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import JobRun, TelegramOutbox, WebhookInbox
+from app.db.models import AdminAuditLog, JobRun, TelegramOutbox, WebhookInbox
+from app.services.retention_policy import retention_live_deletes_enabled
 from app.db.revision import EXPECTED_ALEMBIC_REVISION
 from app.services.heartbeat_service import heartbeat_is_fresh, latest_heartbeat_at
 
@@ -172,6 +173,46 @@ async def _oldest_outbox_age(session: AsyncSession, kind: str, now: datetime) ->
     return int((now - oldest).total_seconds())
 
 
+def retention_ops_snapshot() -> dict[str, object]:
+    settings = get_settings()
+    live = retention_live_deletes_enabled(settings)
+    return {
+        "dry_run": settings.retention_dry_run,
+        "live_deletes": live,
+        "scheduler_enabled": settings.scheduler_enabled,
+        "inbox_days": settings.retention_inbox_days,
+        "outbox_days": settings.retention_outbox_days,
+        "parse_cache_days": settings.retention_parse_cache_days,
+        "batch_size": settings.retention_batch_size,
+    }
+
+
+async def _latest_retention_audit(session: AsyncSession) -> dict[str, object] | None:
+    row = (
+        await session.execute(
+            select(AdminAuditLog)
+            .where(AdminAuditLog.action == "retention_run")
+            .order_by(AdminAuditLog.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is None or not isinstance(row.new_state, dict):
+        return None
+    state = row.new_state
+    return {
+        "created_at": row.created_at.isoformat(),
+        "dry_run": state.get("dry_run"),
+        "live_deletes": state.get("live_deletes"),
+        "inbox_candidates": state.get("inbox_candidates"),
+        "outbox_candidates": state.get("outbox_candidates"),
+        "cache_candidates": state.get("cache_candidates"),
+        "cache_candidates_by_kind": state.get("cache_candidates_by_kind"),
+        "deleted_inbox": state.get("deleted_inbox"),
+        "deleted_outbox": state.get("deleted_outbox"),
+        "deleted_cache": state.get("deleted_cache"),
+    }
+
+
 async def health_details(session: AsyncSession) -> dict[str, object]:
     ready, ready_body = await readiness(session)
     now = datetime.now(UTC)
@@ -266,4 +307,6 @@ async def health_details(session: AsyncSession) -> dict[str, object]:
         "commit_sha": get_settings().commit_sha,
         "llm": llm_configuration_snapshot(),
         "jev": _jev_details(),
+        "retention": retention_ops_snapshot(),
+        "last_retention_run": await _latest_retention_audit(session),
     }

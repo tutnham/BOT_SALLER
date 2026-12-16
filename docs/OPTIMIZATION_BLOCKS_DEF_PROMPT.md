@@ -11,7 +11,7 @@
 
 **Порядок:** D → E → F. Один блок — один коммит по команде владельца. **Push без явного запроса не делать.**
 
-**Статус исполнения (2026-12-16):** D и E закрыты в коде и тестах; F — только доки/чеклисты (`docs/OPTIMIZATION_REMAINING.md`, `docs/RETENTION.md`). D.4 (group ingest) не делали.
+**Статус исполнения (2026-12-16):** D, E и **F (код)** закрыты; в prod остаётся вручную `RETENTION_DRY_RUN=false` на scheduler после стабильности. D.4 (group ingest) не делали.
 
 ---
 
@@ -190,6 +190,33 @@ Webhook/cron jobs только на scheduler. Сверить с `docker-compose
 Затем блок E: shop-bot pytest + client-bot build; задокументируй стенд-чеклист.
 Блок F: только подготовка (доки, grep parse_cache, чеклист ops) пока владелец не подтвердил неделю стабильности.
 Один коммит на блок по команде. Push не делать.
+```
+
+---
+
+## Промт для код-ревью (D–F)
+
+Скопируй агенту/ревьюеру вместе с diff `2165b9e^..HEAD` (или `git log --oneline -5` + `git diff 4e08768..HEAD` если включать A–C отдельно; для **только D–F**: `git diff 4e08768..HEAD` минус parser/Jev из `4e08768`, либо `git show 2165b9e` + коммит F).
+
+```
+Ревью изменений блоков D, E, F оптимизации (после закрытия A–C в 4e08768).
+
+Контекст: CLAUDE.md, AGENTS.md, docs/RETENTION.md, shop-bot/README.md. RFQ inbound не восстанавливать.
+
+Области:
+- D: backend/app/miniapp/web/app.js (rfqEnabled, requestStatusFilterKeys, bargain/recheck), config_gate.py.
+- E: shop-bot/app/services/sync_service.py (catalog_hash / тот же draft_id), shop-bot/tests/test_flow.py (DATABASE_URL, async order delivery).
+- F: retention_policy.py, retention_service.py, ops_status_service (/health/details), scripts/block_f_preflight.py, docker-compose RETENTION_DRY_RUN pin.
+
+Чеклист ревью:
+1. Безопасность: live retention невозможен на web/worker даже при RETENTION_DRY_RUN=false в общем .env; нет утечки секретов в /health/details.
+2. Корректность: смена цены в price_list_items без смены draft_id снова попадает на витрину; фоновая доставка заказов shop-bot не читает чужую БД.
+3. Продукт: при supplier_rfq_enabled=false нет тупиковых экранов RFQ; статусы bargaining/recheck скрыты в фильтрах miniapp.
+4. Тесты: pytest backend test_ops_ready, test_compose_topology, test_miniapp_*; shop-bot pytest 22 passed — достаточно ли покрытие регрессий D–F.
+5. Ops: block_f_preflight.sql совместим с Postgres prod; preflight не даёт ложных issues на SQLite в dev (скрипт только для prod/staging).
+6. Доки согласованы с кодом (RETENTION, OPTIMIZATION_REMAINING, СЕРВИСЫ).
+
+Формат ответа: P0/P1/P2 findings с файлом и строкой; что ок отдельным списком; merge-ready да/нет.
 ```
 
 ---

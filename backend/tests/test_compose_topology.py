@@ -27,3 +27,12 @@ def test_worker_scheduler_disabled() -> None:
     text = COMPOSE.read_text(encoding="utf-8")
     worker_block = text.split("backend-worker:")[1].split("backend-scheduler:")[0]
     assert 'SCHEDULER_ENABLED: "false"' in worker_block
+    assert 'RETENTION_DRY_RUN: "true"' in worker_block
+
+
+def test_scheduler_controls_retention_live_flag() -> None:
+    text = COMPOSE.read_text(encoding="utf-8")
+    web_block = text.split("backend-worker:")[0]
+    scheduler_block = text.split("backend-scheduler:")[1].split("networks:")[0]
+    assert 'RETENTION_DRY_RUN: "true"' in web_block
+    assert "RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-true}" in scheduler_block

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.config import get_settings
-from app.db.models import AdminAuditLog, TelegramOutbox, WebhookInbox
+from app.db.models import AdminAuditLog, ParseCache, TelegramOutbox, WebhookInbox
 from app.services.dlq_service import ReplayNeedsConfirmation, replay_outbox
 from app.services.heartbeat_service import touch_heartbeat
 from app.services.ops_status_service import sanitize_error
@@ -32,7 +32,10 @@ async def test_live_ready_and_metrics(client) -> None:
         headers={"X-Internal-Token": "test-webhook-secret"},
     )
     assert details.status_code == 200
-    assert "dead_inbox" in details.json()
+    body = details.json()
+    assert "dead_inbox" in body
+    assert "retention" in body
+    assert body["retention"]["live_deletes"] is False
 
     metrics = await client.get("/metrics")
     assert metrics.status_code == 401
@@ -199,13 +202,17 @@ async def test_retention_dry_run_keeps_rows_and_live_delete_keeps_pending(db_ses
     await db_session.flush()
 
     settings = get_settings()
-    previous = settings.retention_dry_run
+    previous_dry = settings.retention_dry_run
+    previous_sched = settings.scheduler_enabled
     settings.retention_dry_run = True
+    settings.scheduler_enabled = False
     try:
         report = await run_retention(db_session)
     finally:
-        settings.retention_dry_run = previous
+        settings.retention_dry_run = previous_dry
+        settings.scheduler_enabled = previous_sched
     assert report["dry_run"] is True
+    assert report["live_deletes"] is False
     assert int(report["inbox_candidates"]) >= 1
     still_there = (
         await db_session.execute(select(WebhookInbox.id).where(WebhookInbox.tg_update_id == 91001))
@@ -213,10 +220,12 @@ async def test_retention_dry_run_keeps_rows_and_live_delete_keeps_pending(db_ses
     assert still_there is not None
 
     settings.retention_dry_run = False
+    settings.scheduler_enabled = True
     try:
         await run_retention(db_session)
     finally:
-        settings.retention_dry_run = previous
+        settings.retention_dry_run = previous_dry
+        settings.scheduler_enabled = previous_sched
     done_left = (
         await db_session.execute(select(WebhookInbox.id).where(WebhookInbox.tg_update_id == 91001))
     ).scalar_one_or_none()
@@ -225,3 +234,63 @@ async def test_retention_dry_run_keeps_rows_and_live_delete_keeps_pending(db_ses
     ).scalar_one_or_none()
     assert done_left is None
     assert pending_left is not None
+
+
+@pytest.mark.asyncio
+async def test_retention_live_delete_blocked_without_scheduler(db_session) -> None:
+    old = datetime.now(UTC) - timedelta(days=90)
+    done = WebhookInbox(
+        tg_update_id=91003,
+        payload={},
+        status="done",
+        processed_at=old,
+        created_at=old,
+    )
+    db_session.add(done)
+    await db_session.flush()
+
+    settings = get_settings()
+    previous_dry = settings.retention_dry_run
+    previous_sched = settings.scheduler_enabled
+    settings.retention_dry_run = False
+    settings.scheduler_enabled = False
+    try:
+        report = await run_retention(db_session)
+    finally:
+        settings.retention_dry_run = previous_dry
+        settings.scheduler_enabled = previous_sched
+    assert report["live_deletes"] is False
+    still_there = (
+        await db_session.execute(select(WebhookInbox.id).where(WebhookInbox.tg_update_id == 91003))
+    ).scalar_one_or_none()
+    assert still_there is not None
+
+
+@pytest.mark.asyncio
+async def test_retention_audit_lists_stale_cache_by_kind(db_session) -> None:
+    stale = datetime.now(UTC) - timedelta(days=30)
+    db_session.add(
+        ParseCache(
+            content_hash="deadbeef-supplier-reply-kind-audit",
+            kind="supplier_reply",
+            result_json={"ok": True},
+            created_at=stale,
+        )
+    )
+    await db_session.flush()
+
+    settings = get_settings()
+    previous_dry = settings.retention_dry_run
+    settings.retention_dry_run = True
+    try:
+        report = await run_retention(db_session)
+    finally:
+        settings.retention_dry_run = previous_dry
+    assert report["cache_candidates_by_kind"].get("supplier_reply", 0) >= 1
+    row = (
+        await db_session.execute(
+            select(AdminAuditLog).where(AdminAuditLog.action == "retention_run").order_by(AdminAuditLog.id.desc())
+        )
+    ).scalars().first()
+    assert row is not None
+    assert row.new_state["cache_candidates_by_kind"].get("supplier_reply", 0) >= 1

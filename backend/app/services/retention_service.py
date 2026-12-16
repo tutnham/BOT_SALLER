@@ -19,8 +19,20 @@ from app.db.models import (
     WebhookInbox,
 )
 from app.services.audit_service import record_audit
+from app.services.retention_policy import retention_live_deletes_enabled
 from app.services.price_service import _APPROVED_DRAFT_STATUSES_LOOKUP
 from app.telegram.client import TelegramClientProtocol
+
+
+async def _cache_candidates_by_kind(session: AsyncSession, cutoff: datetime) -> dict[str, int]:
+    rows = (
+        await session.execute(
+            select(ParseCache.kind, func.count())
+            .where(ParseCache.created_at < cutoff)
+            .group_by(ParseCache.kind)
+        )
+    ).all()
+    return {str(kind): int(count) for kind, count in rows}
 
 
 async def _count_inbox(session: AsyncSession, cutoff: datetime) -> int:
@@ -105,6 +117,17 @@ async def run_retention(
             )
         ).scalar_one()
     )
+    cache_by_kind = await _cache_candidates_by_kind(session, cache_cutoff)
+    job_runs_count = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(JobRun)
+                .where(JobRun.started_at < job_runs_cutoff)
+            )
+        ).scalar_one()
+    )
+    live_deletes = retention_live_deletes_enabled(settings)
     keep_approved_id = await session.scalar(
         select(PriceListDraft.id)
         .where(PriceListDraft.status.in_(_APPROVED_DRAFT_STATUSES_LOOKUP))
@@ -119,7 +142,7 @@ async def run_retention(
     deleted_parsed = 0
     deleted_raw = 0
     deleted_job_runs = 0
-    if not settings.retention_dry_run:
+    if live_deletes:
         batch = settings.retention_batch_size
         try:
             inbox_ids = (
@@ -216,7 +239,7 @@ async def run_retention(
             logger.exception("retention delete batch failed")
             failures.append(str(exc))
 
-    if failures and not settings.retention_dry_run and telegram is not None:
+    if failures and live_deletes and telegram is not None:
         from app.services.alert_service import notify_operators
 
         await notify_operators(
@@ -231,10 +254,15 @@ async def run_retention(
         entity_type="retention",
         entity_id="queue_parse_cache_drafts",
         new_state={
-            "dry_run": settings.retention_dry_run,
+            "dry_run": not live_deletes,
+            "retention_dry_run": settings.retention_dry_run,
+            "live_deletes": live_deletes,
+            "scheduler_enabled": settings.scheduler_enabled,
             "inbox_candidates": inbox_count,
             "outbox_candidates": outbox_count,
             "cache_candidates": cache_count,
+            "cache_candidates_by_kind": cache_by_kind,
+            "job_runs_candidates": job_runs_count,
             "deleted_inbox": deleted_inbox,
             "deleted_outbox": deleted_outbox,
             "deleted_cache": deleted_cache,
@@ -247,9 +275,14 @@ async def run_retention(
         },
     )
     return {
-        "dry_run": settings.retention_dry_run,
+        "dry_run": not live_deletes,
+        "retention_dry_run": settings.retention_dry_run,
+        "live_deletes": live_deletes,
         "inbox_candidates": inbox_count,
         "outbox_candidates": outbox_count,
+        "cache_candidates": cache_count,
+        "cache_candidates_by_kind": cache_by_kind,
+        "job_runs_candidates": job_runs_count,
         "deleted_inbox": deleted_inbox,
         "deleted_outbox": deleted_outbox,
         "deleted_cache": deleted_cache,

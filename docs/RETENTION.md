@@ -4,7 +4,9 @@
 
 Задача `retention` в 03:30 по `TZ`. Пока `RETENTION_DRY_RUN=true`, она только считает строки и пишет это в `admin_audit_log`.
 
-Когда `RETENTION_DRY_RUN=false`, один запуск удаляет не больше `RETENTION_BATCH_SIZE` строк каждого вида:
+Физическое удаление включается только если **одновременно** `SCHEDULER_ENABLED=true` (контейнер `backend-scheduler`) и `RETENTION_DRY_RUN=false`. На web/worker в `docker-compose.yml` зафиксировано `RETENTION_DRY_RUN=true`, чтобы общий `.env` случайно не включил delete на HTTP-процессе. В Coolify `RETENTION_DRY_RUN=false` выставляют **только** у приложения scheduler.
+
+Когда live-режим активен, один запуск удаляет не больше `RETENTION_BATCH_SIZE` строк каждого вида:
 
 - `webhook_inbox` со статусом `done` и `processed_at` старше `RETENTION_INBOX_DAYS`
 - `telegram_outbox` со статусом `sent` и `sent_at` старше `RETENTION_OUTBOX_DAYS`
@@ -26,8 +28,9 @@ Kind **`supplier_reply`** в runtime **больше не пишется** (inbou
 
 1. Дождаться ночного запуска (03:30 `TZ`) и посмотреть отчёт dry-run в `admin_audit_log`: сколько строк каждого вида попадает под удаление.
 2. Убедиться, что counts соответствуют ожиданиям (очистка `parse_cache` не теряет данные: он ключуется по контенту, и его очистка лишь вызывает повторный разбор тех же постов).
-3. Выставить `RETENTION_DRY_RUN=false` в env (Coolify/compose) и сделать Restart.
-4. После первого боевого запуска сверить фактические удаления с отчётом dry-run; при расхождении вернуть `true` и разобраться.
+3. Выставить `RETENTION_DRY_RUN=false` **только на backend-scheduler** (Coolify env этого приложения) и сделать Restart.
+4. Префлайт: `cd backend && python -m scripts.block_f_preflight` (ожидается `issues: []` при совпадении head Alembic и отсутствии таблиц RFQ).
+5. После первого боевого запуска сверить фактические удаления с отчётом dry-run; при расхождении вернуть `true` и разобраться.
 
 Удаление пачками не более `RETENTION_BATCH_SIZE` за запуск: если backlog большой, первые ночи удаляют частями — это нормально.
 

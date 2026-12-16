@@ -38,6 +38,8 @@ services:
       TZ: ${TZ:-Europe/Moscow}
       SCHEDULER_ENABLED: "false"
       SCHEDULER_EXPECTED: "true"
+      # Block F: live retention only on backend-scheduler (see RETENTION.md).
+      RETENTION_DRY_RUN: "true"
       # A2: целевой prod-режим — async webhook (inbox + DLQ через backend-worker).
       WEBHOOK_ASYNC_ENABLED: ${WEBHOOK_ASYNC_ENABLED:-true}
     ports:
@@ -67,6 +69,7 @@ services:
       TELEGRAM_WEBHOOK_SECRET_TOKEN: ${TELEGRAM_WEBHOOK_SECRET_TOKEN:?required}
       TZ: ${TZ:-Europe/Moscow}
       SCHEDULER_ENABLED: "false"
+      RETENTION_DRY_RUN: "true"
       WEBHOOK_ASYNC_ENABLED: ${WEBHOOK_ASYNC_ENABLED:-true}
       OUTBOX_DELIVERY_ENABLED: ${OUTBOX_DELIVERY_ENABLED:-true}
       WORKER_ID: ${WORKER_ID:-backend-worker}
@@ -94,6 +97,7 @@ services:
       TZ: ${TZ:-Europe/Moscow}
       SCHEDULER_ENABLED: "true"
       SCHEDULER_EXPECTED: "false"
+      RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-true}
       HOSTNAME: backend-scheduler
     command: ["python", "-m", "app.scheduler"]
     stop_grace_period: 30s

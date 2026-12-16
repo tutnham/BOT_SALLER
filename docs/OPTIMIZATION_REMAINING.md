@@ -11,7 +11,7 @@
 | **C** — Jev Choice+Noul, `request_ai_decisions` | P1 | **Закрыт** |
 | **D** — хвост RFQ в miniapp/UI | P2 | **Закрыт** (вариант A: флаг `supplier_rfq_enabled` остаётся в API; D.4 group ingest не делали) |
 | **E** — shop-bot / витрина | P1 | **Закрыт** в репо (`shop-bot` pytest 22 passed, ruff OK; стенд Coolify — вручную) |
-| **F** — ops после стабильности | P3 | **Подготовка** (чеклисты в `RETENTION.md`; prod `RETENTION_DRY_RUN=false` только после ≥7 дней и явного «да») |
+| **F** — ops после стабильности | P3 | **Закрыт в репо** (guard live delete, preflight, `/health/details`); **в prod** — `RETENTION_DRY_RUN=false` на scheduler после ≥7 дней и «да» |
 
 ## Контекст сделанного
 
@@ -73,15 +73,16 @@ UNION `/posts`, удалён мёртвый код, миграция drop `parse
 
 ---
 
-## Блок F — ops после недели стабильности — **только подготовка**
+## Блок F — ops — **код закрыт, prod-включение вручную**
 
-Жёсткое условие prod: **≥7 дней** без инцидентов по ценам / outbox / `/ready` и явное «да» в чате.
+**В репозитории:** `retention_live_deletes_enabled` (только scheduler + `RETENTION_DRY_RUN=false`), разбивка `cache_candidates_by_kind` в audit, `python -m scripts.block_f_preflight`, блок `retention` в `GET /health/details`, compose pin `RETENTION_DRY_RUN` на web/worker.
 
-1. Staging/prod: `alembic upgrade head` (0045 / 0014), если ещё не накатано.
-2. `RETENTION_DRY_RUN=false` **только на `backend-scheduler`** — см. `docs/RETENTION.md`.
-3. `parse_cache` kind `supplier_reply`: **новых writer нет** после RFQ; retention чистит только исторические строки.
-4. Coolify: scheduler matrix как в compose / `СЕРВИСЫ.md`.
-5. Observability: `GET /ready`, `/metrics`, `jev_shadow_report` (auto-bind не включать без гейта).
+**Владелец в prod** (после **≥7 дней** стабильности и «да»):
+
+1. `alembic upgrade head` (0045 / 0014), если ещё не накатано.
+2. `python -m scripts.block_f_preflight` на staging → `issues: []`.
+3. Coolify scheduler: `RETENTION_DRY_RUN=false`, Restart; web/worker **не** трогать.
+4. Три ночи мониторить `admin_audit_log` / алерты; `GET /health/details` → `retention.live_deletes=true` только на scheduler pod.
 
 ---
 
