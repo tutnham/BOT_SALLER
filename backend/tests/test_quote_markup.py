@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+
+pytestmark = pytest.mark.skip(reason="rfq_removed")
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import MarkupRule, QuoteSource

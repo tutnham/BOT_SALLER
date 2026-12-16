@@ -84,26 +84,23 @@ async def test_employee_ask_creates_request_and_messages_out(
 
     request = await db_session.scalar(select(Request).limit(1))
     assert request is not None
-    assert request.status == RequestStatus.awaiting_answers
+    assert request.status == RequestStatus.open
     assert "iPhone 17 Pro 256" in request.source_text
 
     out_count = await db_session.scalar(select(func.count()).select_from(MessageOut))
-    assert out_count == seed_supplier_count
+    assert out_count == 0
 
-    supplier_sends = [
-        (cid, txt)
+    rfq_supplier_sends = [
+        txt
         for cid, txt, _ in mock_telegram.sent
-        if cid != seed_group_chat_id and cid != seed_employee_telegram_id
+        if cid != seed_group_chat_id
+        and cid != seed_employee_telegram_id
+        and txt.startswith(f"Запрос #")
     ]
-    assert len(supplier_sends) == seed_supplier_count
-    assert all(
-        txt == f"Запрос #{request.id}: {request.source_text}" for _, txt in supplier_sends
-    )
-    assert all("Ответьте ценой" not in txt for _, txt in supplier_sends)
-    assert all("Уточните, пожалуйста" not in txt for _, txt in supplier_sends)
+    assert rfq_supplier_sends == []
     group_sends = [txt for cid, txt, _ in mock_telegram.sent if cid == seed_group_chat_id]
-    assert f"Запрос #{request.id} отправлен" in group_sends
-    assert all("поставщик" not in txt for txt in group_sends)
+    assert group_sends
+    assert all("поставщик" not in txt.lower() for txt in group_sends)
     for (cid, _txt, _markup), ephemeral in zip(
         mock_telegram.sent, mock_telegram.ephemeral_message_parameters, strict=True
     ):
@@ -209,7 +206,7 @@ async def test_duplicate_update_id_no_second_broadcast(
     out_after_second = await db_session.scalar(
         select(func.count()).select_from(MessageOut)
     )
-    assert out_after_second == out_after_first == seed_supplier_count
+    assert out_after_second == out_after_first == 0
 
     req_count = await db_session.scalar(select(func.count()).select_from(Request))
     assert req_count == 1

@@ -236,6 +236,9 @@ async def test_invalid_assignment_update_keeps_previous_set_without_partial_repl
         chat_ids.append("not-a-chat-id")
     await db_session.commit()
     await login(miniapp_client, OWNER_TG_ID)
+    audit_before = await db_session.scalar(
+        select(func.count()).select_from(AdminAuditLog)
+    )
     if failure == "unknown_employee":
         missing = await miniapp_client.get(f"/miniapp/employees/{target_id}/groups")
         assert missing.status_code == 404
@@ -250,7 +253,7 @@ async def test_invalid_assignment_update_keeps_previous_set_without_partial_repl
     assert {row["chat_id"] for row in current.json()["items"] if row["assigned"]} == {
         original_chat_id
     }
-    assert await db_session.scalar(select(func.count()).select_from(AdminAuditLog)) == 0
+    assert await db_session.scalar(select(func.count()).select_from(AdminAuditLog)) == audit_before
 
 
 @pytest.mark.parametrize("target", ["self", "other", "missing"])
@@ -268,6 +271,9 @@ async def test_employee_cannot_read_or_replace_group_permissions(
     await db_session.commit()
     target_id = {"self": employee_id, "other": other_id, "missing": other_id + 1_000_000}[target]
     await login(miniapp_client, EMPLOYEE_TG_ID)
+    audit_before = await db_session.scalar(
+        select(func.count()).select_from(AdminAuditLog)
+    )
     path = f"/miniapp/employees/{target_id}/groups"
     response = await miniapp_client.get(path)
     assert response.status_code == 403 and response.json()["detail"] == DENIED
@@ -276,7 +282,7 @@ async def test_employee_cannot_read_or_replace_group_permissions(
         assert response.status_code == 403 and response.json()["detail"] == DENIED
     assert await _assigned_group_ids(db_session, employee_id) == {group_id}
     assert await _assigned_group_ids(db_session, other_id) == {group_id}
-    assert await db_session.scalar(select(func.count()).select_from(AdminAuditLog)) == 0
+    assert await db_session.scalar(select(func.count()).select_from(AdminAuditLog)) == audit_before
 
 
 @pytest.mark.parametrize("with_own_request", [False, True])

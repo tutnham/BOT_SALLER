@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Owner, PriceListDraft
 from app.telegram.keyboards import CallbackData
-from tests.conftest import PRICE_PUBLISH_CHAT_ID, MockTelegramClient, next_tg_update_id
+from tests.conftest import (
+    PRICE_PUBLISH_CHAT_ID,
+    MockTelegramClient,
+    next_tg_update_id,
+    price_publish_sent,
+)
 
 
 def _price_callback_payload(
@@ -59,6 +64,7 @@ async def test_owner_approves_via_button(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,
     seed_owner: Owner,
+    userbot_price_sends,
 ) -> None:
     draft = PriceListDraft(
         items=[{"sku_key": "x", "title": "X", "our_price": "1000.00", "currency": "RUB"}],
@@ -85,7 +91,11 @@ async def test_owner_approves_via_button(
     assert draft.status == "approved"
     assert draft.approved_by is None
     assert draft.approved_by_telegram_id == seed_owner.telegram_id
-    assert any(chat_id == PRICE_PUBLISH_CHAT_ID for chat_id, _, _ in mock_telegram.sent)
+    assert price_publish_sent(
+        PRICE_PUBLISH_CHAT_ID,
+        mock_telegram=mock_telegram,
+        userbot_price_sends=userbot_price_sends,
+    )
     assert mock_telegram.edited
 
 
@@ -148,6 +158,7 @@ async def test_duplicate_approve_button_no_double_publish(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,
     seed_owner: Owner,
+    userbot_price_sends,
 ) -> None:
     draft = PriceListDraft(
         items=[{"sku_key": "z", "title": "Z", "our_price": "3000.00", "currency": "RUB"}],
@@ -168,12 +179,16 @@ async def test_duplicate_approve_button_no_double_publish(
         json=payload,
         headers={"X-Telegram-Bot-Api-Secret-Token": "test-telegram-webhook-secret"},
     )
-    publish_count = sum(
-        1 for chat_id, _, _ in mock_telegram.sent if chat_id == PRICE_PUBLISH_CHAT_ID
-    )
-    assert publish_count == 1
+    assert len(
+        price_publish_sent(
+            PRICE_PUBLISH_CHAT_ID,
+            mock_telegram=mock_telegram,
+            userbot_price_sends=userbot_price_sends,
+        )
+    ) == 1
 
     mock_telegram.sent.clear()
+    userbot_price_sends.clear()
     payload["callback_query"]["id"] = "cb_dup2"
     payload["update_id"] = 920002
     await webhook_client.post(
@@ -181,7 +196,11 @@ async def test_duplicate_approve_button_no_double_publish(
         json=payload,
         headers={"X-Telegram-Bot-Api-Secret-Token": "test-telegram-webhook-secret"},
     )
-    assert not any(chat_id == PRICE_PUBLISH_CHAT_ID for chat_id, _, _ in mock_telegram.sent)
+    assert not price_publish_sent(
+        PRICE_PUBLISH_CHAT_ID,
+        mock_telegram=mock_telegram,
+        userbot_price_sends=userbot_price_sends,
+    )
     assert any(show_alert for _, _, show_alert in mock_telegram.answer_callbacks)
 
 

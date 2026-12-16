@@ -1294,6 +1294,44 @@ class ParseCache(Base):
     )
 
 
+class RequestAiDecision(Base):
+    """Jev shadow/auto decisions for binding client request lines to price-list SKU."""
+
+    __tablename__ = "request_ai_decisions"
+    __table_args__ = (
+        Index("ix_request_ai_decisions_request", "request_id"),
+        Index("ix_request_ai_decisions_provider_created", "provider", "created_at"),
+        Index("ix_request_ai_decisions_shadow_action", "shadow_mode", "actual_action"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    request_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("requests.id", ondelete="SET NULL"), nullable=True
+    )
+    source_line: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    schema_version: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_version: Mapped[str] = mapped_column(Text, nullable=False)
+    input_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    candidate_set_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    shadow_mode: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa_text("true"))
+    price_request_probability: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    chosen_sku_key: Mapped[str | None] = mapped_column(Text)
+    binding_confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 4))
+    recommended_action: Mapped[str] = mapped_column(Text, nullable=False)
+    actual_action: Mapped[str] = mapped_column(Text, nullable=False)
+    reason_code: Mapped[str] = mapped_column(Text, nullable=False)
+    heuristic_top_sku: Mapped[str | None] = mapped_column(Text)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class SupplierAiDecision(Base):
     """Jev/TypeSafe classification audit. Not a quote or a deal."""
 

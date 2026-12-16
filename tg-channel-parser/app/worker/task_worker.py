@@ -641,13 +641,3 @@ async def run_task_poll_loop(client: Any) -> None:
                 await _recover_crashed_task(
                     task_id, f"processor_crash:{type(exc).__name__}:{exc}"
                 )
-
-
-def main() -> None:
-    from app.mtproto.runtime import main as runtime_main
-
-    runtime_main()
-
-
-if __name__ == "__main__":
-    main()

@@ -744,6 +744,9 @@ async def test_lookup_miss_reasons(db_session: AsyncSession) -> None:
     draft = await _approved_draft(db_session)
     draft.review_sources = [{"sku_key": "other|sku|key|here|*", "purchase": "1.00"}]
     await db_session.flush()
+    from app.services.approved_price_list_cache import invalidate_approved_price_list_cache
+
+    invalidate_approved_price_list_cache()
     no_purchase = await lookup_approved_price_list(
         db_session, canonical_sku_key=KEY_15
     )
@@ -755,6 +758,7 @@ async def test_lookup_miss_reasons(db_session: AsyncSession) -> None:
         {"sku_key": "other|sku|key|here|*", "title": "Другое", "our_price": "5.00", "currency": "RUB"}
     ]
     await db_session.flush()
+    invalidate_approved_price_list_cache()
     not_in_list = await lookup_approved_price_list(
         db_session, canonical_sku_key=KEY_15
     )

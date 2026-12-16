@@ -34,8 +34,6 @@ BOT_LABELS: dict[str, str] = {
     "markups": "Наценки",
     "dlq": "Ошибки системы",
     "business": "Business",
-    "recheck": "Перепроверить",
-    "bargain": "Торг",
     "deal": "Зафиксировать сделку",
     "cancel": "Отменить заявку",
     "lookup": "Найти цену в прайсе",

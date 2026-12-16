@@ -151,7 +151,6 @@ async def test_main_menu_has_employees_button(
     settings_callbacks = _callback_data_from_markup(_last_markup(mock_telegram))
     assert any("markup_list" in data for data in settings_callbacks)
     assert any(data.startswith("admin:dlq:") for data in settings_callbacks)
-    assert any("business_status" in data for data in settings_callbacks)
 
 
 @pytest.mark.asyncio

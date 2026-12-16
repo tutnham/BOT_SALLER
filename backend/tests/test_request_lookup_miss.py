@@ -576,6 +576,9 @@ async def test_replay_publishes_request_with_exact_key_only(
         )
     )
     await db_session.flush()
+    from app.services.approved_price_list_cache import invalidate_approved_price_list_cache
+
+    invalidate_approved_price_list_cache()
 
     published = await replay_unresolved_price_list_requests(db_session, mock_telegram)
 

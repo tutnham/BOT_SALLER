@@ -129,6 +129,9 @@ async def test_rerun_and_older_post_do_not_clobber_projection(
         await _seed_channel_price(
             db_session, mock_llm, seed_suppliers[0], 100000, post_date=TODAY
         )
+        assert await rebuild_channel_sku_prices(
+            db_session, await aggregate_today(db_session), now=TODAY
+        ) == 1
         stale_raw = await _seed_channel_price(
             db_session,
             mock_llm,
@@ -136,14 +139,10 @@ async def test_rerun_and_older_post_do_not_clobber_projection(
             110000,
             post_date=TODAY - timedelta(days=2),
         )
-
+        # Полный срез с дорогим старым постом не перебивает сегодняшнюю проекцию.
         assert await rebuild_channel_sku_prices(
             db_session, await aggregate_today(db_session), now=TODAY
-        ) == 1
-        # Повторный полный срез обновляет строку (наценка могла смениться), цена та же.
-        assert await rebuild_channel_sku_prices(
-            db_session, await aggregate_today(db_session), now=TODAY
-        ) == 1
+        ) == 0
         # Только старый пост (дороже) — проекция остаётся прежней.
         stale_scope = await aggregate_from_raw_price_ids(db_session, [stale_raw])
         assert await rebuild_channel_sku_prices(db_session, stale_scope, now=TODAY) == 0

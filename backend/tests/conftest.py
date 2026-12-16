@@ -33,6 +33,7 @@ os.environ["SCHEDULER_ENABLED"] = "false"
 # Tests that exercise the async path opt in via monkeypatch.setenv.
 os.environ["WEBHOOK_ASYNC_ENABLED"] = "false"
 os.environ["OUTBOX_DELIVERY_ENABLED"] = "false"
+os.environ["PRICE_PUBLISH_VIA_OUTBOX"] = "false"
 # Production mode: prices from approved list only (RFQ removed).
 os.environ["SUPPLIER_RFQ_ENABLED"] = "false"
 os.environ.setdefault(
@@ -330,11 +331,34 @@ def job_webhook_headers() -> dict[str, str]:
     return {"X-Webhook-Secret": WEBHOOK_SECRET}
 
 
+_userbot_price_sends: list[tuple[int, str]] = []
+
+
+@pytest.fixture
+def userbot_price_sends() -> list[tuple[int, str]]:
+    """Публикации утверждённого прайса через userbot (не Bot API)."""
+    return _userbot_price_sends
+
+
+def price_publish_sent(
+    chat_id: int,
+    *,
+    mock_telegram: MockTelegramClient,
+    userbot_price_sends: list[tuple[int, str]],
+) -> list[str]:
+    texts = [text for cid, text, _ in mock_telegram.sent if cid == chat_id]
+    texts.extend(text for cid, text in userbot_price_sends if cid == chat_id)
+    return texts
+
+
 @pytest.fixture(autouse=True)
 def _stub_userbot_price_publish(monkeypatch: pytest.MonkeyPatch) -> None:
     """Утверждение прайса в тестах не ходит в tg-runtime."""
 
+    _userbot_price_sends.clear()
+
     async def _send(chat_id: int, text: str, *, dedupe_key: str | None = None) -> int:
+        _userbot_price_sends.append((int(chat_id), text))
         return 1
 
     monkeypatch.setattr("app.services.parser_client.send_price_as_userbot", _send)

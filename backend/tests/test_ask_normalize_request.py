@@ -184,14 +184,15 @@ async def test_ask_template_has_request_id_no_competitor_prices(
     request = await db_session.scalar(select(Request).order_by(Request.id.desc()))
     assert request is not None
 
-    supplier_sends = [
+    rfq_supplier_sends = [
         txt
         for chat_id, txt, *_ in mock_telegram.sent
         if chat_id > 0
         and chat_id != seed_group_chat_id
         and chat_id != seed_employee_telegram_id
+        and txt.startswith("Запрос #")
     ]
-    assert supplier_sends == []
+    assert rfq_supplier_sends == []
 
     group_sends = [
         txt for chat_id, txt, *_ in mock_telegram.sent if chat_id == seed_group_chat_id

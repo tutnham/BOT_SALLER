@@ -22,11 +22,17 @@ from app.integrations.jev.exceptions import (
     JevTimeout,
     JevUnavailable,
 )
-from app.integrations.jev.models import JevCandidate, JevProviderResponse
+from app.integrations.jev.models import (
+    JevCandidate,
+    JevProviderResponse,
+    JevRequestSkuResponse,
+)
 from app.integrations.jev.prompts import (
     build_batch_questions,
     build_batch_state,
     build_questions,
+    build_request_sku_questions,
+    build_request_sku_state,
     build_state,
 )
 
@@ -140,6 +146,30 @@ class HttpJevClient:
             lambda data: _parse_batch_success(
                 data, line_nos, allowed_binding, settings.jev_price_threshold
             ),
+        )
+
+    async def classify_request_sku_line(
+        self,
+        *,
+        client_line: str,
+        candidates: Sequence[dict[str, str]],
+        correlation_id: str,
+    ) -> JevRequestSkuResponse:
+        del correlation_id
+        settings = self._settings
+        sku_keys = [str(row["sku_key"]) for row in candidates if row.get("sku_key")]
+        if not sku_keys:
+            raise JevInvalidResponse()
+        questions = build_request_sku_questions(sku_keys)
+        payload: dict[str, Any] = {
+            "state": build_request_sku_state(client_line=client_line, candidates=candidates),
+            "model": settings.jev_model,
+            "questions": questions,
+        }
+        allowed = set(sku_keys)
+        return await self._post_with_retries(
+            payload,
+            lambda data: _parse_request_sku_success(data, allowed),
         )
 
     async def _post_with_retries(
@@ -293,6 +323,43 @@ def _token_count(raw: object) -> int | None:
     if isinstance(raw, bool) or not isinstance(raw, int):
         return None
     return raw
+
+
+def _parse_request_sku_success(data: object, allowed_binding: set[str]) -> JevRequestSkuResponse:
+    if not isinstance(data, dict):
+        raise JevInvalidResponse()
+    model = data.get("model")
+    answers = data.get("answers")
+    if not isinstance(model, str) or not model or not isinstance(answers, dict):
+        raise JevInvalidResponse()
+    price = answers.get("is_price_request")
+    binding = answers.get("sku_binding")
+    if not isinstance(price, dict) or not isinstance(binding, dict):
+        raise JevInvalidResponse()
+    binding_choice = binding.get("choice")
+    probabilities = binding.get("probabilities")
+    confidence = binding.get("confidence")
+    if not isinstance(binding_choice, str) or binding_choice not in allowed_binding:
+        raise JevInvalidResponse()
+    try:
+        price_probability = Decimal(str(price.get("noul")))
+        binding_confidence = Decimal(str(confidence))
+    except (InvalidOperation, ValueError, AttributeError):
+        raise JevInvalidResponse() from None
+    prob_map = _decimal_map(probabilities)
+    input_tokens, output_tokens = _usage_token_pair(data.get("usage"))
+    try:
+        return JevRequestSkuResponse(
+            model=model,
+            price_request_probability=price_probability,
+            binding_choice=binding_choice,
+            binding_probabilities=prob_map,
+            binding_confidence=binding_confidence,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+    except ValidationError:
+        raise JevInvalidResponse() from None
 
 
 def _derive_message_choice(price_probability: Decimal, price_threshold: Decimal) -> str:

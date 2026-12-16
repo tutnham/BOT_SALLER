@@ -1,6 +1,6 @@
 # Промпт: что осталось после оптимизации (фазы 1–7)
 
-Используй как ТЗ для следующей сессии агента. Базовый план: `docs/OPTIMIZATION_PROMPT.md`. Alembic backend head: `0044_drop_supplier_rfq_tables`.
+Используй как ТЗ для следующей сессии агента. Базовый план: `docs/OPTIMIZATION_PROMPT.md`. Alembic backend head: `0045_request_ai_decisions`. Блоки **A–C закрыты** (pytest backend зелёный, parser posts/0014, Jev `request_ai_decisions`). Следующий объём: **`docs/OPTIMIZATION_BLOCKS_DEF_PROMPT.md`** (D, E, F).
 
 ## Контекст сделанного
 
@@ -13,8 +13,8 @@
 
 ## Обязательная приёмка перед продом
 
-1. **Тесты backend:** `cd backend && python -m pytest -q`. На момент коммита ~**1075 passed, ~28 failed, 10 skipped**. Добить FAIL до нуля или явно задокументировать отложенные.
-2. **Миграции:** `alembic upgrade head` на staging Supabase; убедиться, что `0044` отрабатывает (таблицы RFQ уже пустые/неиспользуемые).
+1. **Тесты backend:** `cd backend && python -m pytest -q` → **0 failed** (допустимы `skip` с `rfq_removed`).
+2. **Миграции:** `alembic upgrade head` на staging Supabase до **`0045_request_ai_decisions`**; parser до **`0014_drop_parser_ai_results`**.
 3. **Coolify:** cron только в одном месте — `backend-scheduler`; web/worker с `SCHEDULER_ENABLED=false`, `SCHEDULER_EXPECTED=true` как в compose.
 
 ---

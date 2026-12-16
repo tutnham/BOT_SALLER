@@ -18,6 +18,7 @@ BOT_SOURCES = [
     BACKEND_ROOT / "app/handlers/employee_commands.py",
     BACKEND_ROOT / "app/handlers/employee_home.py",
     BACKEND_ROOT / "app/services/request_card_service.py",
+    BACKEND_ROOT / "app/services/reprice_service.py",
 ]
 
 

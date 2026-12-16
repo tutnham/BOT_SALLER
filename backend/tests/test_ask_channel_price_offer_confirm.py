@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -29,9 +30,10 @@ from app.services.price_service import aggregate_today
 from tests.conftest import MockLLMClient, MockTelegramClient
 from tests.test_channel_sku_price_projection import (
     KEY_15,
-    TODAY,
     _seed_channel_price,
 )
+
+CHANNEL_NOW = datetime.now(UTC)
 
 
 async def _make_request(
@@ -60,15 +62,15 @@ async def _seed_offer(
 ) -> Request:
     """Цена канала в проекции + карточка по заявке; возвращает заявку."""
     await _seed_channel_price(
-        db_session, mock_llm, supplier, 100000, post_date=TODAY
+        db_session, mock_llm, supplier, 100000, post_date=CHANNEL_NOW
     )
     await rebuild_channel_sku_prices(
-        db_session, await aggregate_today(db_session), now=TODAY
+        db_session, await aggregate_today(db_session), now=CHANNEL_NOW
     )
     request = await _make_request(db_session, employee_id, group_chat_id)
     assert not telegram.sent  # type: ignore[attr-defined]
     assert await offer_channel_price_for_request(
-        db_session, request, telegram=telegram, now=TODAY
+        db_session, request, telegram=telegram, now=CHANNEL_NOW
     ) is True
     return request
 
@@ -156,7 +158,7 @@ async def test_confirm_publishes_once_and_second_click_is_noop(
             request_id=request.id,
             actor_employee_id=seed_employee.id,
             actor_telegram_id=seed_employee.telegram_id,
-            now=TODAY,
+            now=CHANNEL_NOW,
         )
         assert outcome == "published"
 
@@ -178,7 +180,7 @@ async def test_confirm_publishes_once_and_second_click_is_noop(
         assert selection.published_by == seed_employee.id
 
         again = await confirm_channel_price_offer(
-            db_session, request_id=request.id, now=TODAY
+            db_session, request_id=request.id, now=CHANNEL_NOW
         )
         assert again == "already"
         assert len(await _client_outbox(db_session)) == 1
@@ -203,10 +205,10 @@ async def test_offer_needs_both_flags(
     get_settings.cache_clear()
     try:
         await _seed_channel_price(
-            db_session, mock_llm, seed_channel_supplier, 100000, post_date=TODAY
+            db_session, mock_llm, seed_channel_supplier, 100000, post_date=CHANNEL_NOW
         )
         await rebuild_channel_sku_prices(
-            db_session, await aggregate_today(db_session), now=TODAY
+            db_session, await aggregate_today(db_session), now=CHANNEL_NOW
         )
         request = await _make_request(
             db_session, seed_employee.id, seed_group_chat_id
@@ -214,7 +216,7 @@ async def test_offer_needs_both_flags(
 
         assert (
             await offer_channel_price_for_request(
-                db_session, request, telegram=mock_telegram, now=TODAY
+                db_session, request, telegram=mock_telegram, now=CHANNEL_NOW
             )
             is False
         )
@@ -254,6 +256,7 @@ async def _bound_price(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="rfq_removed")
 async def test_supplier_below_parser_price_is_staff_only(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,

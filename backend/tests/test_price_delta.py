@@ -17,7 +17,7 @@ from app.services.price_service import (
     format_price_delta,
     lookup_approved_price_list,
 )
-from tests.conftest import PRICE_PUBLISH_CHAT_ID, MockTelegramClient
+from tests.conftest import PRICE_PUBLISH_CHAT_ID, MockTelegramClient, price_publish_sent
 
 SKU = canonical_sku_key(
     model="iPhone 15",
@@ -87,6 +87,7 @@ async def test_approve_latest_publishes_one_and_closes_older(
     db_session: AsyncSession,
     mock_telegram: MockTelegramClient,
     seed_employee,
+    userbot_price_sends,
 ) -> None:
     older = _draft(SKU, "100000.00", "90000.00")
     newer = _draft(SKU, "100500.00", "95000.00")
@@ -108,10 +109,13 @@ async def test_approve_latest_publishes_one_and_closes_older(
     await db_session.refresh(newer)
     assert newer.status == "approved"
     assert older.status == "superseded"
-    published = [
-        chat_id for chat_id, _, _ in mock_telegram.sent if chat_id == PRICE_PUBLISH_CHAT_ID
-    ]
-    assert published == [PRICE_PUBLISH_CHAT_ID]
+    assert len(
+        price_publish_sent(
+            PRICE_PUBLISH_CHAT_ID,
+            mock_telegram=mock_telegram,
+            userbot_price_sends=userbot_price_sends,
+        )
+    ) == 1
     parts = SKU.split("|")
     request_key = bridge_parsed_to_canonical(
         model=parts[0],

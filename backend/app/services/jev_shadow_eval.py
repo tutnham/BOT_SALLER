@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from decimal import Decimal
 
-from app.db.models import SupplierAiDecision
+from app.db.models import RequestAiDecision, SupplierAiDecision
 
 
 def summarize(rows: list[SupplierAiDecision]) -> dict[str, object]:
@@ -63,4 +63,32 @@ def summarize(rows: list[SupplierAiDecision]) -> dict[str, object]:
         "note": None
         if reviewed
         else "Недостаточно employee-confirmed исходов. Ставки precision/recall не считаются.",
+    }
+
+
+def summarize_request_bindings(rows: list[RequestAiDecision]) -> dict[str, object]:
+    auto = [row for row in rows if row.recommended_action == "auto_bind"]
+    errors = [row for row in rows if row.error_code]
+    latencies = [row.latency_ms for row in rows if row.latency_ms is not None]
+    billable = rows
+    input_tokens = sum(row.input_tokens or 0 for row in billable)
+    output_tokens = sum(row.output_tokens or 0 for row in billable)
+    promotion_ready = len(rows) >= 100 and len(auto) >= 95
+    auto_rate: str | None
+    if not rows:
+        auto_rate = None
+    else:
+        auto_rate = str((Decimal(len(auto)) / Decimal(len(rows))).quantize(Decimal("0.0001")))
+    return {
+        "decisions": len(rows),
+        "recommended_auto_bind": len(auto),
+        "auto_bind_rate": auto_rate,
+        "provider_errors": len(errors),
+        "error_codes": dict(Counter(row.error_code for row in errors if row.error_code)),
+        "reason_codes": dict(Counter(row.reason_code for row in rows if row.reason_code)),
+        "avg_latency_ms": (sum(latencies) / len(latencies)) if latencies else None,
+        "input_tokens_total": input_tokens,
+        "output_tokens_total": output_tokens,
+        "promotion_ready_95_on_100": promotion_ready,
+        "note": "Shadow only; enable auto when auto_bind_rate >= 0.95 on >= 100 rows.",
     }

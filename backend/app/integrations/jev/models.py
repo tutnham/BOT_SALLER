@@ -39,6 +39,20 @@ class JevCandidate(BaseModel):
     outgoing_at: str | None = None
 
 
+class JevRequestSkuResponse(BaseModel):
+    """Parsed request-line SKU binding from Jev."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    price_request_probability: Decimal = Field(ge=0, le=1)
+    binding_choice: str
+    binding_probabilities: dict[str, Decimal]
+    binding_confidence: Decimal = Field(ge=0, le=1)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
 class JevProviderResponse(BaseModel):
     """Parsed provider answers. The adapter does not choose AUTO_BIND."""
 

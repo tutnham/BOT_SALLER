@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.integrations.jev.exceptions import JevError
+from app.integrations.jev.client import get_jev_client
+from app.parsers.product_normalizer import attrs_match_score, extract_product_attrs
+from app.services.jev_breaker_service import (
+    allow_jev_request,
+    note_jev_breaker_failure,
+    note_jev_breaker_success,
+)
 from app.services.price_service import (
     ApprovedPriceListSnapshot,
     load_approved_price_list_snapshot,
 )
-from app.parsers.product_normalizer import attrs_match_score, extract_product_attrs
+from app.services.request_ai_decision_store import record_request_ai_decision
+
+_NOUL_LOW = Decimal("0.3")
+_NOUL_HIGH = Decimal("0.7")
 
 
 @dataclass(frozen=True)
@@ -24,22 +37,10 @@ class RequestSkuJevDecision:
     reason: str
 
 
-async def maybe_bind_request_sku_with_jev(
-    session: AsyncSession,
-    *,
-    source_line: str,
+def _heuristic_candidates(
+    snap: ApprovedPriceListSnapshot,
     normalized: dict[str, Any],
-    snapshot: ApprovedPriceListSnapshot | None = None,
-) -> RequestSkuJevDecision:
-    """Score top candidates, optional future Jev batch; shadow mode by default."""
-    settings = get_settings()
-    if not settings.jev_enabled:
-        return RequestSkuJevDecision(None, True, False, "jev_disabled")
-
-    snap = snapshot or await load_approved_price_list_snapshot(session)
-    if not snap.items_by_exact_sku:
-        return RequestSkuJevDecision(None, True, False, "no_price_snapshot")
-
+) -> list[tuple[str, float]]:
     req_attrs = extract_product_attrs(
         " ".join(
             filter(
@@ -68,29 +69,169 @@ async def maybe_bind_request_sku_with_jev(
         if score > 0:
             scored.append((sku_key, score))
     scored.sort(key=lambda row: row[1], reverse=True)
-    candidates = scored[:10]
+    return scored[:10]
+
+
+def _binding_margin(probabilities: dict[str, Decimal]) -> float:
+    ordered = sorted((float(value) for value in probabilities.values()), reverse=True)
+    if not ordered:
+        return 0.0
+    second = ordered[1] if len(ordered) > 1 else 0.0
+    return ordered[0] - second
+
+
+async def maybe_bind_request_sku_with_jev(
+    session: AsyncSession,
+    *,
+    source_line: str,
+    normalized: dict[str, Any],
+    snapshot: ApprovedPriceListSnapshot | None = None,
+    request_id: int | None = None,
+) -> RequestSkuJevDecision:
+    """Heuristic shortlist, then Jev Choice+Noul when enabled; shadow audit always."""
+    settings = get_settings()
+    snap = snapshot or await load_approved_price_list_snapshot(session)
+    if not snap.items_by_exact_sku:
+        return RequestSkuJevDecision(None, True, False, "no_price_snapshot")
+
+    candidates = _heuristic_candidates(snap, normalized)
     if not candidates:
         return RequestSkuJevDecision(None, True, False, "no_candidates")
 
-    top_sku, top_score = candidates[0]
-    second_score = candidates[1][1] if len(candidates) > 1 else 0.0
-    margin = top_score - second_score
+    sku_keys = [sku for sku, _ in candidates]
+    top_sku = candidates[0][0]
+    shadow = settings.jev_shadow_mode
+
+    if not settings.jev_enabled:
+        return RequestSkuJevDecision(None, True, False, "jev_disabled")
+
+    candidate_payload = [
+        {"sku_key": sku, "title": (snap.items_by_exact_sku.get(sku) or {}).get("title") or sku}
+        for sku in sku_keys
+    ]
+
+    if not allow_jev_request(settings):
+        return RequestSkuJevDecision(None, shadow, False, "jev_breaker_open")
+
+    started = time.monotonic()
+    try:
+        response = await get_jev_client().classify_request_sku_line(
+            client_line=source_line,
+            candidates=candidate_payload,
+            correlation_id=f"request:{request_id or 0}",
+        )
+        await note_jev_breaker_success(settings)
+    except JevError as exc:
+        await note_jev_breaker_failure(settings)
+        await record_request_ai_decision(
+            session,
+            request_id=request_id,
+            source_line=source_line,
+            sku_keys=sku_keys,
+            model=settings.jev_model,
+            shadow_mode=shadow,
+            price_request_probability=None,
+            chosen_sku_key=None,
+            binding_confidence=None,
+            recommended_action="fallback",
+            actual_action="manual_review",
+            reason_code="jev_provider_error",
+            heuristic_top_sku=top_sku,
+            error_code=type(exc).__name__,
+            latency_ms=int((time.monotonic() - started) * 1000),
+        )
+        if settings.jev_fallback_to_existing_llm:
+            return RequestSkuJevDecision(None, shadow, False, "jev_error_fallback")
+        raise
+
+    latency_ms = int((time.monotonic() - started) * 1000)
+    price_prob = response.price_request_probability
+    binding = response.binding_choice
+    margin = _binding_margin(response.binding_probabilities)
     threshold = float(settings.jev_bind_threshold)
     margin_min = float(settings.jev_bind_margin)
-    shadow = settings.jev_shadow_mode
-    auto = (
-        not shadow
-        and top_score >= threshold
+
+    if price_prob < _NOUL_LOW:
+        await record_request_ai_decision(
+            session,
+            request_id=request_id,
+            source_line=source_line,
+            sku_keys=sku_keys,
+            model=response.model,
+            shadow_mode=shadow,
+            price_request_probability=price_prob,
+            chosen_sku_key=None,
+            binding_confidence=response.binding_confidence,
+            recommended_action="ignore",
+            actual_action="ignore",
+            reason_code="not_price_request",
+            heuristic_top_sku=top_sku,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            latency_ms=latency_ms,
+        )
+        return RequestSkuJevDecision(None, shadow, False, "not_price_request")
+
+    if price_prob < _NOUL_HIGH:
+        await record_request_ai_decision(
+            session,
+            request_id=request_id,
+            source_line=source_line,
+            sku_keys=sku_keys,
+            model=response.model,
+            shadow_mode=shadow,
+            price_request_probability=price_prob,
+            chosen_sku_key=binding if binding in sku_keys else None,
+            binding_confidence=response.binding_confidence,
+            recommended_action="review",
+            actual_action="manual_review",
+            reason_code="price_request_uncertain",
+            heuristic_top_sku=top_sku,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            latency_ms=latency_ms,
+        )
+        return RequestSkuJevDecision(None, shadow, False, "manual_review")
+
+    auto_eligible = (
+        binding in sku_keys
+        and float(response.binding_confidence) >= threshold
         and margin >= margin_min
     )
-    logger.debug(
-        "request_sku_jev line={} top_sku={} score={} margin={} shadow={}",
-        source_line[:80],
-        top_sku,
-        top_score,
-        margin,
-        shadow,
+    recommended = "auto_bind" if auto_eligible else "review"
+    auto_applied = auto_eligible and not shadow
+    actual = "auto_bind" if auto_applied else "manual_review"
+    reason = "auto_jev" if auto_applied else "manual_review"
+
+    await record_request_ai_decision(
+        session,
+        request_id=request_id,
+        source_line=source_line,
+        sku_keys=sku_keys,
+        model=response.model,
+        shadow_mode=shadow,
+        price_request_probability=price_prob,
+        chosen_sku_key=binding if binding in sku_keys else None,
+        binding_confidence=response.binding_confidence,
+        recommended_action=recommended,
+        actual_action=actual,
+        reason_code=reason,
+        heuristic_top_sku=top_sku,
+        input_tokens=response.input_tokens,
+        output_tokens=response.output_tokens,
+        latency_ms=latency_ms,
     )
-    if auto:
-        return RequestSkuJevDecision(top_sku, shadow, True, "auto_heuristic")
-    return RequestSkuJevDecision(None, shadow, False, "manual_review")
+    logger.debug(
+        "request_sku_jev line={} binding={} price_prob={} shadow={} auto={}",
+        source_line[:80],
+        binding,
+        price_prob,
+        shadow,
+        auto_applied,
+    )
+    return RequestSkuJevDecision(
+        binding if auto_applied and binding in sku_keys else None,
+        shadow,
+        auto_applied,
+        reason,
+    )

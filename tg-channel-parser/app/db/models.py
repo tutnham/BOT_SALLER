@@ -188,9 +188,6 @@ class ParserPost(Base):
     tasks: Mapped[list[ParserTask]] = relationship(
         back_populates="post", cascade="all, delete-orphan"
     )
-    ai_results: Mapped[list[ParserAiResult]] = relationship(
-        back_populates="post", cascade="all, delete-orphan"
-    )
 
 
 class ParserMediaFile(Base):
@@ -278,37 +275,6 @@ class ParserTask(Base):
     result_message_id: Mapped[int | None] = mapped_column(BigInteger)
 
     post: Mapped[ParserPost] = relationship(back_populates="tasks")
-
-
-class ParserAiResult(Base):
-    """Forward-compat table; MVP does not write AI results."""
-
-    __tablename__ = "parser_ai_results"
-    __table_args__ = (Index("idx_parser_ai_results_post", "post_id", "is_current"),)
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    post_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("parser_posts.id", ondelete="CASCADE"), nullable=False
-    )
-    is_current: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=sa_text("true")
-    )
-    summary: Mapped[str | None] = mapped_column(Text)
-    category: Mapped[str | None] = mapped_column(Text)
-    entities: Mapped[Any | None] = mapped_column(JSONB)
-    key_topics: Mapped[Any | None] = mapped_column(JSONB)
-    toxicity_score: Mapped[float | None] = mapped_column(REAL)
-    has_profanity: Mapped[bool | None] = mapped_column(Boolean)
-    cleaned_text: Mapped[str | None] = mapped_column(Text)
-    classification_reason: Mapped[str | None] = mapped_column(Text)
-    schema_valid: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    model_used: Mapped[str] = mapped_column(Text, nullable=False)
-    raw_ai_response: Mapped[Any | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-
-    post: Mapped[ParserPost] = relationship(back_populates="ai_results")
 
 
 class ParserRuntimeHeartbeat(Base):

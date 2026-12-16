@@ -39,7 +39,7 @@ async def test_repeated_lookup_without_snapshot_refetches_draft(
         return await original(session)
 
     monkeypatch.setattr(
-        "app.services.price_service._fetch_latest_approved_draft",
+        "app.services.approved_price_list_cache._fetch_latest_approved_draft",
         counting_fetch,
     )
     for _ in range(20):
@@ -62,7 +62,7 @@ async def test_snapshot_serves_batch_with_one_draft_fetch(
         return await original(session)
 
     monkeypatch.setattr(
-        "app.services.price_service._fetch_latest_approved_draft",
+        "app.services.approved_price_list_cache._fetch_latest_approved_draft",
         counting_fetch,
     )
     snapshot = await load_approved_price_list_snapshot(db_session)

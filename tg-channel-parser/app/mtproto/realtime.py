@@ -58,13 +58,6 @@ def _build_handlers(channel_ids: list[int]) -> list[Any]:
     ]
 
 
-async def run_realtime() -> None:
-    """Deprecated: use ``app.mtproto.runtime.run_mtproto_runtime``."""
-    from app.mtproto.runtime import run_mtproto_runtime
-
-    await run_mtproto_runtime()
-
-
 async def _on_new_post(_client: Client, message: Any) -> None:
     factory = get_session_factory()
     try:

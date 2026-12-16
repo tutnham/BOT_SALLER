@@ -6,7 +6,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import select, tuple_, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import require_api_token
@@ -38,6 +38,26 @@ class PostOut(BaseModel):
 class PostsPageOut(BaseModel):
     items: list[PostOut]
     next_cursor: str | None = None
+
+
+def _matching_post_ids(
+    *,
+    channel_id: int,
+    content_type: ParserContentType | None,
+    from_: datetime,
+):
+    scoped = select(ParserPost.id).where(
+        ParserPost.channel_id == channel_id,
+        ParserPost.excluded.is_(False),
+    )
+    if content_type is not None:
+        scoped = scoped.where(ParserPost.content_type == content_type)
+    by_post_date = scoped.where(ParserPost.post_date >= from_)
+    by_edited = scoped.where(
+        ParserPost.edited_at.isnot(None),
+        ParserPost.edited_at >= from_,
+    )
+    return union(by_post_date, by_edited).subquery()
 
 
 @router.get("", response_model=PostsPageOut, dependencies=[Depends(require_api_token)])
@@ -72,26 +92,22 @@ async def list_posts(
             next_cursor=None,
         )
 
-    stmt = (
-        select(ParserPost)
-        .where(
-            ParserPost.channel_id == channel_id,
-            ParserPost.excluded.is_(False),
-        )
-        .order_by(ParserPost.post_date.asc(), ParserPost.id.asc())
+    stmt = select(ParserPost).where(
+        ParserPost.channel_id == channel_id,
+        ParserPost.excluded.is_(False),
     )
     if content_type is not None:
         stmt = stmt.where(ParserPost.content_type == content_type)
     if from_ is not None:
-        stmt = stmt.where(
-            or_(ParserPost.post_date >= from_, ParserPost.edited_at >= from_)
+        matching_ids = _matching_post_ids(
+            channel_id=channel_id, content_type=content_type, from_=from_
         )
+        stmt = stmt.where(ParserPost.id.in_(select(matching_ids.c.id)))
+    stmt = stmt.order_by(ParserPost.post_date.asc(), ParserPost.id.asc())
     cursor_key: tuple[datetime, int] | None = None
     if cursor is not None:
         cursor_key = decode_cursor(cursor)
-        stmt = stmt.where(
-            tuple_(ParserPost.post_date, ParserPost.id) > cursor_key
-        )
+        stmt = stmt.where(tuple_(ParserPost.post_date, ParserPost.id) > cursor_key)
     stmt = stmt.limit(limit + 1)
     result = await db.execute(stmt)
     rows = list(result.scalars().all())

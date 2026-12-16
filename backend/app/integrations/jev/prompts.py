@@ -147,3 +147,51 @@ def build_batch_questions(
             "criteria": criteria,
         }
     return questions
+
+
+REQUEST_SKU_PROMPT_VERSION = "request-sku-bind-v1"
+REQUEST_SKU_SCHEMA_VERSION = "request-sku-decision-v1"
+
+_REQUEST_PRICE_TRUE = (
+    "The line asks for a product price or availability quote from the catalog, "
+    "for example a phone model with storage or color."
+)
+_REQUEST_PRICE_FALSE = (
+    "Not a product price request: greeting, thanks, delivery question, "
+    "unrelated chat, or text without a purchasable SKU intent."
+)
+
+
+def build_request_sku_state(
+    *,
+    client_line: str,
+    candidates: Sequence[dict[str, str]],
+) -> dict[str, Any]:
+    return {
+        "client_line": client_line,
+        "sku_candidates": list(candidates),
+    }
+
+
+def build_request_sku_questions(candidates: Sequence[str]) -> dict[str, Any]:
+    criteria = {
+        sku: f"The client line refers to this catalog SKU: {sku}."
+        for sku in candidates
+    }
+    return {
+        "is_price_request": {
+            "type": "noul",
+            "instructions": (
+                "Does `client_line` ask for a price on a product from `sku_candidates`?"
+            ),
+            "criteria": {"true": _REQUEST_PRICE_TRUE, "false": _REQUEST_PRICE_FALSE},
+        },
+        "sku_binding": {
+            "type": "choice",
+            "instructions": (
+                "Which `sku_candidates` entry matches `client_line`? "
+                "Option names are exact sku_key values. Choose only from criteria keys."
+            ),
+            "criteria": criteria,
+        },
+    }

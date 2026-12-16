@@ -18,6 +18,7 @@ from tests.conftest import (
     PRICE_PUBLISH_CHAT_ID,
     MockLLMClient,
     MockTelegramClient,
+    price_publish_sent,
 )
 
 
@@ -68,6 +69,7 @@ async def test_approve_and_reject_transitions(
     seed_employee_telegram_id: int,
     seed_group_chat_id: int,
     seed_client_group,
+    userbot_price_sends,
 ) -> None:
     draft = PriceListDraft(
         items=[
@@ -103,11 +105,16 @@ async def test_approve_and_reject_transitions(
     assert draft.status == "approved"
     assert draft.approved_by == seed_employee.id
     assert draft.approved_by_telegram_id == seed_employee_telegram_id
-    assert any(chat_id == PRICE_PUBLISH_CHAT_ID for chat_id, _, _ in mock_telegram.sent)
+    assert price_publish_sent(
+        PRICE_PUBLISH_CHAT_ID,
+        mock_telegram=mock_telegram,
+        userbot_price_sends=userbot_price_sends,
+    )
     assert any("утверждён" in text for _, text, _ in mock_telegram.sent)
 
     # Duplicate approve
     mock_telegram.sent.clear()
+    userbot_price_sends.clear()
     resp2 = await webhook_client.post(
         "/telegram/webhook",
         headers={"X-Webhook-Secret": "test-webhook-secret"},
@@ -125,7 +132,11 @@ async def test_approve_and_reject_transitions(
     await db_session.refresh(draft)
     assert draft.status == "approved"
     assert any("уже обработан" in text for _, text, _ in mock_telegram.sent)
-    assert not any(chat_id == PRICE_PUBLISH_CHAT_ID for chat_id, _, _ in mock_telegram.sent)
+    assert not price_publish_sent(
+        PRICE_PUBLISH_CHAT_ID,
+        mock_telegram=mock_telegram,
+        userbot_price_sends=userbot_price_sends,
+    )
 
 
 @pytest.mark.asyncio

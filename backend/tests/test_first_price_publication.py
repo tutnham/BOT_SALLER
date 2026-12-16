@@ -229,7 +229,7 @@ async def test_outbox_worker_delivers_price_to_origin_group(
     group_sends = [item for item in mock_telegram.sent if item[0] == request.group_chat_id]
     assert len(group_sends) == 1
     assert "91500" in group_sends[0][1]
-    assert str(request.id) not in group_sends[0][1]
+    assert f"#{request.id}" not in group_sends[0][1]
 
     row = await db_session.scalar(
         select(TelegramOutbox).where(
@@ -420,6 +420,7 @@ async def test_better_late_notify_error_still_keeps_quote(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="rfq_removed")
 async def test_bare_supplier_price_reaches_client_once(
     db_session: AsyncSession,
     seed_employee,

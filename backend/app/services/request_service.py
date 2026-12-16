@@ -27,6 +27,7 @@ from app.parsers.canonical_sku import (
     PRICE_LIST_SKU_KEY_FIELD,
     build_canonical_sku_key,
     parse_batch_line,
+    price_list_sku_key_from_normalized,
 )
 from app.parsers.request_normalizer import parse_request_text
 from app.services.alert_service import notify_request_staff
@@ -237,18 +238,6 @@ async def create_request(
         attrs = parse_batch_line(segment)
         sku_key = build_canonical_sku_key(attrs)
         segment_price_sku = exact_sku_key
-        if sku_key is None and segment_price_sku is None:
-            from app.services.request_sku_jev_service import maybe_bind_request_sku_with_jev
-
-            jev_decision = await maybe_bind_request_sku_with_jev(
-                session,
-                source_line=segment,
-                normalized=normalized_json,
-            )
-            if jev_decision.auto_applied and jev_decision.sku_key:
-                segment_price_sku = jev_decision.sku_key
-        if segment_price_sku:
-            normalized_json[PRICE_LIST_SKU_KEY_FIELD] = segment_price_sku
         request = Request(
             group_chat_id=group_chat_id,
             employee_id=employee_id,
@@ -261,6 +250,24 @@ async def create_request(
         )
         session.add(request)
         await session.flush()
+        if sku_key is None and segment_price_sku is None:
+            from app.services.request_sku_jev_service import maybe_bind_request_sku_with_jev
+
+            jev_decision = await maybe_bind_request_sku_with_jev(
+                session,
+                source_line=segment,
+                normalized=normalized_json,
+                request_id=request.id,
+            )
+            if jev_decision.auto_applied and jev_decision.sku_key:
+                segment_price_sku = jev_decision.sku_key
+        if segment_price_sku:
+            normalized_json = {
+                **normalized_json,
+                PRICE_LIST_SKU_KEY_FIELD: segment_price_sku,
+            }
+            request.normalized_json = normalized_json
+            await session.flush()
         created.append(request)
 
     await commit_or_flush(session)
@@ -288,7 +295,9 @@ async def create_request(
         lookup = await lookup_approved_price_list(
             session,
             canonical_sku_key=request.canonical_sku_key or "",
-            price_list_sku_key=exact_sku_key,
+            price_list_sku_key=price_list_sku_key_from_normalized(
+                request.normalized_json
+            ),
             snapshot=price_snapshot,
         )
         if lookup.reason is None:
