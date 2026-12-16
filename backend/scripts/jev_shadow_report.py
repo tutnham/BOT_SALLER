@@ -9,8 +9,8 @@ from sqlalchemy import select
 
 from app.db.models import RequestAiDecision, SupplierAiDecision
 from app.db.session import get_session_factory
-from app.services.jev_shadow_eval import summarize, summarize_request_bindings
 from app.integrations.jev.prompts import PROVIDER
+from app.services.jev_shadow_eval import summarize, summarize_request_bindings
 
 
 async def _main() -> None:

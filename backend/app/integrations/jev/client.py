@@ -28,6 +28,8 @@ from app.integrations.jev.models import (
     JevRequestSkuResponse,
 )
 from app.integrations.jev.prompts import (
+    BINDING_AMBIGUOUS,
+    BINDING_NONE,
     build_batch_questions,
     build_batch_state,
     build_questions,
@@ -50,6 +52,15 @@ class JevClientProtocol(Protocol):
         candidates: Sequence[JevCandidate],
         correlation_id: str,
     ) -> JevProviderResponse:
+        ...
+
+    async def classify_request_sku_line(
+        self,
+        *,
+        client_line: str,
+        candidates: Sequence[dict[str, str]],
+        correlation_id: str,
+    ) -> JevRequestSkuResponse:
         ...
 
 
@@ -160,13 +171,13 @@ class HttpJevClient:
         sku_keys = [str(row["sku_key"]) for row in candidates if row.get("sku_key")]
         if not sku_keys:
             raise JevInvalidResponse()
-        questions = build_request_sku_questions(sku_keys)
+        questions = build_request_sku_questions(list(candidates))
         payload: dict[str, Any] = {
             "state": build_request_sku_state(client_line=client_line, candidates=candidates),
             "model": settings.jev_model,
             "questions": questions,
         }
-        allowed = set(sku_keys)
+        allowed = set(sku_keys) | {BINDING_NONE, BINDING_AMBIGUOUS}
         return await self._post_with_retries(
             payload,
             lambda data: _parse_request_sku_success(data, allowed),
@@ -339,6 +350,7 @@ def _parse_request_sku_success(data: object, allowed_binding: set[str]) -> JevRe
     binding_choice = binding.get("choice")
     probabilities = binding.get("probabilities")
     confidence = binding.get("confidence")
+    allowed_binding = allowed_binding | {BINDING_NONE, BINDING_AMBIGUOUS}
     if not isinstance(binding_choice, str) or binding_choice not in allowed_binding:
         raise JevInvalidResponse()
     try:

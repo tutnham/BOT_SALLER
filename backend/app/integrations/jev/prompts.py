@@ -149,7 +149,7 @@ def build_batch_questions(
     return questions
 
 
-REQUEST_SKU_PROMPT_VERSION = "request-sku-bind-v1"
+REQUEST_SKU_PROMPT_VERSION = "request-sku-bind-v2"
 REQUEST_SKU_SCHEMA_VERSION = "request-sku-decision-v1"
 
 _REQUEST_PRICE_TRUE = (
@@ -173,11 +173,27 @@ def build_request_sku_state(
     }
 
 
-def build_request_sku_questions(candidates: Sequence[str]) -> dict[str, Any]:
-    criteria = {
-        sku: f"The client line refers to this catalog SKU: {sku}."
-        for sku in candidates
+def _request_sku_binding_criteria(candidates: Sequence[dict[str, str]]) -> dict[str, str]:
+    criteria: dict[str, str] = {
+        BINDING_NONE: (
+            "The message names a product that is not any listed order, "
+            "or it does not refer to a listed order."
+        ),
+        BINDING_AMBIGUOUS: (
+            "More than one listed candidate fits, or the text is only a bare price."
+        ),
     }
+    for row in candidates:
+        sku = str(row.get("sku_key") or "")
+        if not sku:
+            continue
+        title = str(row.get("title") or sku)
+        criteria[sku] = f"The client line refers to this catalog SKU: {sku}. Title: {title}."
+    return criteria
+
+
+def build_request_sku_questions(candidates: Sequence[dict[str, str]]) -> dict[str, Any]:
+    criteria = _request_sku_binding_criteria(candidates)
     return {
         "is_price_request": {
             "type": "noul",

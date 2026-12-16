@@ -22,4 +22,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Irreversible: parser_ai_results had no writers before this drop; historical rows are gone.
     pass

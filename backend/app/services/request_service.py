@@ -251,7 +251,9 @@ async def create_request(
         session.add(request)
         await session.flush()
         if sku_key is None and segment_price_sku is None:
-            from app.services.request_sku_jev_service import maybe_bind_request_sku_with_jev
+            from app.services.request_sku_jev_service import (
+                maybe_bind_request_sku_with_jev,
+            )
 
             jev_decision = await maybe_bind_request_sku_with_jev(
                 session,

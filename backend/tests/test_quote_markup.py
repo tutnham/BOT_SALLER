@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
-pytestmark = pytest.mark.skip(reason="rfq_removed")
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import MarkupRule, QuoteSource
@@ -12,6 +10,8 @@ from app.handlers.supplier_messages import handle_reply
 from app.services.quote_service import display_price_for_group, upsert_quote
 from app.services.request_service import create_request
 from tests.conftest import MockTelegramClient
+
+pytestmark = pytest.mark.skip(reason="rfq_removed")
 
 
 @pytest.mark.asyncio

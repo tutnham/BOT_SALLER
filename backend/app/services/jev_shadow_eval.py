@@ -70,10 +70,12 @@ def summarize_request_bindings(rows: list[RequestAiDecision]) -> dict[str, objec
     auto = [row for row in rows if row.recommended_action == "auto_bind"]
     errors = [row for row in rows if row.error_code]
     latencies = [row.latency_ms for row in rows if row.latency_ms is not None]
-    billable = rows
-    input_tokens = sum(row.input_tokens or 0 for row in billable)
-    output_tokens = sum(row.output_tokens or 0 for row in billable)
-    promotion_ready = len(rows) >= 100 and len(auto) >= 95
+    input_tokens = sum(row.input_tokens or 0 for row in rows)
+    output_tokens = sum(row.output_tokens or 0 for row in rows)
+    promotion_ready = (
+        len(rows) >= 100
+        and Decimal(len(auto)) / Decimal(len(rows)) >= Decimal("0.95")
+    )
     auto_rate: str | None
     if not rows:
         auto_rate = None
