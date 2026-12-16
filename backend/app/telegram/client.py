@@ -109,8 +109,10 @@ class TelegramClientProtocol(Protocol):
         *,
         parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
+        ephemeral_message_id: int | None = None,
+        receiver_user_id: int | None = None,
     ) -> None:
-        """Edit existing message text."""
+        """Edit existing message text. Ephemeral ids stay in the same staff bubble."""
         ...
 
     async def get_chat(self, chat_id: int) -> dict[str, Any] | None:
@@ -297,9 +299,31 @@ class TelegramClient:
         *,
         parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
+        ephemeral_message_id: int | None = None,
+        receiver_user_id: int | None = None,
     ) -> None:
-        """Edit existing message text."""
-        payload: dict[str, Any] = {
+        """Edit existing message text. Ephemeral ids stay in the same staff bubble."""
+        if ephemeral_message_id is not None:
+            if receiver_user_id is None:
+                raise TelegramSendError("ephemeral_receiver_required")
+            payload = {
+                "chat_id": chat_id,
+                "receiver_user_id": int(receiver_user_id),
+                "ephemeral_message_id": int(ephemeral_message_id),
+                "text": text,
+            }
+            if parse_mode is not None:
+                payload["parse_mode"] = parse_mode
+            if reply_markup is not None:
+                payload["reply_markup"] = reply_markup
+            await self._request(
+                "editEphemeralMessageText",
+                payload,
+                throttle_chat_id=None,
+                return_result=False,
+            )
+            return
+        payload = {
             "chat_id": chat_id,
             "message_id": message_id,
             "text": text,

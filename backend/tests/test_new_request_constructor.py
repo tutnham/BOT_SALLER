@@ -80,7 +80,8 @@ async def test_constructor_creates_request_and_queues_price(
         _callback("emp:menu_new:0:0", chat_id=chat_id, user_id=user_id, message_id=1),
         telegram=telegram,
     )
-    assert "iPhone" in _flat(telegram.sent[-1][2])
+    assert "iPhone" in _flat(telegram.edited[-1][3])
+    assert telegram.edited[-1][1] == 1
 
     steps = [
         "emp:req_cat:1:0",
@@ -89,12 +90,13 @@ async def test_constructor_creates_request_and_queues_price(
         "emp:req_step:iphone~17~Pro Max~512GB:0",
         "emp:req_step:iphone~17~Pro Max~512GB~Orange:0",
     ]
-    for index, data in enumerate(steps, start=2):
+    for data in steps:
         await handle_employee_callback(
             db_session,
-            _callback(data, chat_id=chat_id, user_id=user_id, message_id=index),
+            _callback(data, chat_id=chat_id, user_id=user_id, message_id=1),
             telegram=telegram,
         )
+    assert all(item[1] == 1 for item in telegram.edited)
 
     request = await db_session.scalar(select(Request))
     assert request is not None
@@ -107,6 +109,25 @@ async def test_constructor_creates_request_and_queues_price(
     outbox = await db_session.scalar(select(TelegramOutbox).where(TelegramOutbox.request_id == request.id))
     assert outbox is not None
     assert "113" in outbox.text
+
+
+@pytest.mark.asyncio
+async def test_group_catalog_edits_the_same_ephemeral_bubble() -> None:
+    from app.telegram.staff_send import StaffOnlyGroupClient
+
+    inner = MockTelegramClient()
+    client = StaffOnlyGroupClient(inner, group_chat_id=-100, receiver_user_id=5)
+    markup = {"inline_keyboard": [[{"text": "Apple Watch — 42 900 ₽", "callback_data": "x"}]]}
+    await client.edit_message_text(
+        -100,
+        0,
+        "Apple Watch",
+        reply_markup=markup,
+        ephemeral_message_id=42,
+    )
+    assert inner.sent == []
+    assert inner.deleted == []
+    assert inner.edited == [(-100, 42, "Apple Watch", markup)]
 
 
 def _flat(markup: dict | None) -> list[str]:
@@ -169,7 +190,7 @@ async def test_constructor_macbook_leaf_publishes_exact_price(
         _callback("emp:menu_new:0:0", chat_id=chat_id, user_id=user_id, message_id=1),
         telegram=telegram,
     )
-    assert "MacBook" in _flat(telegram.sent[-1][2])
+    assert "MacBook" in _flat(telegram.edited[-1][3])
 
     set_llm_client(mock_llm)
     try:

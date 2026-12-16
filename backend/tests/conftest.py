@@ -197,10 +197,13 @@ class MockTelegramClient:
         *,
         parse_mode: str | None = None,
         reply_markup: dict[str, Any] | None = None,
+        ephemeral_message_id: int | None = None,
+        receiver_user_id: int | None = None,
     ) -> None:
         if self.fail_edit:
             raise RuntimeError("edit failed")
-        self.edited.append((chat_id, message_id, text, reply_markup))
+        target = int(ephemeral_message_id or message_id)
+        self.edited.append((chat_id, target, text, reply_markup))
 
     async def set_my_commands(
         self,

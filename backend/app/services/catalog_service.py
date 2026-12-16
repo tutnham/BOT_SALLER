@@ -284,6 +284,8 @@ def classify_path(
     """``node`` или ``leaf``. Ключи уже выбранных уровней — последний список."""
     family, picks = decode_path(path)
     matched = [row for row in rows if row.family == family]
+    if family == "other":
+        return "leaf", None, [], matched, []
     consumed: list[str] = []
     index = 0
     for level in _LEVELS:
@@ -312,10 +314,28 @@ def source_text_for(row: CatalogRow) -> str:
 
 
 def leaf_label(row: CatalogRow) -> str:
+    if row.family == "other":
+        name = (row.title or row.brand or "Товар").strip() or "Товар"
+        place = " ".join(part for part in (row.region, row.sim) if part)
+        if place and place.casefold() not in name.casefold():
+            return f"{name} ({place})"
+        return name
     place = " ".join(part for part in (row.region, row.sim) if part)
     if place:
         return place
     return row.title or source_text_for(row)
+
+
+def fit_price_label(name: str, price: str, *, limit: int = 64) -> str:
+    """Подпись кнопки: цена всегда целиком, имя ужимается под лимит Telegram."""
+    suffix = f" — {price}"
+    label = (name or "Товар").strip() or "Товар"
+    if len(label) + len(suffix) <= limit:
+        return f"{label}{suffix}"
+    room = limit - len(suffix) - 1
+    if room < 1:
+        return price[:limit]
+    return f"{label[:room].rstrip()}…{suffix}"
 
 
 def browse_price_line(row: CatalogRow, review: dict[str, Any] | None) -> str:
@@ -503,6 +523,9 @@ def _path_screen(
             data, token = catalog_callback(namespace, action, child)
             if token:
                 tokens[token] = child
+            if mode == "request" and level:
+                branch = [row for row in matched if _slot(row, level) == key]
+                label = _priced_option(label, branch)
             button_rows.append((label, data))
 
         def page_data(next_page: int) -> str:
@@ -527,7 +550,7 @@ def _path_screen(
     if mode == "request":
         button_rows = [
             (
-                f"{leaf_label(row)} — {format_rub_amount(row.price)}",
+                fit_price_label(leaf_label(row), format_rub_amount(row.price)),
                 CallbackData(namespace=namespace, action="req_leaf", arg=row.item_id).encode(),
             )
             for row in _sorted_leaf(matched)
@@ -539,6 +562,7 @@ def _path_screen(
                 tokens[token] = path
             return data
 
+        ordered = _sorted_leaf(matched)
         markup = catalog_keyboard(
             button_rows,
             page=page,
@@ -547,7 +571,12 @@ def _path_screen(
             home_data=home,
             extra=_request_rows(namespace),
         )
-        body = crumb
+        start = max(page, 0) * 8
+        visible = [
+            f"{leaf_label(row)} — {format_rub_amount(row.price)}"
+            for row in ordered[start : start + 8]
+        ]
+        body = f"{crumb}\n\n" + "\n".join(visible) if visible else crumb
     else:
         lines = [
             browse_price_line(row, (review_by_sku or {}).get(row.sku_key))
@@ -578,6 +607,17 @@ def _path_screen(
                 markup["inline_keyboard"].insert(0, nav)
         body = f"{crumb}\n\n{body}" if body else f"{crumb}\n\nВ этой ветке цен нет."
     return _Built(body[:4000], markup, tokens)
+
+
+def _priced_option(label: str, rows: list[CatalogRow]) -> str:
+    from app.services.price_service import format_rub_amount
+
+    if not rows:
+        return label
+    prices = {row.price for row in rows}
+    if len(prices) == 1:
+        return fit_price_label(label, format_rub_amount(rows[0].price))
+    return fit_price_label(label, f"от {format_rub_amount(min(prices))}")
 
 
 def _request_rows(namespace: str) -> list[list[dict[str, Any]]]:

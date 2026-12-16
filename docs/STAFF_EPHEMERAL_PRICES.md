@@ -17,7 +17,7 @@
 | `/cheaper N`: закуп канала ниже текущего | Ничего публичного | Ephemeral каждому сотруднику/владельцу + уведомление инициатора в личку |
 | `/cheaper N`: клиентская цена ниже, закуп не ниже | Одно сообщение `supplier_quote_parsed` с новой ценой | Все участники; подтверждение сотруднику только в личку |
 
-Код: `app/services/staff_ephemeral_notify.py`, вызовы из `supplier_messages`, `supplier_batch_service`, `daily_sku_price_service`, `channel_sku_price_service`.
+Код: `app/services/staff_ephemeral_notify.py`, вызовы из `channel_sku_price_service`. Каталог «Новый запрос» в клиентской группе тоже ephemeral: клики правят тот же пузырь через `editEphemeralMessageText` (`StaffOnlyGroupClient`), а не удаляют его и не шлют новый.
 
 Известные ограничения аудита вне scope этой фичи: заголовок сводки пакета содержит `batch_id`; ответы старых NL-команд в группе могут быть служебными. Новый `/cheaper` и его NL-синонимы всегда отвечают в личку сотрудника.
 

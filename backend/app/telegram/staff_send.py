@@ -59,6 +59,22 @@ class StaffOnlyGroupClient:
         text: str,
         **kwargs: Any,
     ) -> None:
+        ephemeral_id = kwargs.get("ephemeral_message_id")
+        if (
+            ephemeral_id
+            and int(chat_id) == self._group_chat_id
+            and not public_client_send_active()
+        ):
+            await self._inner.edit_message_text(
+                chat_id,
+                message_id,
+                text,
+                parse_mode=kwargs.get("parse_mode"),
+                reply_markup=kwargs.get("reply_markup"),
+                ephemeral_message_id=int(ephemeral_id),
+                receiver_user_id=self._receiver_user_id,
+            )
+            return
         if int(chat_id) != self._group_chat_id or public_client_send_active():
             await self._inner.edit_message_text(chat_id, message_id, text, **kwargs)
             return

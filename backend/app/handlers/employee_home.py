@@ -25,7 +25,7 @@ from app.services.request_service import (
     list_open_requests_for_employee,
     load_request_for_employee,
 )
-from app.telegram.client import TelegramClientProtocol
+from app.telegram.client import TelegramClientProtocol, TelegramSendError
 from app.telegram.home_buttons import (
     EMP_COLLECTED_PRICES,
     EMP_MENU,
@@ -52,21 +52,43 @@ def _prompt_markup() -> dict:
     return inline_keyboard([cancel_row("emp")])
 
 
+def _callback_screen(message: dict) -> tuple[int | None, int | None]:
+    """Обычный message_id и id ephemeral-пузыря. 0 у ephemeral не является адресом."""
+    raw_ephemeral = message.get("ephemeral_message_id")
+    raw_message = message.get("message_id")
+    ephemeral_id = int(raw_ephemeral) if raw_ephemeral else None
+    message_id = int(raw_message) if raw_message else None
+    return message_id, ephemeral_id
+
+
 async def _show(
     telegram: TelegramClientProtocol,
     chat_id: int,
     text: str,
     reply_markup: dict | None = None,
     message_id: int | None = None,
+    ephemeral_message_id: int | None = None,
 ) -> None:
-    if message_id is not None:
+    if message_id is not None or ephemeral_message_id is not None:
         try:
             await telegram.edit_message_text(
-                chat_id, int(message_id), text, reply_markup=reply_markup
+                chat_id,
+                int(message_id or 0),
+                text,
+                reply_markup=reply_markup,
+                ephemeral_message_id=ephemeral_message_id,
             )
             return
+        except TelegramSendError as exc:
+            if "message is not modified" in (exc.description or "").lower():
+                return
         except Exception:
-            pass
+            logger.warning(
+                "catalog edit failed chat_id={} message_id={} ephemeral={}",
+                chat_id,
+                message_id,
+                ephemeral_message_id,
+            )
     await telegram.send_message(chat_id, text, reply_markup=reply_markup)
 
 
@@ -190,8 +212,7 @@ async def handle_employee_callback(
     callback_id = callback_query.get("id", "")
     message = callback_query.get("message") or {}
     chat_id = int((message.get("chat") or {}).get("id") or 0)
-    raw_message_id = message.get("message_id")
-    message_id = int(raw_message_id) if raw_message_id else None
+    message_id, ephemeral_id = _callback_screen(message)
     data = CallbackData.decode(callback_query.get("data"))
     if data is None or data.namespace != "emp":
         return "ignored"
@@ -213,6 +234,8 @@ async def handle_employee_callback(
             chat_id=chat_id,
             is_private_chat=str((message.get("chat") or {}).get("type") or "") == "private",
             telegram=telegram,
+            message_id=message_id,
+            ephemeral_message_id=ephemeral_id,
         )
         return "ok"
 
@@ -262,6 +285,7 @@ async def handle_employee_callback(
             telegram_id=telegram_id,
             chat_id=chat_id,
             message_id=message_id,
+            ephemeral_message_id=ephemeral_id,
             data=data,
             telegram=telegram,
         )
@@ -278,6 +302,8 @@ async def handle_employee_callback(
             chat_id=chat_id,
             group_chat_id=int(group.chat_id),
             telegram=telegram,
+            message_id=message_id,
+            ephemeral_message_id=ephemeral_id,
         )
         return "ok"
 
@@ -469,6 +495,8 @@ async def _begin_new_request(
     chat_id: int,
     is_private_chat: bool,
     telegram: TelegramClientProtocol,
+    message_id: int | None = None,
+    ephemeral_message_id: int | None = None,
 ) -> None:
     if not is_private_chat:
         await _open_request_constructor(
@@ -477,6 +505,8 @@ async def _begin_new_request(
             chat_id=chat_id,
             group_chat_id=chat_id,
             telegram=telegram,
+            message_id=message_id,
+            ephemeral_message_id=ephemeral_message_id,
         )
         return
 
@@ -495,6 +525,8 @@ async def _begin_new_request(
             chat_id=chat_id,
             group_chat_id=int(groups[0].chat_id),
             telegram=telegram,
+            message_id=message_id,
+            ephemeral_message_id=ephemeral_message_id,
         )
         return
     rows = [
@@ -502,10 +534,13 @@ async def _begin_new_request(
         for group in groups[:8]
     ]
     rows.append(cancel_row("emp"))
-    await telegram.send_message(
+    await _show(
+        telegram,
         chat_id,
         render_template("employee_ask_pick_group"),
-        reply_markup=inline_keyboard(rows),
+        inline_keyboard(rows),
+        message_id,
+        ephemeral_message_id,
     )
 
 
@@ -517,6 +552,7 @@ async def _open_request_constructor(
     group_chat_id: int,
     telegram: TelegramClientProtocol,
     message_id: int | None = None,
+    ephemeral_message_id: int | None = None,
 ) -> None:
     await admin_service.set_dialog(
         session,
@@ -531,6 +567,7 @@ async def _open_request_constructor(
         group_chat_id=group_chat_id,
         telegram=telegram,
         message_id=message_id,
+        ephemeral_message_id=ephemeral_message_id,
     )
 
 
@@ -542,6 +579,7 @@ async def _render_request_tree(
     group_chat_id: int,
     telegram: TelegramClientProtocol,
     message_id: int | None = None,
+    ephemeral_message_id: int | None = None,
     path: str | None = None,
     page: int = 0,
 ) -> None:
@@ -566,7 +604,14 @@ async def _render_request_tree(
             telegram=telegram,
         )
         return
-    await _show(telegram, chat_id, screen.text, screen.markup, message_id)
+    await _show(
+        telegram,
+        chat_id,
+        screen.text,
+        screen.markup,
+        message_id,
+        ephemeral_message_id,
+    )
 
 
 async def _employee_id(session: AsyncSession, telegram_id: int) -> int:
@@ -583,6 +628,7 @@ async def _handle_request_catalog(
     telegram_id: int,
     chat_id: int,
     message_id: int | None,
+    ephemeral_message_id: int | None,
     data: CallbackData,
     telegram: TelegramClientProtocol,
 ) -> None:
@@ -629,6 +675,7 @@ async def _handle_request_catalog(
         group_chat_id=group_chat_id,
         telegram=telegram,
         message_id=message_id,
+        ephemeral_message_id=ephemeral_message_id,
         path=path,
         page=data.page,
     )
