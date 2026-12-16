@@ -681,7 +681,6 @@ async def test_business_message_collects_new_bot_text_into_draft(
 
     monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
     monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
-    monkeypatch.setattr(get_settings(), "supplier_rfq_enabled", False)
     drafts: list[int] = []
 
     async def _parsed(*_args, **_kwargs) -> int:
@@ -762,7 +761,6 @@ async def test_business_price_update_notifies_same_chats(
 
     monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
     monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
-    monkeypatch.setattr(get_settings(), "supplier_rfq_enabled", False)
 
     async def _parsed(*_args, **_kwargs) -> int:
         return 1
@@ -1067,7 +1065,6 @@ async def _live_feed_setup(
 
     monkeypatch.setattr(get_settings(), "supplier_bot_ingest_enabled", True)
     monkeypatch.setattr(get_settings(), "supplier_bot_business_channel_enabled", True)
-    monkeypatch.setattr(get_settings(), "supplier_rfq_enabled", False)
 
     async def _parsed(*_args, **_kwargs) -> int:
         return 1

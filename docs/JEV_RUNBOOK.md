@@ -25,9 +25,9 @@ Webhook работает асинхронно (`WEBHOOK_ASYNC_ENABLED=true`, `OU
 
 ## Стадии
 
-0. `JEV_ENABLED=false`. Код задеплоен, вызовов нет. Перед стадией 1 база должна быть на миграции не ниже `0027_supplier_ai_decisions`. Текущий head backend — `0044_drop_supplier_rfq_tables` (`alembic upgrade head` из `backend/`). Классификатор ответов поставщика (`jev_supplier_classifier`) снят с runtime; таблица `supplier_ai_decisions` остаётся для истории RFQ-эпохи.
-1. `JEV_ENABLED=true` и `JEV_SHADOW_MODE=true` для **привязки строки заявки к SKU** (`request_sku_jev_service`): решение не пишется в `supplier_ai_decisions`, поведение клиентской цены не меняется.
-2. `JEV_SHADOW_MODE=false` для SKU-binding только после `python -m scripts.jev_shadow_report` (≥100 заявок, precision ≥95%). Автоподстановка `canonical_sku_key` — детерминированные пороги в коде после эвристики/Jev.
+0. `JEV_ENABLED=false`. Код задеплоен, вызовов нет. Перед стадией 1 база должна быть на миграции не ниже `0027_supplier_ai_decisions`. Текущий head backend — `0045_request_ai_decisions` (`alembic upgrade head` из `backend/`). Классификатор ответов поставщика (`jev_supplier_classifier`) снят с runtime; таблица `supplier_ai_decisions` остаётся для истории RFQ-эпохи.
+1. `JEV_ENABLED=true` и `JEV_SHADOW_MODE=true` для **привязки строки заявки к SKU** (`request_sku_jev_service`): каждая попытка пишется в `request_ai_decisions` (`shadow_mode=true`), в `supplier_ai_decisions` не дублируется; `sku_key` в заявку не подставляется, клиентская цена не меняется.
+2. `JEV_SHADOW_MODE=false` для SKU-binding только после `python -m scripts.jev_shadow_report`: в блоке `request_sku_binding` поле `promotion_ready_95_on_100` — **true** (≥100 строк и доля `recommended_action=auto_bind` ≥ 0.95, не «просто 95 штук auto»). Для ответов поставщика precision по-прежнему требует подтверждений сотрудника в `supplier_ai_decisions`. Автоподстановка `canonical_sku_key` — детерминированные пороги в коде после эвристики/Jev.
 3. Несколько кандидатов в auto-bind — только после отдельного порога ложных привязок, который утверждает владелец. Сейчас голая цена при нескольких кандидатах всегда `multiple_candidates_bare_price`.
 4. Следить за правками сотрудников. При росте ложных привязок вернуть shadow или выключить Jev. Circuit breaker (ниже) защищает только от сбоев провайдера, а не от ложных привязок — этот контроль остаётся ручным.
 
@@ -57,9 +57,11 @@ Breaker дополняет, а не заменяет kill switch `JEV_ENABLED=fa
 python -m scripts.jev_shadow_report
 ```
 
-Если нет подтверждений сотрудников, отчёт прямо говорит, что precision/recall не считаются. Не подставлять оценки вручную.
+Если нет подтверждений сотрудников, отчёт прямо говорит, что precision/recall по **поставщикам** не считаются. Не подставлять оценки вручную.
 
-Отчёт также показывает: распределение `reason_code` (какая корзина разбора доминирует: `jev_low_margin`, `jev_model_uncertain`, `multiple_candidates_bare_price`, …), суммы `input_tokens`/`output_tokens` и cache-hit rate (`from_cache` среди успешных строк). Пороги 0.95/0.95/0.20 менять только по данным shadow, не подгонять под отдельные кейсы.
+JSON содержит два блока: `supplier_replies` (как раньше) и `request_sku_binding` (`summarize_request_bindings`: `auto_bind_rate`, `promotion_ready_95_on_100`, `reason_code`, токены).
+
+Отчёт также показывает: распределение `reason_code` (какая корзина разбора доминирует: `jev_low_margin`, `jev_model_uncertain`, `multiple_candidates_bare_price`, `binding_none`, `binding_ambiguous`, …), суммы `input_tokens`/`output_tokens` и cache-hit rate (`from_cache` среди успешных строк). Пороги `JEV_PRICE_THRESHOLD` / `JEV_BIND_THRESHOLD` / `JEV_BIND_MARGIN` менять только по данным shadow, не подгонять под отдельные кейсы.
 
 Приемлемый порог ложной автопривязки для стадии 3 владелец фиксирует здесь числом до включения. Пока число не утверждено, стадия 3 запрещена.
 
@@ -77,4 +79,10 @@ JEV_STAGING=1 JEV_API_KEY=... pytest tests/staging/test_jev_real_api.py -q
 
 ## Привязка строки заявки к SKU прайса (после снятия RFQ)
 
-Классификатор ответов поставщика (`jev_supplier_classifier`) снят с runtime. Для заявок без `canonical_sku_key` используется `request_sku_jev_service`: топ-N (≤10) кандидатов из утверждённого прайса по `attrs_match_score`, эвристика margin/score, режим shadow через `JEV_SHADOW_MODE`. Автоподстановка `sku_key` в заявку — только при `JEV_SHADOW_MODE=false` и прохождении `jev_bind_threshold` / `jev_bind_margin` в коде; иначе строка остаётся на ручной разбор. Решения не пишутся в `supplier_ai_decisions` (поля RFQ). Промоушен в auto после `python -m scripts.jev_shadow_report` на ≥100 заявках с precision ≥95%. Hot-path клиентской цены: `canonical_sku` + `load_approved_price_list_snapshot` + публикация из прайса/парсера.
+Классификатор ответов поставщика (`jev_supplier_classifier`) снят с runtime. Для сегментов заявки без `canonical_sku_key` вызывается `request_sku_jev_service` из `create_request`: топ-N (≤10) SKU из утверждённого прайса по `attrs_match_score`, в Jev уходят `sku_key` + `title`.
+
+Контракт промпта `request-sku-bind-v2` (`REQUEST_SKU_PROMPT_VERSION`): noul `is_price_request` — полоса как у batch (`≤ 1 - JEV_PRICE_THRESHOLD` → ignore `not_price_request`, `< JEV_PRICE_THRESHOLD` → review, иначе binding); choice `sku_binding` — ключи кандидатов плюс `none` / `ambiguous` (как у supplier binding). `none` / `ambiguous` никогда не дают `auto_bind` (`reason_code` `binding_none` / `binding_ambiguous`). Auto-bind только если choice — реальный `sku_key`, `binding_confidence ≥ JEV_BIND_THRESHOLD`, margin по вероятностям ≥ `JEV_BIND_MARGIN`, и `JEV_SHADOW_MODE=false`.
+
+Аудит: таблица `request_ai_decisions` (`chosen_sku_key`, `reason_code`, `shadow_mode`, `candidate_set_hash`, …). Ранние выходы (`no_price_snapshot`, `jev_disabled`, …) тоже несут фактический `JEV_SHADOW_MODE`, не «всегда shadow».
+
+Hot-path клиентской цены без Jev: `canonical_sku` + `load_approved_price_list_snapshot` + публикация из прайса/парсера.

@@ -33,14 +33,7 @@ class Settings(BaseSettings):
     admin_alert_chat_id: int | None = None
     analytics_chat_id: int | None = None
     confidence_threshold: float = 0.75
-    supplier_bind_min_score: int = 3
-    supplier_bind_min_margin: int = 2
     supplier_reply_max_age_hours: int = 48
-    supplier_bind_llm_threshold: float = 0.85
-    # Window for retrying unbound supplier price messages after a new RFQ (0 = off).
-    supplier_rebind_window_hours: int = 24
-    supplier_bind_prompt_ttl_hours: int = 4
-    supplier_bind_session_ttl_hours: int = 4
     supplier_correction_window_minutes: int | None = 30
     supplier_implicit_thousands_enabled: bool = True
     supplier_price_min_rub: Decimal = Decimal("1000")
@@ -59,11 +52,6 @@ class Settings(BaseSettings):
     client_price_publication_policy: str = "first_valid_today"
     continue_collecting_after_publication: bool = True
     notify_employee_on_better_late_price: bool = True
-    supplier_single_candidate_auto_bind_enabled: bool = False
-    supplier_bind_buttons_enabled: bool = False
-    # Ask supplier "which request is this price for?" (confirm / ambiguous). Off: silent pending + operator inbox.
-    supplier_bind_ask_enabled: bool = False
-    suppliers_without_categories_policy: str = "skip_and_notify"
     tz: str = "Europe/Moscow"
     # CSV of telegram ids provisioned as owners by scripts/ensure_owners.py.
     bootstrap_owner_ids: str = ""
@@ -109,9 +97,6 @@ class Settings(BaseSettings):
     channel_price_max_age_minutes: int = 1440
     # Новый запрос в чате заказчика берёт цену из последнего утверждённого прайса.
     price_list_instant_answer_enabled: bool = True
-    # Запросы поставщикам в личке (RFQ/баргейн/перепроверка) выключены по умолчанию:
-    # цены берутся только из утверждённого прайса. true = прежний режим рассылки.
-    supplier_rfq_enabled: bool = False
     # Прайс старше этого срока не используется для ответа клиенту.
     price_list_max_age_hours: int = 26
     # Периодическая синхронизация прайс-каналов: интервал в минутах (0 = выкл)
@@ -333,14 +318,14 @@ class Settings(BaseSettings):
             )
         return value
 
-    @field_validator("confidence_threshold", "supplier_bind_llm_threshold")
+    @field_validator("confidence_threshold")
     @classmethod
     def _validate_unit_interval(cls, value: float) -> float:
         if not 0.0 < value <= 1.0:
             raise ValueError("confidence thresholds must be in (0, 1]")
         return value
 
-    @field_validator("supplier_reply_max_age_hours", "supplier_bind_session_ttl_hours")
+    @field_validator("supplier_reply_max_age_hours")
     @classmethod
     def _validate_positive_hours(cls, value: int) -> int:
         if value <= 0:

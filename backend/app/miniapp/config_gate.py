@@ -15,8 +15,6 @@ def miniapp_enabled() -> bool:
 def feature_flags() -> dict[str, Any]:
     settings = get_settings()
     return {
-        # Prod: держать false; мини-апп читает только flags, не nav.pending.
-        "supplier_rfq_enabled": settings.supplier_rfq_enabled,
         "price_list_instant_answer_enabled": settings.price_list_instant_answer_enabled,
         "auto_publish_first_valid_price": settings.auto_publish_first_valid_price,
         "channel_sku_price_projection_enabled": settings.channel_sku_price_projection_enabled,

@@ -40,7 +40,7 @@ from app.telegram.client import (
     TelegramSendError,
     get_telegram_client,
 )
-from app.telegram.home_buttons import EMP_PENDING_REPLIES, OWNER_BUTTONS, OWNER_MENU
+from app.telegram.home_buttons import OWNER_BUTTONS, OWNER_MENU
 from app.telegram.keyboards import (
     CallbackData,
     button,
@@ -164,21 +164,9 @@ async def handle_admin_message(
             session, dialog, owner_id, chat_id, message, telegram
         )
 
-    if text == EMP_PENDING_REPLIES:
-        from app.handlers.employee_inbox import send_pending_inbox
-
-        await send_pending_inbox(
-            session,
-            chat_id=chat_id,
-            telegram=telegram,
-            employee=None,
-            is_owner=True,
-        )
-        return "ok"
-
     # Владельческие команды, у которых нет кнопок: иначе общий префикс "/"
     # ловит их раньше и вместо ответа открывает меню.
-    if text.startswith(("/markup", "/supplier_cat", "/bind")):
+    if text.startswith(("/markup", "/supplier_cat")):
         from app.handlers.owner_commands import handle_owner_message
 
         return await handle_owner_message(session, message, telegram=telegram)
@@ -497,71 +485,6 @@ async def _dispatch_callback(
         )
         return
 
-    if action == "bind_pick":
-        from app.handlers.supplier_messages import manual_bind_message
-
-        result = await manual_bind_message(
-            session,
-            message_in_id=cd.arg,
-            request_id=cd.page,
-            telegram=telegram,
-        )
-        if result == "ok":
-            text = render_template("bind_ok", request_id=cd.page)
-        elif result == "already_bound":
-            text = render_template("bind_already", request_id=cd.page)
-        else:
-            text = render_template("bind_failed", reason=result)
-        await _send_or_edit(
-            telegram, chat_id=chat_id, text=text, message_id=message_id
-        )
-        return
-
-    if action == "bind_unbind":
-        from app.handlers.supplier_messages import unbind_message
-
-        result = await unbind_message(session, message_in_id=cd.arg, telegram=telegram)
-        text = (
-            render_template("bind_unbound_ok")
-            if result == "ok"
-            else render_template("bind_failed", reason=result)
-        )
-        await _send_or_edit(
-            telegram, chat_id=chat_id, text=text, message_id=message_id
-        )
-        return
-
-    if action == "bind_ignore":
-        from app.handlers.supplier_messages import unbind_message
-
-        result = await unbind_message(
-            session, message_in_id=cd.arg, telegram=telegram, status="ignored"
-        )
-        text = (
-            render_template("bind_ignored_ok")
-            if result == "ok"
-            else render_template("bind_failed", reason=result)
-        )
-        await _send_or_edit(
-            telegram, chat_id=chat_id, text=text, message_id=message_id
-        )
-        return
-
-    if action == "bind_stop":
-        try:
-            await cancel_request(session, request_id=cd.arg)
-            text = render_template("bind_stop_ok", request_id=cd.arg)
-        except RequestNotFoundError:
-            text = render_template("purge_request_not_found", request_id=cd.arg)
-        except RequestNotOpenError:
-            text = render_template(
-                "admin_request_already_done", request_id=cd.arg
-            )
-        await _send_or_edit(
-            telegram, chat_id=chat_id, text=text, message_id=message_id
-        )
-        return
-
     if action == "requests":
         await _send_request_list(session, telegram, chat_id, cd.page, message_id=message_id)
         return
@@ -758,11 +681,6 @@ async def _dispatch_callback(
         await _send_supplier_detail(session, telegram, chat_id, cd.arg, message_id=message_id)
         return
 
-    if action == "supplier_toggle_rfq":
-        await admin_service.toggle_supplier_rfq(session, cd.arg)
-        await _send_supplier_detail(session, telegram, chat_id, cd.arg, message_id=message_id)
-        return
-
     if action == "sup_cat":
         await _send_supplier_categories(
             session, telegram, chat_id, cd.arg, message_id=message_id
@@ -892,119 +810,6 @@ async def _dispatch_callback(
 
     if action == "supplier_unbind_ch":
         await admin_service.unbind_supplier_price_channel(session, cd.arg)
-        await _send_supplier_detail(
-            session, telegram, chat_id, cd.arg, message_id=message_id
-        )
-        return
-
-    if action == "supplier_tgid_start":
-        await admin_service.set_dialog(
-            session,
-            telegram_id=owner_id,
-            state="await_supplier_telegram_id",
-            payload={"supplier_id": cd.arg},
-        )
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_supplier_tgid_prompt"),
-            message_id=message_id,
-            markup=inline_keyboard(
-                [[menu_button("Отмена", "supplier_detail", cd.arg)]]
-            ),
-        )
-        return
-
-    if action == "supplier_tgid_clear":
-        await admin_service.unbind_supplier_telegram_id(session, cd.arg)
-        await _send_supplier_detail(
-            session, telegram, chat_id, cd.arg, message_id=message_id
-        )
-        return
-
-    if action == "supplier_bind_start":
-        await admin_service.set_dialog(
-            session,
-            telegram_id=owner_id,
-            state="await_supplier_bind",
-            payload={"supplier_id": cd.arg},
-        )
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_supplier_bind_prompt"),
-            message_id=message_id,
-            markup=inline_keyboard(
-                [
-                    [
-                        menu_button("↩️ Переслать сообщение", "supplier_bind_forward", cd.arg),
-                        menu_button("🔗 Ссылка", "supplier_bind_link", cd.arg),
-                    ],
-                    [menu_button("⏭ Пропустить", "supplier_bind_skip", cd.arg)],
-                    [menu_button("Отмена", "supplier_detail", cd.arg)],
-                ]
-            ),
-        )
-        return
-
-    if action == "supplier_bind_forward":
-        await admin_service.set_dialog(
-            session,
-            telegram_id=owner_id,
-            state="await_supplier_forward",
-            payload={"supplier_id": cd.arg},
-        )
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_supplier_forward_prompt"),
-            message_id=message_id,
-            markup=inline_keyboard(
-                [[menu_button("Отмена", "supplier_detail", cd.arg)]]
-            ),
-        )
-        return
-
-    if action == "supplier_bind_link":
-        username = get_settings().telegram_bot_username
-        if not username:
-            await _send_or_edit(
-                telegram,
-                chat_id=chat_id,
-                text=render_template("admin_bind_link_unavailable"),
-                message_id=message_id,
-                markup=inline_keyboard(
-                    [[menu_button("↩️ Переслать сообщение", "supplier_bind_forward", cd.arg)],
-                     [menu_button("Отмена", "supplier_detail", cd.arg)]]
-                ),
-            )
-            return
-        bind_token = await admin_service.create_supplier_bind_token(
-            session, supplier_id=cd.arg, owner_id=owner_id
-        )
-        link = f"https://t.me/{username.lstrip('@')}?start={bind_token.token}"
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_supplier_bind_link", link=link),
-            message_id=message_id,
-            markup=inline_keyboard(
-                [
-                    _back_row("supplier_detail", cd.arg),
-                ]
-            ),
-        )
-        return
-
-    if action == "supplier_bind_skip":
-        await admin_service.clear_dialog(session, owner_id)
-        await _send_supplier_detail(
-            session, telegram, chat_id, cd.arg, message_id=message_id
-        )
-        return
-
-    if action == "supplier_unbind":
-        await admin_service.unbind_supplier_telegram_id(session, cd.arg)
         await _send_supplier_detail(
             session, telegram, chat_id, cd.arg, message_id=message_id
         )
@@ -1620,10 +1425,9 @@ async def _send_settings_hub(
     rows = [
         [menu_button("Наценки", "markup_list")],
         [menu_button("Ошибки системы", "dlq")],
+        [menu_button("Business", "business_status")],
+        [menu_button("В меню", "main_menu")],
     ]
-    if get_settings().supplier_rfq_enabled:
-        rows.append([menu_button("Business", "business_status")])
-    rows.append([menu_button("В меню", "main_menu")])
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -1793,7 +1597,7 @@ async def _send_supplier_list(
     suppliers = await admin_service.list_suppliers(session)
     items = [
         (
-            f"{s.name} {'✅' if s.active else '⛔'} {'📤' if s.rfq_enabled else ''}",
+            f"{s.name} {'✅' if s.active else '⛔'}",
             _cb("supplier_detail", arg=s.id),
         )
         for s in suppliers
@@ -1893,12 +1697,6 @@ async def _send_employee_detail(
     )
 
 
-def _supplier_bot_label(supplier: Supplier) -> str:
-    from app.handlers.admin_bot_sources import bot_label
-
-    return bot_label(supplier)
-
-
 def _supplier_price_channel_label(supplier: Supplier) -> str:
     if supplier.price_channel_id is None:
         return "не привязан"
@@ -1928,17 +1726,12 @@ async def _send_supplier_detail(
         return
 
     enabled = await admin_service.list_supplier_categories(session, supplier.id)
-    rfq_on = get_settings().supplier_rfq_enabled
     text = render_template(
-        "admin_supplier_detail_channel_only" if not rfq_on else "admin_supplier_detail",
+        "admin_supplier_detail_channel_only",
         supplier_id=supplier.id,
         supplier_name=supplier.name,
         active=supplier.active,
-        rfq_enabled=supplier.rfq_enabled,
-        telegram_id=supplier.telegram_id or "—",
-        dm_ok=supplier.dm_ok,
         price_channel_label=_supplier_price_channel_label(supplier),
-        bot_label=_supplier_bot_label(supplier),
         categories_label=_categories_label(enabled),
     )
     rows = [
@@ -1952,31 +1745,10 @@ async def _send_supplier_detail(
         [
             menu_button("📡 Канал прайса", "supplier_channel", supplier_id),
         ],
+        [menu_button("🤖 Бот прайса", "supplier_bot", supplier_id)],
         [menu_button("Удалить", "sup_del_ask", supplier_id)],
         _back_row("suppliers"),
     ]
-    if rfq_on:
-        rows.insert(2, [menu_button("🤖 Бот прайса", "supplier_bot", supplier_id)])
-        rows.insert(
-            4,
-            [
-                menu_button(
-                    "📱 Привязать личку" if supplier.telegram_id is None else "🔄 Сменить личку",
-                    "supplier_bind_start",
-                    supplier_id,
-                ),
-                menu_button("🗑 Отвязать личку", "supplier_unbind", supplier_id)
-                if supplier.telegram_id is not None
-                else button("", cd=_cb("noop")),
-            ],
-        )
-        rows.insert(
-            5,
-            [
-                menu_button("📤 RFQ вкл" if supplier.rfq_enabled else "📤 RFQ выкл", "supplier_toggle_rfq", supplier_id),
-            ],
-        )
-        rows.insert(6, [menu_button("Чаты поставщика", "supplier_chats", supplier_id)])
     await _send_or_edit(
         telegram,
         chat_id=chat_id,
@@ -2921,27 +2693,9 @@ async def _handle_dialog_text(
         supplier = await admin_service.add_supplier(
             session, name=name, bound_by_owner_id=owner_id
         )
-        await admin_service.set_dialog(
-            session,
-            telegram_id=owner_id,
-            state="await_supplier_bind",
-            payload={"supplier_id": supplier.id},
-        )
-        await _send_or_edit(
-            telegram,
-            chat_id=chat_id,
-            text=render_template("admin_supplier_bind_prompt"),
-            message_id=message.get("message_id"),
-            markup=inline_keyboard(
-                [
-                    [
-                        menu_button("↩️ Переслать сообщение", "supplier_bind_forward", supplier.id),
-                        menu_button("🔗 Ссылка", "supplier_bind_link", supplier.id),
-                    ],
-                    [menu_button("⏭ Пропустить", "supplier_bind_skip", supplier.id)],
-                    [menu_button("Отмена", "main_menu")],
-                ]
-            ),
+        await admin_service.clear_dialog(session, owner_id)
+        await _send_supplier_detail(
+            session, telegram, chat_id, supplier.id, message_id=message.get("message_id")
         )
         return "ok"
 
@@ -3097,146 +2851,6 @@ async def _handle_dialog_text(
 
         await admin_service.clear_dialog(session, owner_id)
         await _send_employee_detail(session, telegram, chat_id, employee.id)
-        return "ok"
-
-    if state == "await_supplier_bind":
-        supplier_id = payload.get("supplier_id")
-        if supplier_id is None:
-            await admin_service.clear_dialog(session, owner_id)
-            await _send_main_menu(session, telegram, chat_id)
-            return "ok"
-        # This state is normally driven by callbacks; plain text here is ignored
-        # but the dialog stays alive so owner can click the inline buttons.
-        return "ok"
-
-    if state == "await_supplier_forward":
-        supplier_id = payload.get("supplier_id")
-        if supplier_id is None:
-            await admin_service.clear_dialog(session, owner_id)
-            await _send_main_menu(session, telegram, chat_id)
-            return "ok"
-
-        telegram_id = resolve_user_id_from_message(text, message)
-
-        if telegram_id is None:
-            if message.get("forward_from") or message.get("forward_origin"):
-                await telegram.send_message(
-                    chat_id,
-                    render_template(
-                        "admin_supplier_forward_hidden",
-                        supplier_id=supplier_id,
-                    ),
-                    reply_markup=inline_keyboard(
-                        [
-                            [menu_button("🔗 Сделать ссылку", "supplier_bind_link", supplier_id)],
-                            [menu_button("Отмена", "supplier_detail", supplier_id)],
-                        ]
-                    ),
-                )
-            else:
-                await telegram.send_message(
-                    chat_id,
-                    render_template("admin_supplier_invalid_telegram_id"),
-                    reply_markup=inline_keyboard(
-                        [[menu_button("Отмена", "supplier_detail", supplier_id)]]
-                    ),
-                )
-            return "ok"
-
-        try:
-            supplier = await admin_service.bind_supplier_telegram_id(
-                session,
-                supplier_id=int(supplier_id),
-                telegram_id=telegram_id,
-                bound_by_owner_id=owner_id,
-            )
-        except admin_service.TelegramIdConflictError:
-            await telegram.send_message(
-                chat_id,
-                render_template(
-                    "admin_supplier_telegram_id_busy",
-                    telegram_id=telegram_id,
-                ),
-                reply_markup=inline_keyboard(
-                    [
-                        [menu_button("🔗 Сделать ссылку", "supplier_bind_link", supplier_id)],
-                        [menu_button("Отмена", "supplier_detail", supplier_id)],
-                    ]
-                ),
-            )
-            return "ok"
-
-        await admin_service.clear_dialog(session, owner_id)
-        await telegram.send_message(
-            chat_id,
-            render_template(
-                "admin_supplier_bound",
-                supplier_id=supplier.id,
-                supplier_name=supplier.name,
-                telegram_id=telegram_id,
-            ),
-        )
-        await _send_supplier_detail(session, telegram, chat_id, supplier.id)
-        return "ok"
-
-    # Legacy dialog state: redirect to the new self-service bind flow.
-    if state == "await_supplier_telegram_id":
-        supplier_id = payload.get("supplier_id")
-        if supplier_id is None:
-            await admin_service.clear_dialog(session, owner_id)
-            await _send_main_menu(session, telegram, chat_id)
-            return "ok"
-        telegram_id = resolve_user_id_from_message(text, message)
-        if telegram_id is not None:
-            try:
-                await admin_service.bind_supplier_telegram_id(
-                    session,
-                    supplier_id=int(supplier_id),
-                    telegram_id=telegram_id,
-                    bound_by_owner_id=owner_id,
-                )
-            except admin_service.TelegramIdConflictError:
-                await telegram.send_message(
-                    chat_id,
-                    render_template(
-                        "admin_supplier_telegram_id_busy",
-                        telegram_id=telegram_id,
-                    ),
-                    reply_markup=inline_keyboard(
-                        [
-                            [menu_button("🔗 Сделать ссылку", "supplier_bind_link", supplier_id)],
-                            [menu_button("Отмена", "supplier_detail", supplier_id)],
-                        ]
-                    ),
-                )
-                return "ok"
-            await admin_service.clear_dialog(session, owner_id)
-            await _send_supplier_detail(session, telegram, chat_id, int(supplier_id))
-            return "ok"
-
-        if message.get("forward_from") or message.get("forward_origin"):
-            await telegram.send_message(
-                chat_id,
-                render_template(
-                    "admin_supplier_forward_hidden",
-                    supplier_id=supplier_id,
-                ),
-                reply_markup=inline_keyboard(
-                    [
-                        [menu_button("🔗 Сделать ссылку", "supplier_bind_link", supplier_id)],
-                        [menu_button("Отмена", "supplier_detail", supplier_id)],
-                    ]
-                ),
-            )
-            return "ok"
-
-        await telegram.send_message(
-            chat_id,
-            render_template("admin_supplier_invalid_telegram_id"),
-            reply_markup=inline_keyboard(
-                [[menu_button("Отмена", "supplier_detail", supplier_id)]]
-            ),
-        )
         return "ok"
 
     await admin_service.clear_dialog(session, owner_id)

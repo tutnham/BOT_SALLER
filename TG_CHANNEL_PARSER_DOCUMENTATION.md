@@ -1,10 +1,10 @@
 # Техническая документация: сервис парсинга Telegram-канала (MTProto, userbot)
 
 Версия: 1.1
-Обновлено: 2026-12-01.
-Статус относительно основного проекта («бот закупок»): **отдельный сервис**. Своя БД `tg_parser`, свой Alembic (head `0010_supplier_bot_feed`; цепочка … → `0008_task_history_limit` → `0009_supplier_bot_pilot` → `0010_supplier_bot_feed`). Backend ходит только по HTTP (`PARSER_API_URL`, Bearer `PARSER_API_TOKEN`).
+Обновлено: 2026-12-16.
+Статус относительно основного проекта («бот закупок»): **отдельный сервис**. Своя БД `tg_parser`, свой Alembic (head **`0014_drop_parser_ai_results`**; в цепочке также `0013_post_edited_at_index`, UNION `/posts` по `post_date`/`edited_at`). Backend ходит только по HTTP (`PARSER_API_URL`, Bearer `PARSER_API_TOKEN`).
 
-**Фактический runtime-контракт кода (актуализировано 2026-12-01):** один процесс `tg-runtime` (`app.mtproto.runtime`: listener, poll задач, heartbeat) и `tg-parser-api`. Отдельных постоянных сервисов `tg-listener` и `tg-worker` в `docker-compose.tg-parser.yml` нет. Разбор прайсов делает backend (`morning-price`). Задачи `ai_process` не ставятся: каталога `app/ai/` нет, флаг `AI_PROCESS_ENABLED` только пишет предупреждение в лог. Схемы ниже, где нарисованы `tg-listener`, `tg-worker` и Ollama, описывают ранний набросок, не текущий compose.
+**Фактический runtime-контракт кода (актуализировано 2026-12-16):** один процесс `tg-runtime` (`app.mtproto.runtime`: listener, poll задач, heartbeat) и `tg-parser-api`. Отдельных постоянных сервисов `tg-listener` и `tg-worker` в `docker-compose.tg-parser.yml` нет. Разбор прайсов делает backend (`morning-price`). Задачи `ai_process` не ставятся: каталога `app/ai/` нет, флаг `AI_PROCESS_ENABLED` только пишет предупреждение в лог. Миграция **0014** удалила таблицу `parser_ai_results` (в MVP не было writer'а); **downgrade 0014 необратим**. Схемы ниже, где нарисованы `tg-listener`, `tg-worker`, `parser_ai_results` и Ollama, описывают ранний набросок, не текущий compose.
 
 ---
 

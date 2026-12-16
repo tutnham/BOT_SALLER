@@ -148,7 +148,6 @@ async def suppliers(principal: Staff, session: SessionDep) -> dict[str, Any]:
                 "name": row.name,
                 "telegram_id": row.telegram_id,
                 "active": row.active,
-                "rfq_enabled": row.rfq_enabled,
                 "dm_ok": row.dm_ok,
                 "price_channel_username": row.price_channel_username,
                 "last_price_sync_at": stamp(row.last_price_sync_at),

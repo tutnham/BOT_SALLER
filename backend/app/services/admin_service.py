@@ -5,8 +5,6 @@ All write-side logic lives here; admin_menu.py handles only Telegram UI.
 
 from __future__ import annotations
 
-import enum
-import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -21,7 +19,6 @@ from app.db.models import (
     Employee,
     MessageIn,
     MessageOut,
-    Owner,
     ParsedItem,
     PendingChat,
     PriceListDraft,
@@ -72,15 +69,6 @@ class EmployeeHasRequestsError(Exception):
         super().__init__(employee_id)
         self.employee_id = employee_id
         self.request_count = request_count
-
-
-class BindTokenResult(str, enum.Enum):
-    """Outcome of consuming a supplier bind deep-link token."""
-
-    ok = "ok"
-    expired = "expired"
-    used = "used"
-    conflict = "conflict"
 
 
 class PriceChannelBusyError(Exception):
@@ -226,25 +214,6 @@ async def list_supplier_chats(
     return list(result.scalars().all())
 
 
-async def _deactivate_old_private_chat(
-    session: AsyncSession,
-    supplier_id: int,
-    old_tgid: int,
-) -> None:
-    """Mark the previous private chat as inactive/non-default when ID changes."""
-    result = await session.execute(
-        select(SupplierChat).where(
-            SupplierChat.supplier_id == supplier_id,
-            SupplierChat.chat_id == old_tgid,
-            SupplierChat.chat_type == SupplierChatType.private,
-        )
-    )
-    old_chat = result.scalar_one_or_none()
-    if old_chat is not None:
-        old_chat.active = False
-        old_chat.is_default = False
-
-
 async def _ensure_private_supplier_chat(
     session: AsyncSession,
     supplier: Supplier,
@@ -324,18 +293,6 @@ async def toggle_supplier_active(
     if supplier is None:
         raise SupplierNotFoundError(supplier_id)
     supplier.active = not supplier.active
-    await session.flush()
-    return supplier
-
-
-async def toggle_supplier_rfq(
-    session: AsyncSession,
-    supplier_id: int,
-) -> Supplier:
-    supplier = await session.get(Supplier, supplier_id)
-    if supplier is None:
-        raise SupplierNotFoundError(supplier_id)
-    supplier.rfq_enabled = not supplier.rfq_enabled
     await session.flush()
     return supplier
 
@@ -454,178 +411,6 @@ async def bind_pending_chat_as_supplier(
     await session.delete(pending)
     await session.flush()
     return chat
-
-
-class TelegramIdConflictError(Exception):
-    """This Telegram ID is already used by owner, employee, or another supplier."""
-
-
-_BIND_LINK_TTL = timedelta(hours=24)
-
-
-async def _is_telegram_id_busy(
-    session: AsyncSession,
-    telegram_id: int,
-    exclude_supplier_id: int | None = None,
-) -> bool:
-    """Check whether telegram_id is already bound to owner, employee, or another supplier."""
-    owner = await session.execute(
-        select(Owner).where(Owner.telegram_id == telegram_id).limit(1)
-    )
-    if owner.scalar_one_or_none() is not None:
-        return True
-
-    employee = await get_employee_by_telegram_id(
-        session, telegram_id, require_active=False
-    )
-    if employee is not None:
-        return True
-
-    supplier_filters = [Supplier.telegram_id == telegram_id]
-    if exclude_supplier_id is not None:
-        supplier_filters.append(Supplier.id != exclude_supplier_id)
-    supplier = await session.execute(
-        select(Supplier).where(*supplier_filters).limit(1)
-    )
-    if supplier.scalar_one_or_none() is not None:
-        return True
-
-    return False
-
-
-async def create_supplier_bind_token(
-    session: AsyncSession,
-    supplier_id: int,
-    owner_id: int,
-) -> SupplierBindToken:
-    """Create a one-time deep-link token for supplier Telegram binding."""
-    supplier = await session.get(Supplier, supplier_id)
-    if supplier is None:
-        raise SupplierNotFoundError(supplier_id)
-
-    token_value = secrets.token_urlsafe(24)
-    bind_token = SupplierBindToken(
-        token=token_value,
-        supplier_id=supplier_id,
-        created_by_owner_id=owner_id,
-        expires_at=_now() + _BIND_LINK_TTL,
-    )
-    session.add(bind_token)
-    await session.flush()
-    return bind_token
-
-
-async def get_supplier_bind_token(
-    session: AsyncSession,
-    token: str,
-) -> SupplierBindToken | None:
-    """Fetch a bind token if it exists and has not been used or expired."""
-    result = await session.execute(
-        select(SupplierBindToken).where(SupplierBindToken.token == token).limit(1)
-    )
-    bind_token = result.scalar_one_or_none()
-    if bind_token is None:
-        return None
-    if bind_token.used_at is not None:
-        return bind_token
-    if bind_token.expires_at < _now():
-        return bind_token
-    return bind_token
-
-
-async def consume_supplier_bind_token(
-    session: AsyncSession,
-    token: str,
-    telegram_id: int,
-) -> tuple[BindTokenResult, SupplierBindToken | None]:
-    """Validate and use a bind token, returning the outcome.
-
-    On conflict the token is still burned so the owner can see the attempt
-    and issue a new link.
-    """
-    result = await session.execute(
-        select(SupplierBindToken).where(SupplierBindToken.token == token).limit(1)
-    )
-    bind_token = result.scalar_one_or_none()
-    if bind_token is None:
-        return BindTokenResult.expired, None
-
-    if bind_token.used_at is not None:
-        return BindTokenResult.used, bind_token
-
-    if bind_token.expires_at < _now():
-        return BindTokenResult.expired, bind_token
-
-    supplier = await session.get(Supplier, bind_token.supplier_id)
-    if supplier is None:
-        bind_token.used_at = _now()
-        return BindTokenResult.expired, bind_token
-
-    if await _is_telegram_id_busy(session, telegram_id, exclude_supplier_id=supplier.id):
-        bind_token.used_at = _now()
-        return BindTokenResult.conflict, bind_token
-
-    old_tgid = supplier.telegram_id
-    supplier.telegram_id = telegram_id
-    supplier.dm_ok = True
-    await _ensure_private_supplier_chat(session, supplier, telegram_id, bind_token.created_by_owner_id)
-    if old_tgid is not None and old_tgid != telegram_id:
-        await _deactivate_old_private_chat(session, supplier.id, old_tgid)
-    bind_token.used_at = _now()
-    await session.flush()
-    return BindTokenResult.ok, bind_token
-
-
-async def bind_supplier_telegram_id(
-    session: AsyncSession,
-    *,
-    supplier_id: int,
-    telegram_id: int,
-    bound_by_owner_id: int,
-) -> Supplier:
-    """Bind a Telegram user id to a supplier via owner forward/digits input."""
-    supplier = await session.get(Supplier, supplier_id)
-    if supplier is None:
-        raise SupplierNotFoundError(supplier_id)
-
-    if await _is_telegram_id_busy(session, telegram_id, exclude_supplier_id=supplier.id):
-        raise TelegramIdConflictError(telegram_id)
-
-    old_tgid = supplier.telegram_id
-    supplier.telegram_id = telegram_id
-    supplier.dm_ok = True
-    await _ensure_private_supplier_chat(session, supplier, telegram_id, bound_by_owner_id)
-    if old_tgid is not None and old_tgid != telegram_id:
-        await _deactivate_old_private_chat(session, supplier.id, old_tgid)
-    await session.flush()
-    return supplier
-
-
-async def unbind_supplier_telegram_id(
-    session: AsyncSession,
-    supplier_id: int,
-) -> Supplier:
-    """Remove private Telegram binding from a supplier; leave group chats untouched."""
-    supplier = await session.get(Supplier, supplier_id)
-    if supplier is None:
-        raise SupplierNotFoundError(supplier_id)
-
-    old_tgid = supplier.telegram_id
-    supplier.telegram_id = None
-    supplier.dm_ok = False
-
-    if old_tgid is not None:
-        await _deactivate_old_private_chat(session, supplier_id, old_tgid)
-
-    await session.flush()
-    return supplier
-
-
-# Legacy aliases: old admin callbacks/tests use set_supplier_telegram_id /
-# clear_supplier_telegram_id. New code should prefer bind_supplier_telegram_id /
-# unbind_supplier_telegram_id.
-set_supplier_telegram_id = bind_supplier_telegram_id
-clear_supplier_telegram_id = unbind_supplier_telegram_id
 
 
 async def bind_pending_chat_as_client_group(

@@ -10,14 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import BusinessConnection, SupplierChat, SupplierChatType
-from app.handlers.supplier_messages import handle_reply
 from app.services.app_settings_service import (
     ROUTING_BUSINESS_DM_AUTOBIND_DEFAULT_KEY,
     get_setting,
 )
 from app.telegram.client import TelegramClientProtocol
 from app.utils.connection_mask import mask_business_connection_id
-from app.utils.whitelist import get_supplier_by_telegram_id
 
 
 def _as_bool(value: Any) -> bool:

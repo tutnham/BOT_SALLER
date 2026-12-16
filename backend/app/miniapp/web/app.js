@@ -302,16 +302,6 @@ function activeItems(data) {
   return (data.items || []).filter((item) => item.active !== false);
 }
 
-function rfqEnabled() {
-  return Boolean(state.me && state.me.flags && state.me.flags.supplier_rfq_enabled);
-}
-
-function requestStatusFilterKeys() {
-  const core = ["open", "all", "priced", "closed", "cancelled"];
-  if (!rfqEnabled()) return core;
-  return ["open", "all", "awaiting_answers", "priced", "bargaining", "needs_recheck", "closed", "cancelled"];
-}
-
 /* ariaName короткий: имя кнопки не раздуто. */
 function row(main, meta, onClick, ariaName, badge) {
   const props = { type: onClick ? "button" : null, class: "row", onClick: onClick };
@@ -728,7 +718,6 @@ const SCREENS = {
   requests: screenRequests,
   new: screenNew,
   conversations: screenConversations,
-  pending: screenPending,
   pending_chats: screenPendingChats,
   price: screenPrice,
   reports: screenReports,
@@ -817,7 +806,7 @@ async function screenRequests(parts) {
   const data = await get("/requests?" + query);
   const search = h("input", { type: "search", class: "input", value: filters.q, placeholder: U("search_hint"), maxlength: 256 });
   search.addEventListener("input", () => { filters.q = search.value; });
-  const status = picker(requestStatusFilterKeys().map((key) => ({ value: key, label: U("status_" + key) })), filters.status);
+  const status = picker(["open", "all", "priced", "closed", "cancelled"].map((key) => ({ value: key, label: U("status_" + key) })), filters.status);
   // Фильтры не являются несохранённой бизнес-формой.
   status.addEventListener("change", () => { filters.status = status.value; markClean(); page.offset = 0; render(); });
   const filterForm = h("form", { class: "filters", onSubmit: (event) => { event.preventDefault(); page.offset = 0; render(); } }, [
@@ -1026,23 +1015,9 @@ function purchaseForm(request, data, suppliers) {
 }
 
 async function requestAction(key, id) {
-  if ((key === "bargain" || key === "recheck") && !rfqEnabled()) {
-    notify(U("rfq_disabled"));
-    return;
-  }
   if (key === "cancel" && !(await askConfirm(U("confirm_cancel")))) return;
   const body = {};
   if (key === "deal") return go("/requests/" + id + "/deal");
-  if (key === "bargain") {
-    const target = await askText(U("target_price"), "");
-    if (!target) return;
-    body.target_price = decimalValue(target);
-  }
-  if (key === "recheck") {
-    const hours = await askText(U("hours"), "");
-    if (hours === null) return;
-    if (hours.trim()) body.hours = positiveId(hours.trim());
-  }
   const data = await post("/requests/" + id + "/" + key, body);
   if (key === "cancel") {
     dropDraft("/requests/" + id + "/setprice"); dropDraft("/requests/" + id + "/deal"); markClean();
@@ -1222,53 +1197,11 @@ function markConversationRead(key) {
   post(key + "/read").then(refreshUnread).catch(() => {});
 }
 
-/* pending supplier replies (RFQ) -------------------------------------- */
-
-async function screenPending() {
-  if (!rfqEnabled()) { show(screenNode(L("pending_replies"), stateNode(U("rfq_disabled")), [])); return; }
-  const page = pageFor("pending");
-  const data = await get("/pending-items?limit=" + page.limit + "&offset=" + page.offset);
-  const cards = data.items.map((item) =>
-    h("div", { class: "card" }, [
-      h("p", { class: "cardtext", text: item.raw_text }),
-      h("p", {
-        class: "meta",
-        text: metaLine([item.supplier_name, moneyOf(item.parsed_price), item.parse_method]),
-      }),
-      h("div", { class: "actions" }, [
-        button(U("bind"), "chip", () =>
-          run(async () => {
-            const candidates = item.candidate_request_ids || [];
-            const hint = candidates.length === 1 ? candidates[0] : "";
-            const answer = await askText(U("request_number") + (candidates.length ? " (" + candidates.join(", ") + ")" : ""), String(hint));
-            if (answer === null) return;
-            const requestId = positiveId(answer.trim());
-            const preview = await get("/requests/" + requestId);
-            if (!(await askConfirm(U("confirm_bind") + "\n#" + requestId + " " + preview.request.source_text))) return;
-            const payload = await post("/pending-items/" + item.id + "/bind", { request_id: requestId });
-            notify(detailOf(payload) || U("saved"));
-            await render();
-          })
-        ),
-        button(L("ignore"), "ghost", () =>
-          run(async () => {
-            if (!(await askConfirm(U("confirm_ignore")))) return;
-            const payload = await post("/pending-items/" + item.id + "/ignore");
-            notify(detailOf(payload));
-            await render();
-          })
-        ),
-      ]),
-    ])
-  );
-  show(screenNode(L("pending_replies"), [listOrEmpty(cards, U("empty")), pager(page, data.has_more)], []));
-}
-
 /* owner: pending chats ------------------------------------------------ */
 
 async function screenPendingChats() {
   const data = await get("/pending-chats");
-  const suppliers = rfqEnabled() ? { items: activeItems(await get("/suppliers")) } : { items: [] };
+  const suppliers = { items: activeItems(await get("/suppliers")) };
   const draft = draftFor("/pending_chats", {
     supplier_id: suppliers.items.length ? suppliers.items[0].id : "",
   });
@@ -1277,12 +1210,12 @@ async function screenPendingChats() {
       h("p", { class: "cardtext", text: item.title || String(item.chat_id) }),
       h("p", { class: "meta", text: metaLine([item.chat_type, timeOf(item.created_at)]) }),
       h("div", { class: "actions" }, [
-        rfqEnabled() ? button(item.labels.supplier, "chip", () =>
+        button(item.labels.supplier, "chip", () =>
           run(async () => {
             await post("/pending-chats/" + item.chat_id + "/supplier", { supplier_id: positiveId(draft.supplier_id) });
             notify(U("saved")); await render();
           }), !suppliers.items.length
-        ) : null,
+        ),
         button(item.labels.client, "chip", () =>
           run(async () => {
             await post("/pending-chats/" + item.chat_id + "/client-group");

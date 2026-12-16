@@ -42,11 +42,9 @@ from app.miniapp.readmodel import (
     request_quotes,
 )
 from app.miniapp.schemas import (
-    BargainIn,
     BatchItemIn,
     BatchVersionIn,
     DealIn,
-    RecheckIn,
     RequestCreateIn,
     SetPriceIn,
 )

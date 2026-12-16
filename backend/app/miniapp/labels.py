@@ -13,7 +13,6 @@ from typing import Any
 from app.telegram.home_buttons import (
     EMP_MY_REQUESTS,
     EMP_NEW_REQUEST,
-    EMP_PENDING_REPLIES,
     OWNER_PURCHASE_REPORT,
     OWNER_REPORT_DAY,
     OWNER_REPORT_WEEK,
@@ -23,7 +22,6 @@ from app.telegram.home_buttons import (
 BOT_LABELS: dict[str, str] = {
     "new_request": EMP_NEW_REQUEST,
     "my_requests": EMP_MY_REQUESTS,
-    "pending_replies": EMP_PENDING_REPLIES,
     "requests": "Заявки",
     "conversations": "Клиентские беседы",
     "pending_chats": "Новые чаты",
@@ -358,7 +356,6 @@ UI_TEXTS: dict[str, str] = {
 
 def nav_for(role: str, flags: dict[str, Any]) -> list[dict[str, str]]:
     """Меню собирается из флагов бота, а не из догадок фронтенда."""
-    rfq_on = bool(flags.get("supplier_rfq_enabled"))
     items = [
         {"key": "requests", "label": BOT_LABELS["my_requests"] if role != "owner" else BOT_LABELS["requests"]},
         {"key": "new", "label": BOT_LABELS["new_request"]},
@@ -366,8 +363,6 @@ def nav_for(role: str, flags: dict[str, Any]) -> list[dict[str, str]]:
     ]
     if role != "owner":
         items.append({"key": "price", "label": BOT_LABELS["price"]})
-    if rfq_on:
-        items.append({"key": "pending", "label": BOT_LABELS["pending_replies"]})
     if role == "owner":
         items.extend(
             [
@@ -378,10 +373,9 @@ def nav_for(role: str, flags: dict[str, Any]) -> list[dict[str, str]]:
                 {"key": "employees", "label": BOT_LABELS["employees"]},
                 {"key": "markups", "label": BOT_LABELS["markups"]},
                 {"key": "dlq", "label": BOT_LABELS["dlq"]},
+                {"key": "business", "label": BOT_LABELS["business"]},
             ]
         )
-        if rfq_on:
-            items.append({"key": "business", "label": BOT_LABELS["business"]})
     return items
 
 

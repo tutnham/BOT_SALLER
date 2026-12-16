@@ -18,7 +18,6 @@ from app.db.models import (
     QuoteSource,
     Request,
     RequestPriceSelection,
-    RequestPriceState,
     RequestStatus,
     Supplier,
 )
@@ -251,10 +250,6 @@ async def _handle_nl_command(
     parsed = parse_nl_command(text, reply_text=reply_text)
     if parsed is None:
         return "ignored"
-
-    if parsed.intent in ("bargain", "recheck"):
-        await telegram.send_message(chat_id, render_template("rfq_disabled"))
-        return "ok"
 
     if parsed.intent == "deal":
         if parsed.request_id is None or parsed.price is None:
@@ -660,8 +655,7 @@ async def handle_employee_message(
         return "ok"
 
     if is_help_command(message):
-        help_key = "help_rfq_off" if not get_settings().supplier_rfq_enabled else "help"
-        await telegram.send_message(int(chat_id), render_template(help_key))
+        await telegram.send_message(int(chat_id), render_template("help"))
         return "ok"
 
     text = _message_text(message)
@@ -707,12 +701,6 @@ async def handle_employee_message(
             is_private_chat=is_private_chat,
             telegram=telegram,
         )
-
-    if text.startswith("/bargain") or text.startswith("/recheck"):
-        await telegram.send_message(
-            int(chat_id), render_template("rfq_disabled")
-        )
-        return "ok"
 
     if text.startswith("/status"):
         return await _handle_status(
@@ -785,7 +773,7 @@ async def handle_employee_message(
         )
         return "ok"
 
-    outcome = await create_request(
+    await create_request(
         session,
         group_chat_id=int(chat_id),
         employee_id=employee.id,
@@ -793,37 +781,5 @@ async def handle_employee_message(
         telegram=telegram,
         reply_chat_id=reply_chat_id,
     )
-    if not get_settings().supplier_rfq_enabled:
-        # create_request уже отправил итог: цена из прайса или сводка промахов.
-        return "ok"
-    if len(outcome.requests) == 1 and outcome.requests[0].price_state == RequestPriceState.published:
-        ack = render_template(
-            "ask_price_list_answered", request_id=outcome.requests[0].id
-        )
-        await telegram.send_message(reply_chat_id, ack)
-        return "ok"
-    if any(item.price_state == RequestPriceState.published for item in outcome.requests):
-        for item in outcome.requests:
-            await telegram.send_message(
-                reply_chat_id,
-                render_template(
-                    "ask_price_list_answered"
-                    if item.price_state == RequestPriceState.published
-                    else "ask_sent",
-                    request_id=item.id,
-                ),
-            )
-    elif len(outcome.requests) == 1:
-        ack = render_template(
-            "ask_sent",
-            request_id=outcome.requests[0].id,
-        )
-        await telegram.send_message(reply_chat_id, ack)
-    else:
-        ids = ", ".join(f"#{item.id}" for item in outcome.requests)
-        ack = render_template(
-            "ask_sent_multi",
-            request_ids=ids,
-        )
-        await telegram.send_message(reply_chat_id, ack)
+    # create_request уже отправил итог: цена из прайса или сводка промахов.
     return "ok"

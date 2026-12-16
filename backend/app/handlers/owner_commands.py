@@ -9,9 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.config import get_settings
 from app.db.models import MarkupRule, ProductCategory, Supplier, SupplierCategory
-from app.handlers.supplier_messages import manual_bind_message
 from app.services.markup_service import (
     MARKUP_CATEGORIES,
     get_markup,
@@ -55,10 +53,6 @@ _SUPPLIER_CAT_ADD_RE = re.compile(
 )
 _SUPPLIER_CAT_DEL_RE = re.compile(
     r"^/supplier_cat_del(?:@\w+)?\s+(\d+)\s+(\w+)\s*$",
-    re.IGNORECASE,
-)
-_BIND_RE = re.compile(
-    r"^/bind(?:@\w+)?\s+(\d+)\s+(\d+)\s*$",
     re.IGNORECASE,
 )
 
@@ -567,44 +561,6 @@ async def _handle_supplier_cat_change(
     return "ok"
 
 
-async def _handle_bind(
-    session: AsyncSession,
-    *,
-    chat_id: int,
-    text: str,
-    telegram: TelegramClientProtocol,
-) -> str:
-    match = _BIND_RE.match(text)
-    if not match:
-        await telegram.send_message(chat_id, "Формат: /bind <message_in_id> <request_id>")
-        return "ok"
-    message_in_id = int(match.group(1))
-    request_id = int(match.group(2))
-    result = await manual_bind_message(
-        session,
-        message_in_id=message_in_id,
-        request_id=request_id,
-        telegram=telegram,
-    )
-    if result == "already_bound":
-        await telegram.send_message(
-            chat_id,
-            render_template("bind_already", request_id=request_id),
-        )
-        return "ok"
-    if result != "ok":
-        await telegram.send_message(
-            chat_id,
-            render_template("bind_failed", reason=result),
-        )
-        return "ok"
-    await telegram.send_message(
-        chat_id,
-        render_template("bind_ok", request_id=request_id),
-    )
-    return "ok"
-
-
 async def handle_owner_message(
     session: AsyncSession,
     message: dict,
@@ -671,9 +627,6 @@ async def handle_owner_message(
         )
 
     if text.startswith("/supplier_cat_add") or text.startswith("/supplier_cat_del"):
-        if not get_settings().supplier_rfq_enabled:
-            await telegram.send_message(int(chat_id), render_template("rfq_disabled"))
-            return "ok"
         return await _handle_supplier_cat_change(
             session,
             chat_id=int(chat_id),
@@ -686,17 +639,6 @@ async def handle_owner_message(
         return await _handle_supplier_categories_list(
             session,
             chat_id=int(chat_id),
-            telegram=telegram,
-        )
-
-    if text.startswith("/bind"):
-        if not get_settings().supplier_rfq_enabled:
-            await telegram.send_message(int(chat_id), render_template("rfq_disabled"))
-            return "ok"
-        return await _handle_bind(
-            session,
-            chat_id=int(chat_id),
-            text=text,
             telegram=telegram,
         )
 

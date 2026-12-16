@@ -7,14 +7,6 @@ from typing import Any
 
 TEMPLATES: dict[str, str] = {
     "ask": "Запрос #{request_id}: {source_text}",
-    "bargain": (
-        "По заявке #{request_id} — есть возможность сделать цену {target_price} ₽?\n"
-        "Ответьте на это сообщение (reply)."
-    ),
-    "recheck": (
-        "Уточните, пожалуйста, актуальна ли цена по заявке #{request_id}?\n"
-        "Ответьте на это сообщение (reply)."
-    ),
     "ask_empty": "Нужен текст запроса или reply на сообщение клиента",
     "ask_accepted": "Запрос принят",
     "ask_client_no_price": "Цены в прайсе нет",
@@ -23,11 +15,6 @@ TEMPLATES: dict[str, str] = {
     "ask_price_list_answered": (
         "Запрос #{request_id}: цена из утверждённого прайса отправлена клиенту. "
         "Поставщикам запрос не отправлялся."
-    ),
-    "rfq_disabled": (
-        "Рассылка поставщикам отключена (режим «цены из прайса»). "
-        "Цена берётся из последнего утверждённого прайса — "
-        "кнопка «Найти цену в прайсе» на карточке заявки."
     ),
     "ask_price_list_answered_multi": (
         "Запросы {request_ids}: цены из утверждённого прайса отправлены клиенту."
@@ -154,13 +141,6 @@ TEMPLATES: dict[str, str] = {
         "Бот поставщика @{source_label}: новое сообщение, позиций не получилось — нужен разбор.\n"
         "{full_text}"
     ),
-    "alert_auto_bound_supplier_price": (
-        "Поставщик {supplier_label} прислал цену без указания заявки:\n"
-        "{raw_text}\n\n"
-        "Отнёс к заявке #{request_id}: {request_label}\n"
-        "Клиенту отправлено: {final_price} (цена поставщика {supplier_price})\n\n"
-        "Если заявка не та — нажмите правильную:"
-    ),
     "client_quote_withdrawn": (
         "Заявка #{request_id}: цена уточняется, предыдущее предложение неактуально."
     ),
@@ -193,27 +173,6 @@ TEMPLATES: dict[str, str] = {
     ),
     "supplier_categories_list": "Категории поставщиков:\n{lines}",
     "supplier_category_updated": "Поставщик #{supplier_id}: категории {categories}",
-    "bind_ok": "Сообщение привязано к заявке #{request_id}",
-    "bind_already": "Сообщение уже привязано к заявке #{request_id}",
-    "bind_failed": "Не удалось привязать: {reason}",
-    "bind_unbound_ok": "Привязка снята, клиенту отправлена поправка",
-    "bind_ignored_ok": "Сообщение отмечено как игнорируемое",
-    "bind_stop_ok": (
-        "Заявка #{request_id} остановлена. Новые цены к ней не привяжутся."
-    ),
-    "supplier_need_reply": (
-        "Пожалуйста, ответьте на сообщение с номером заявки (#N)"
-    ),
-    "supplier_bind_confirm": "Это на {request_text}?",
-    "supplier_bind_ambiguous": (
-        "К какой заявке относится цена {price}?\n"
-        "{candidate_lines}\n"
-        "Нажмите кнопку или отправьте номер заявки: #{first_request_id}"
-    ),
-    "supplier_bind_gave_up": (
-        "Не удалось привязать ответ к заявке. "
-        "Ответьте reply на сообщение с номером заявки (#N)."
-    ),
     "supplier_quote_parsed": (
         "По вашему запросу\n"
         "Цена: {price_text}"
@@ -294,35 +253,6 @@ TEMPLATES: dict[str, str] = {
     "invalid_command_with_usage": "Неверный формат команды.\n{usage}",
     "access_denied": "Нет доступа",
     "miniapp_access_denied": "Доступ к мини-приложению только для сотрудников сервиса.",
-    "bargain_sent": (
-        "Торг по заявке #{request_id}: запрошена цена {target_price} ₽ "
-        "у поставщика {supplier_label}"
-    ),
-    "bargain_not_allowed": (
-        "Заявка #{request_id}: торг недоступен в статусе {status}"
-    ),
-    "bargain_no_quote": (
-        "Заявка #{request_id}: нет предложений для торга"
-    ),
-    "bargain_supplier_unavailable": (
-        "Заявка #{request_id}: поставщик недоступен для ЛС"
-    ),
-    "bargain_need_price": (
-        "Укажите целевую цену для торга, например: "
-        "«пройдём ли по цене ниже 82000 по #N»"
-    ),
-    "recheck_scheduled": (
-        "Заявка #{request_id}: повторная проверка через {hours} ч "
-        "(примерно {due_at})"
-    ),
-    "recheck_invalid_hours": (
-        "Интервал повторной проверки должен быть от {min_hours} до "
-        "{max_hours} часов"
-    ),
-    "recheck_skipped": (
-        "Заявка #{request_id}: повторная проверка пропущена — "
-        "нет доступного поставщика"
-    ),
     "supplier_delivery_failed": (
         "Заявка #{request_id}: не доставлено ({kind}):\n{failed_block}"
     ),
@@ -422,15 +352,6 @@ TEMPLATES: dict[str, str] = {
     "price_changed_digest_line": "• {title} — {price} ₽ ({change})",
     "price_rebuild_started": "Сбор прайса запущен — черновик придёт отдельным сообщением.",
     "help": (
-        "Кнопки внизу, личка с ботом.\n"
-        "1. «Новый запрос» — беседа, затем товар одним сообщением.\n"
-        "2. «Мои заявки» — карточка: перепроверка, торг, сделка, отмена.\n"
-        "3. «Неразобранные ответы» — ответы поставщиков без заявки.\n"
-        "4. «Помощь» — эта памятка.\n"
-        "Владелец: «Меню», «Заявки», «Отчёт за день», «Закупки», «Наценки».\n"
-        "«Отмена» на шаге ввода возвращает в меню. Нет кнопок — /start."
-    ),
-    "help_rfq_off": (
         "Кнопки внизу, личка с ботом. Цена берётся из утверждённого прайса.\n"
         "1. «Новый запрос» — беседа, затем товар одним сообщением.\n"
         "2. «Мои заявки» — «Проверить парсер», «Найти цену в прайсе», «Сделка».\n"
@@ -468,16 +389,6 @@ TEMPLATES: dict[str, str] = {
         "Заявка #{request_id} уже закрыта или отменена."
     ),
     "admin_supplier_list": "Список поставщиков:",
-    "admin_supplier_detail": (
-        "Поставщик #{supplier_id} {supplier_name}\n"
-        "Активен: {active}\n"
-        "RFQ включён: {rfq_enabled}\n"
-        "Telegram ID: {telegram_id}\n"
-        "ЛС открыт (dm_ok): {dm_ok}\n"
-        "Канал прайса: {price_channel_label}\n"
-        "Бот прайса: {bot_label}\n"
-        "Категории заявок: {categories_label}"
-    ),
     "admin_supplier_detail_channel_only": (
         "Поставщик #{supplier_id} {supplier_name}\n"
         "Активен: {active}\n"
@@ -506,73 +417,6 @@ TEMPLATES: dict[str, str] = {
         "Канал {channel_label} привязан к поставщику #{supplier_id}."
     ),
     "admin_channel_unbound": "Канал прайса отвязан от поставщика #{supplier_id}.",
-    "admin_supplier_bind_prompt": (
-        "Как привязать личный Telegram поставщика?\n"
-        "↩️ Переслать сообщение — бот сам увидит ID\n"
-        "🔗 Ссылка — поставщик откроет ссылку и нажмёт Start\n"
-        "⏭ Пропустить — работа только через групповой чат"
-    ),
-    "admin_supplier_forward_prompt": (
-        "Перешлите боту любое сообщение от поставщика. "
-        "Если в настройках приватности ID скрыт, используйте ссылку."
-    ),
-    "admin_supplier_bind_link": (
-        "Отправьте поставщику одноразовую ссылку:\n{link}\n\n"
-        "После нажатия Start личка откроется автоматически."
-    ),
-    "admin_bind_link_unavailable": (
-        "Ссылка временно недоступна: у бота не задан username в настройках.\n"
-        "Используйте «Переслать сообщение» или добавьте username бота позже."
-    ),
-    "admin_supplier_forward_hidden": (
-        "Не удалось определить ID отправителя — настройки приватности скрывают его.\n"
-        "Создайте поставщику одноразовую ссылку кнопкой ниже."
-    ),
-    "admin_supplier_invalid_telegram_id": (
-        "Не распознал ID. Перешлите сообщение от поставщика или попробуйте ссылку."
-    ),
-    "admin_supplier_telegram_id_busy": (
-        "Этот Telegram ID уже занят другим поставщиком, сотрудником или владельцем. "
-        "Попробуйте ссылку, если человек тот же."
-    ),
-    "admin_supplier_bound": (
-        "Поставщик #{supplier_id} {supplier_name} привязан к Telegram ID {telegram_id}.\n"
-        "Личные сообщения открыты."
-    ),
-    "admin_supplier_unbound": (
-        "Личка отвязана от поставщика #{supplier_id} {supplier_name}.\n"
-        "Групповой чат остаётся активным."
-    ),
-    "admin_bind_conflict_notice": (
-        "Внимание: поставщик #{supplier_id} {supplier_name} пытался привязать "
-        "Telegram ID {telegram_id}, но оно уже занято другим пользователем. "
-        "Создайте новую ссылку, если нужно."
-    ),
-    "supplier_bind_conflict": (
-        "Этот Telegram-аккаунт уже привязан к другому пользователю бота. "
-        "Попросите заказчика отправить вам новую ссылку."
-    ),
-    "supplier_bind_token_invalid": (
-        "Ссылка недействительна, уже использована или устарела. "
-        "Попросите заказчика прислать новую."
-    ),
-    # Legacy templates kept for backwards compatibility with old admin callbacks
-    "admin_supplier_tgid_prompt": (
-        "Отправьте Telegram ID поставщика (только цифры из @userinfobot)\n"
-        "или перешлите любое сообщение от этого человека."
-    ),
-    "admin_supplier_tgid_saved": (
-        "Telegram ID {telegram_id} сохранён для поставщика #{supplier_id}.\n"
-        "Поставщику нужно написать боту /start в ЛС, чтобы открыть личные сообщения."
-    ),
-    "admin_supplier_tgid_taken": (
-        "Telegram ID {telegram_id} уже используется другим поставщиком или чатом. "
-        "Введите другой ID."
-    ),
-    "admin_supplier_tgid_cleared": (
-        "Telegram ID сброшен для поставщика #{supplier_id}.\n"
-        "RFQ в личку не пойдёт, пока ID не задан снова и поставщик не нажмёт /start."
-    ),
     "admin_supplier_chats": "Чаты поставщика #{supplier_id} (всего {count}):",
     "admin_client_groups": "Клиентские беседы:",
     "admin_pending_chats": "Новые чаты, куда добавили бота:",
@@ -750,9 +594,7 @@ _SUPPLIER_LABEL_TEMPLATES = frozenset(
     {
         "deal_closed",
         "setprice_ok",
-        "bargain_sent",
         "alert_unbound_supplier_message",
-        "alert_auto_bound_supplier_price",
         "supplier_quote_staff",
         "supplier_below_channel_price",
         "supplier_low_confidence_staff",
@@ -887,13 +729,6 @@ def render_template(name: str, **kwargs: Any) -> str:
 
     if name == "admin_price_channel_unbound":
         kwargs.setdefault("count", 0)
-
-    if name == "admin_supplier_detail":
-        kwargs.setdefault("telegram_id", "—")
-        kwargs.setdefault("dm_ok", "—")
-        kwargs.setdefault("price_channel_label", "не привязан")
-        kwargs.setdefault("bot_label", "не привязан")
-        kwargs.setdefault("categories_label", "—")
 
     if name == "admin_supplier_detail_channel_only":
         kwargs.setdefault("price_channel_label", "не привязан")

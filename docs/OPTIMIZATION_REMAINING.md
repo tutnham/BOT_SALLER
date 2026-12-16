@@ -40,13 +40,13 @@
 
 ## Блок B — parser — **закрыт**
 
-UNION `/posts`, удалён мёртвый код, миграция drop `parser_ai_results`.
+UNION `/posts`, удалён мёртвый код, миграция drop `parser_ai_results` (head `0014`; **downgrade необратим** — таблица без писателей).
 
 ---
 
 ## Блок C — Jev SKU-binding — **закрыт**
 
-`request_ai_decisions`, `request_sku_jev_service`, truth-table тесты, `jev_shadow_report` по заявкам.
+`request_ai_decisions`, `request_sku_jev_service`, truth-table тесты, `jev_shadow_report` по заявкам. Доработки ревью A–C (коммит после `4e08768`): промпт `request-sku-bind-v2` (`none`/`ambiguous`), noul из `JEV_PRICE_THRESHOLD`, гейт `promotion_ready_95_on_100` по **доле** auto_bind, расширенные тесты и runbook `docs/JEV_RUNBOOK.md`.
 
 ---
 

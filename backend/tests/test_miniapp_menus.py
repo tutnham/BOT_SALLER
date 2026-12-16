@@ -10,7 +10,6 @@ from app.config import get_settings
 from app.db.models import Employee, Owner
 from app.miniapp import labels
 from app.miniapp.principal import DENIED
-from tests.conftest import rfq_off  # noqa: F401
 from tests.miniapp_support import (
     EMPLOYEE_TG_ID,
     OWNER_TG_ID,
@@ -59,20 +58,6 @@ async def test_nav_labels_come_from_the_bot(
     known = set(labels.BOT_LABELS.values())
     assert [item for item in nav if item["label"] not in known] == []
     assert len({item["key"] for item in nav}) == len(nav)
-
-
-@pytest.mark.asyncio
-async def test_rfq_off_removes_inbox_and_business_from_menu(
-    miniapp_client: AsyncClient,  # noqa: F811
-    seed_owner: Owner,
-    rfq_off: None,  # noqa: F811
-) -> None:
-    await login(miniapp_client, OWNER_TG_ID)
-    profile = (await miniapp_client.get("/miniapp/me")).json()
-    keys = {item["key"] for item in profile["nav"]}
-    assert profile["flags"]["supplier_rfq_enabled"] is False
-    assert "pending" not in keys
-    assert "business" not in keys
 
 
 @pytest.mark.asyncio

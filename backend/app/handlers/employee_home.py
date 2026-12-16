@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.db.models import (
     ClientGroup,
     Request,
@@ -31,7 +31,6 @@ from app.telegram.home_buttons import (
     EMP_MENU,
     EMP_MY_REQUESTS,
     EMP_NEW_REQUEST,
-    EMP_PENDING_REPLIES,
     EMPLOYEE_BUTTONS,
     HELP_BUTTON,
 )
@@ -149,8 +148,7 @@ async def handle_employee_home_text(
         return True
 
     if text == HELP_BUTTON:
-        help_key = "help_rfq_off" if not get_settings().supplier_rfq_enabled else "help"
-        await telegram.send_message(chat_id, render_template(help_key))
+        await telegram.send_message(chat_id, render_template("help"))
         return True
 
     if text == EMP_NEW_REQUEST:
@@ -176,25 +174,6 @@ async def handle_employee_home_text(
         from app.services.price_service import send_collected_prices
 
         await send_collected_prices(session, telegram, chat_id, namespace="emp")
-        return True
-
-    if text == EMP_PENDING_REPLIES:
-        if not get_settings().supplier_rfq_enabled:
-            await telegram.send_message(chat_id, render_template("rfq_disabled"))
-            return True
-        from app.handlers.employee_inbox import send_pending_inbox
-        from app.utils.whitelist import get_employee_by_telegram_id
-
-        employee = await get_employee_by_telegram_id(session, telegram_id)
-        if employee is None:
-            return True
-        await send_pending_inbox(
-            session,
-            chat_id=chat_id,
-            telegram=telegram,
-            employee=employee,
-            is_owner=False,
-        )
         return True
 
     return False
@@ -250,21 +229,6 @@ async def handle_employee_callback(
             telegram=telegram,
             page=data.page,
             message_id=message_id,
-        )
-        return "ok"
-
-    if data.action == "menu_pending":
-        if not get_settings().supplier_rfq_enabled:
-            await telegram.send_message(chat_id, render_template("rfq_disabled"))
-            return "ok"
-        from app.handlers.employee_inbox import send_pending_inbox
-
-        await send_pending_inbox(
-            session,
-            chat_id=chat_id,
-            telegram=telegram,
-            employee=employee,
-            is_owner=False,
         )
         return "ok"
 
@@ -355,10 +319,6 @@ async def handle_employee_callback(
             inline_keyboard([[_emp_button("К списку", "menu_requests")]]),
             message_id,
         )
-        return "ok"
-
-    if data.action in {"req_recheck", "req_bargain"}:
-        await telegram.send_message(chat_id, render_template("rfq_disabled"))
         return "ok"
 
     if data.action == "req_deal":
@@ -499,8 +459,6 @@ async def _send_employee_menu(
         [_emp_button(EMP_MY_REQUESTS, "menu_requests")],
         [_emp_button(EMP_COLLECTED_PRICES, "menu_prices")],
     ]
-    if get_settings().supplier_rfq_enabled:
-        rows.append([_emp_button(EMP_PENDING_REPLIES, "menu_pending")])
     await _show(telegram, chat_id, "Меню", inline_keyboard(rows), message_id)
 
 
@@ -898,16 +856,6 @@ async def begin_price_dialog(
     )
 
 
-async def run_request_recheck(
-    session: AsyncSession,
-    *,
-    request_id: int,
-    chat_id: int,
-    telegram: TelegramClientProtocol,
-) -> None:
-    await telegram.send_message(chat_id, render_template("rfq_disabled"))
-
-
 async def _close_deal_from_selection(
     session: AsyncSession,
     *,
@@ -1052,5 +1000,5 @@ async def _apply_price_text(
             ),
         )
         return True
-    await telegram.send_message(chat_id, render_template("rfq_disabled"))
+    logger.warning("price dialog kind={} не обрабатывается (устаревший диалог)", kind)
     return True

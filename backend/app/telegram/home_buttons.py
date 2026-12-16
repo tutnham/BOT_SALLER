@@ -14,7 +14,6 @@ OWNER_MARKUP = "Наценки"
 EMP_MENU = "Меню"
 EMP_NEW_REQUEST = "Новый запрос"
 EMP_MY_REQUESTS = "Мои заявки"
-EMP_PENDING_REPLIES = "Неразобранные ответы"
 EMP_COLLECTED_PRICES = "Собранные цены"
 HELP_BUTTON = "Помощь"
 
@@ -34,7 +33,6 @@ EMPLOYEE_BUTTONS = frozenset(
         EMP_MENU,
         EMP_NEW_REQUEST,
         EMP_MY_REQUESTS,
-        EMP_PENDING_REPLIES,
         EMP_COLLECTED_PRICES,
         HELP_BUTTON,
     }
@@ -53,7 +51,7 @@ _EMPLOYEE_COMMANDS: list[dict[str, str]] = [
 ]
 
 
-def home_rows(role: str, rfq_enabled: bool) -> list[list[str]]:
+def home_rows(role: str) -> list[list[str]]:
     """Единственная раскладка постоянной клавиатуры."""
     if role == "owner":
         return [
@@ -61,19 +59,16 @@ def home_rows(role: str, rfq_enabled: bool) -> list[list[str]]:
             [OWNER_REPORT_DAY, OWNER_PURCHASE_REPORT],
             [OWNER_MARKUP, HELP_BUTTON],
         ]
-    rows = [
+    return [
         [EMP_NEW_REQUEST, EMP_MY_REQUESTS],
         [EMP_COLLECTED_PRICES, HELP_BUTTON],
     ]
-    if rfq_enabled:
-        rows.append([EMP_PENDING_REPLIES])
-    return rows
 
 
-def home_keyboard(role: str, rfq_enabled: bool) -> dict[str, Any]:
+def home_keyboard(role: str) -> dict[str, Any]:
     from app.telegram.keyboards import reply_keyboard
 
-    return reply_keyboard(home_rows(role, rfq_enabled))
+    return reply_keyboard(home_rows(role))
 
 
 def bot_commands(role: str) -> list[dict[str, str]]:

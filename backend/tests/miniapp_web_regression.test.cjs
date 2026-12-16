@@ -56,9 +56,9 @@ function fixture(bridge) {
   const location = { hash: "#/requests", search: "" };
   const window = { addEventListener() {}, ...(bridge ? { Telegram: { WebApp: bridge } } : {}) };
   const context = vm.createContext({ document, window, location, history: { pushState: (_, __, hash) => { location.hash = hash; }, replaceState: (_, __, hash) => { location.hash = hash; } }, URLSearchParams, Date, crypto: require("node:crypto").webcrypto, console, fetch: async () => { throw new Error("Unexpected network request"); } });
-  vm.runInContext(source + "\n globalThis.app = { state, h, picker, show, run, detailOf, stableKey, decimalValue, requestAction, rfqEnabled, requestStatusFilterKeys, inlineDialog, popup, markDirty, markClean, syncBackButton, primaryNav, screenNew, screenRequests, screenRequestDetail, screenConversation, screenConversations, screenEmployees, screenPriceSources, screenBatches, purchaseForm, priceItems, parserStatusCard, go, render, SCREENS, refreshUnread, paintNavBadge, badgeText, wireUnreadRefresh, suggestedEmployeeOf, newRequestFromChat };", context);
+  vm.runInContext(source + "\n globalThis.app = { state, h, picker, show, run, detailOf, stableKey, decimalValue, requestAction, inlineDialog, popup, markDirty, markClean, syncBackButton, primaryNav, screenNew, screenRequests, screenRequestDetail, screenConversation, screenConversations, screenEmployees, screenPriceSources, screenBatches, purchaseForm, priceItems, parserStatusCard, go, render, SCREENS, refreshUnread, paintNavBadge, badgeText, wireUnreadRefresh, suggestedEmployeeOf, newRequestFromChat };", context);
   const app = context.app;
-  app.state.me = { role: "employee", employee_id: 7, nav: [{ key: "requests" }], flags: { supplier_rfq_enabled: true }, labels, ui: labels };
+  app.state.me = { role: "employee", employee_id: 7, nav: [{ key: "requests" }], flags: {}, labels, ui: labels };
   vm.runInContext('acceptedPath = "/requests";', context);
   const evaluate = (code) => vm.runInContext(code, context);
   const requests = [];
@@ -110,27 +110,16 @@ test("idempotency keys survive an unchanged retry and change with the payload", 
   assert.notEqual(f.app.stableKey(draft, { text: "b" }), first);
 });
 
-test("recheck cancellation never POSTs", async () => {
+test("cancel cancellation never POSTs", async () => {
   const f = fixture(); f.evaluate("popup = (title, withInput, initial, resolve) => resolve(null); go = async () => {};");
-  await f.app.requestAction("recheck", 42);
+  await f.app.requestAction("cancel", 42);
   assert.equal(f.requests.length, 0);
 });
 
-test("RFQ-disabled filters hide RFQ statuses", () => {
-  const f = fixture();
-  assert.equal(f.app.rfqEnabled(), true);
-  f.app.state.me.flags.supplier_rfq_enabled = false;
-  assert.equal(f.app.rfqEnabled(), false);
-  assert.deepEqual(normalized(f.app.requestStatusFilterKeys()), ["open", "all", "priced", "closed", "cancelled"]);
-});
-
-test("RFQ-disabled bargain and recheck do not POST", async () => {
-  const f = fixture();
-  f.app.state.me.flags.supplier_rfq_enabled = false;
-  await f.app.requestAction("bargain", 42);
-  await f.app.requestAction("recheck", 42);
+test("deal navigates to the deal screen and never POSTs from the card", async () => {
+  const f = fixture(); f.evaluate("go = async () => {};");
+  await f.app.requestAction("deal", 42);
   assert.equal(f.requests.length, 0);
-  assert.equal(f.nodes.notice.textContent, labels.rfq_disabled);
 });
 
 test("native dialog handles Escape and restores focus; Telegram popup receives button ID", async () => {

@@ -327,7 +327,7 @@ async def _route_message(
                     return "ok"
                 if text == HELP_BUTTON:
                     await telegram.send_message(
-                        int(chat["id"]), render_template("help_rfq_off")
+                        int(chat["id"]), render_template("help")
                     )
                     return "ok"
             if text.startswith("/menu") or text.startswith("/admin") or text.startswith("/help"):
@@ -336,7 +336,7 @@ async def _route_message(
                 return await handle_admin_message(session, message, telegram=telegram)
             if text.startswith("/help"):
                 await telegram.send_message(
-                    int(chat["id"]), render_template("help_rfq_off")
+                    int(chat["id"]), render_template("help")
                 )
                 return "ok"
             if text.startswith("/set_llm_price"):
@@ -427,13 +427,6 @@ async def _dispatch_callback(
 
     if cd.namespace == "emp":
         return await handle_employee_callback(
-            session, callback_query, telegram=telegram
-        )
-
-    if cd.namespace == "inbox":
-        from app.handlers.employee_inbox import handle_inbox_callback
-
-        return await handle_inbox_callback(
             session, callback_query, telegram=telegram
         )
 

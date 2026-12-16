@@ -172,7 +172,7 @@ Webhook/cron jobs только на scheduler. Сверить с `docker-compose
 
 - `GET /ready`, `/health/details`, `/metrics` — по `docs/OBSERVABILITY.md`.
 - Пороги: `zakupki_inbox_dead`, `zakupki_outbox_uncertain`, heartbeat worker при `AUTO_PUBLISH_FIRST_VALID_PRICE` или async webhook.
-- Jev request SKU: shadow metrics / отчёт `python -m scripts.jev_shadow_report` (не включать auto-bind без гейта ≥95% / ≥100 кейсов).
+- Jev request SKU: shadow metrics / отчёт `python -m scripts.jev_shadow_report` — не включать `JEV_SHADOW_MODE=false` для заявок, пока в `request_sku_binding` не `promotion_ready_95_on_100` (≥100 решений и `auto_bind_rate` ≥ 0.95).
 
 ### F.6 Приёмка блока F
 

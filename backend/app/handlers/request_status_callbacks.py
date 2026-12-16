@@ -225,17 +225,12 @@ async def handle_request_status_callback(
         )
         return "ok"
 
-    if cd.action in {"deal", "deal_ok", "deal_custom", "bargain", "recheck"}:
+    if cd.action in {"deal", "deal_ok", "deal_custom"}:
         from app.handlers.employee_home import (
             begin_price_dialog,
             show_deal_choices,
         )
 
-        if cd.action in {"bargain", "recheck"}:
-            notice = render_template("rfq_disabled")
-            await telegram.answer_callback_query(callback_id, text=notice[:200])
-            await telegram.send_message(chat_id, notice)
-            return "ok"
         if cd.action == "deal":
             await telegram.answer_callback_query(callback_id)
             await show_deal_choices(

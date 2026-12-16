@@ -42,13 +42,12 @@ def test_three_employee_buttons_come_from_home_buttons() -> None:
 
     assert labels.BOT_LABELS["new_request"] == home_buttons.EMP_NEW_REQUEST
     assert labels.BOT_LABELS["my_requests"] == home_buttons.EMP_MY_REQUESTS
-    assert labels.BOT_LABELS["pending_replies"] == home_buttons.EMP_PENDING_REPLIES
 
 
 def test_owner_nav_matches_home_buttons_reports() -> None:
     from app.telegram import home_buttons
 
-    owner = labels.nav_for("owner", {"supplier_rfq_enabled": True})
+    owner = labels.nav_for("owner", {})
     keys = {item["key"] for item in owner}
     assert {"price", "reports", "dlq", "suppliers", "employees", "markups"} <= keys
     assert labels.BOT_LABELS["report_day"] == home_buttons.OWNER_REPORT_DAY

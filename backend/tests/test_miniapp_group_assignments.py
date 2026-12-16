@@ -383,7 +383,6 @@ async def test_employee_supplier_picker_is_active_only_and_minimal_owner_keeps_d
     supplier.price_channel_username = "@private_supplier_prices"
     supplier.price_channel_id = -1990200101
     supplier.last_price_sync_at = datetime.now(UTC)
-    supplier.rfq_enabled = False
     await db_session.flush()
     assert (await miniapp_client.get("/miniapp/suppliers")).status_code == 403
     await login(miniapp_client, EMPLOYEE_TG_ID)
@@ -414,6 +413,6 @@ async def test_employee_supplier_picker_is_active_only_and_minimal_owner_keeps_d
         assert by_id[row.id]["telegram_id"] == row.telegram_id
         assert by_id[row.id]["active"] is row.active
         assert by_id[row.id]["dm_ok"] is row.dm_ok
-        assert by_id[row.id]["rfq_enabled"] is row.rfq_enabled
+        assert "rfq_enabled" not in by_id[row.id]
     assert by_id[supplier.id]["price_channel_username"] == "@private_supplier_prices"
     assert by_id[supplier.id]["last_price_sync_at"] is not None

@@ -683,9 +683,7 @@ async def test_cheaper_nl_ack_goes_to_employee_dm(
 def test_cheaper_nl_does_not_steal_bargain_synonym() -> None:
     assert parse_nl_command("дешевле #12").intent == "cheaper"
     assert parse_nl_command("найди дешевле #12").intent == "cheaper"
-    bargain = parse_nl_command("можно дешевле 90000 #12")
-    assert bargain is not None
-    assert bargain.intent == "bargain"
+    assert parse_nl_command("можно дешевле 90000 #12") is None
 
 
 @pytest.mark.asyncio

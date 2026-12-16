@@ -96,24 +96,6 @@ class DealIn(BaseModel):
         )
 
 
-class BargainIn(BaseModel):
-    target_price: str = Field(min_length=1, max_length=32)
-    supplier_id: int | None = None
-
-    _validate_price = field_validator("target_price")(_price_string)
-
-    def amount(self) -> Decimal:
-        return Decimal(self.target_price)
-
-
-class RecheckIn(BaseModel):
-    hours: int | None = Field(default=None, ge=1, le=24 * 14)
-
-
-class BindIn(BaseModel):
-    request_id: int = Field(ge=1)
-
-
 class BindSupplierIn(BaseModel):
     supplier_id: int = Field(ge=1)
 

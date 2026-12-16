@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Quote
 from app.miniapp import serialize
-from app.miniapp.schemas import BargainIn, DealIn, MarkupIn, SetPriceIn, parse_money
+from app.miniapp.schemas import DealIn, MarkupIn, SetPriceIn, parse_money
 from tests.miniapp_support import (
     EMPLOYEE_TG_ID,
     init_data,
@@ -113,7 +113,6 @@ async def test_numeric_price_in_body_is_422(
         (SetPriceIn, "price"),
         (DealIn, "final_price"),
         (DealIn, "client_unit_price"),
-        (BargainIn, "target_price"),
         (MarkupIn, "markup_rub"),
     ],
 )
@@ -148,7 +147,6 @@ def test_money_validation_happens_before_handler(schema, field, bad):
         (SetPriceIn, "price"),
         (DealIn, "final_price"),
         (DealIn, "client_unit_price"),
-        (BargainIn, "target_price"),
     ],
 )
 def test_price_must_be_positive(schema, field):
@@ -159,7 +157,6 @@ def test_price_must_be_positive(schema, field):
 def test_markup_zero_and_maximum_money_are_exact_decimals():
     assert MarkupIn(markup_rub="0").amount() == Decimal("0.00")
     assert SetPriceIn(price="9 999 999 999,99").amount() == Decimal("9999999999.99")
-    assert BargainIn(target_price="1,23").amount() == Decimal("1.23")
     deal = DealIn(final_price="1,23", client_unit_price="2,34", purchased_qty=2)
     assert deal.amount() == Decimal("1.23")
     assert deal.client_amount() == Decimal("2.34")

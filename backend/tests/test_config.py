@@ -49,7 +49,6 @@ def test_settings_loads_required_and_defaults(monkeypatch: pytest.MonkeyPatch) -
     assert s.scheduler_enabled is True
     assert s.docs_enabled is False
     assert s.public_backend_url is None
-    assert s.supplier_bind_ask_enabled is False
     assert s.daily_price_reuse_enabled is True
     assert s.daily_price_max_age_minutes == 720
     assert s.quote_collection_window_minutes == 60
