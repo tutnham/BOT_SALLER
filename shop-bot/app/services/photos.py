@@ -164,7 +164,9 @@ def apply_shared_photo(rows: list[object], *, key: str, file_id: str, overwrite:
             continue
         row.color_images = dict(images)
         row.image_file_id = next(iter(images.values()), None)
-        row.published = bool(getattr(row, "active", True) and images)
+        row.published = bool(
+            getattr(row, "active", True) and images and not getattr(row, "staff_hidden", False)
+        )
         changed = True
     return changed
 

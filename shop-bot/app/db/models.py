@@ -49,6 +49,7 @@ class ShopProduct(Base):
     color_images: Mapped[dict[str, Any]] = mapped_column(_json_doc(), nullable=False, default=dict)
     awaiting_photo_color: Mapped[str | None] = mapped_column(Text)
     published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    staff_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     row_hash: Mapped[str | None] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     image_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

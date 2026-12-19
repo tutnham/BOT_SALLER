@@ -15,6 +15,7 @@ from loguru import logger
 from sqlalchemy import text
 
 from app.api.routes import router as api_router
+from app.api.staff_routes import router as staff_router
 from app.bot.router import router as bot_router
 from app.config import get_settings
 from app.db.session import dispose_engine, get_session_factory
@@ -93,6 +94,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     application = FastAPI(title="shop-bot", lifespan=lifespan)
     application.include_router(api_router)
+    application.include_router(staff_router)
     application.include_router(bot_router)
 
     @application.get("/health")

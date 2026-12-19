@@ -1,3 +1,9 @@
+export type FamilyTile = {
+  code: string
+  label: string
+  image_url: string
+}
+
 export type CatalogItem = {
   id: number
   title: string
@@ -22,7 +28,7 @@ export type ProductImage = { color: string; image_url: string }
 
 export type Product = CatalogItem & { variants: Variant[]; images?: ProductImage[] }
 
-export type Catalog = { families: string[]; items: CatalogItem[] }
+export type Catalog = { families: FamilyTile[]; items: CatalogItem[] }
 
 export type OrderResult = { id: number; status: string; total: string; created: boolean }
 
@@ -33,4 +39,12 @@ export type CartLine = {
   label: string
   price: string
   qty: number
+}
+
+export type StaffProduct = CatalogItem & {
+  hidden: boolean
+  manual: boolean
+  published: boolean
+  family_code: string
+  colors: string[]
 }

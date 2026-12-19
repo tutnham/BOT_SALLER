@@ -20,8 +20,11 @@ from app.db.models import ShopProduct
 from app.db.session import get_db
 from app.api.rate_limit import allow_order
 from app.services.order_flow import place_order
+from app.services.local_media import is_local_key, local_path, sniff_media_type
 from app.services.photos import image_map
 from app.services.orders import OrderError, OrderLineIn
+from app.services.projection import FAMILY_LABELS
+from app.services.showcase import on_showcase
 from app.telegram.client import TelegramClient, TelegramSendError
 
 router = APIRouter(prefix="/api")
@@ -106,6 +109,37 @@ def _catalog_family_sql(family: str):
     return or_(ShopProduct.family == family, manual_title)
 
 
+def _showcase_filter():
+    return (
+        ShopProduct.active.is_(True),
+        ShopProduct.published.is_(True),
+        ShopProduct.staff_hidden.is_(False),
+    )
+
+
+def _family_label(code: str) -> str:
+    return FAMILY_LABELS.get(code, code)
+
+
+def _family_tiles(rows: list[ShopProduct]) -> list[dict[str, object]]:
+    tiles: dict[str, dict[str, object]] = {}
+    for row in rows:
+        code = catalog_family(row)
+        if not code or code in tiles:
+            continue
+        cover = _cover(row)
+        tiles[code] = {
+            "code": code,
+            "label": _family_label(code),
+            "image_url": (
+                _image_url(row, color=cover[0], file_id=cover[1]) if cover else _image_url(row)
+            ),
+        }
+    known = [code for code in FAMILY_LABELS if code in tiles]
+    extra = sorted(code for code in tiles if code not in FAMILY_LABELS)
+    return [tiles[code] for code in [*known, *extra]]
+
+
 @router.get("/catalog")
 async def catalog(
     family: str | None = None,
@@ -113,27 +147,26 @@ async def catalog(
 ) -> dict[str, object]:
     base = (
         select(ShopProduct)
-        .where(ShopProduct.active.is_(True), ShopProduct.published.is_(True))
+        .where(*_showcase_filter())
         .order_by(ShopProduct.family.asc(), ShopProduct.title.asc())
     )
     all_for_families = list((await session.scalars(base)).all())
-    families = sorted({catalog_family(row) for row in all_for_families if catalog_family(row)})
+    families = _family_tiles(all_for_families)
     if family:
         rows = list(
             (await session.scalars(base.where(_catalog_family_sql(family)))).all()
         )
-    else:
-        rows = all_for_families
-    return {
-        "families": families,
-        "items": [_catalog_row(row) for row in rows],
-    }
+        return {
+            "families": families,
+            "items": [_catalog_row(row) for row in rows],
+        }
+    return {"families": families, "items": []}
 
 
 @router.get("/products/{product_id}")
 async def product_detail(product_id: int, session: AsyncSession = Depends(get_db)) -> dict[str, object]:
     row = await session.get(ShopProduct, product_id)
-    if row is None or not row.active or not row.published:
+    if row is None or not on_showcase(row):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
     variants = row.variants if isinstance(row.variants, list) else []
     images = image_map(row)
@@ -193,6 +226,8 @@ async def create_order(
 
 
 def _media_path(product_id: int, file_id: str) -> Path:
+    if is_local_key(file_id):
+        return local_path(file_id)
     digest = hashlib.sha256(file_id.encode("utf-8")).hexdigest()[:16]
     directory = Path(get_settings().media_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -215,14 +250,20 @@ async def media(
     file_id = images.get(c) if c is not None else None
     if not file_id and row is not None and c in (None, ""):
         file_id = row.image_file_id
-    if row is None or not row.published or not file_id:
+    if row is None or not on_showcase(row) or not file_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not_found")
     path = await asyncio.to_thread(_media_path, product_id, file_id)
     if not await asyncio.to_thread(path.is_file):
+        if is_local_key(file_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="media_unavailable")
         try:
             file_path = await telegram.get_file_path(file_id)
             payload = await telegram.download_file(file_path)
         except TelegramSendError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="media_unavailable") from exc
         await asyncio.to_thread(path.write_bytes, payload)
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+    media_type = "image/jpeg"
+    if is_local_key(file_id) and await asyncio.to_thread(path.is_file):
+        payload = await asyncio.to_thread(path.read_bytes)
+        media_type = sniff_media_type(payload) or "image/jpeg"
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})

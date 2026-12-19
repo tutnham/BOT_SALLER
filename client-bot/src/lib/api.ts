@@ -1,4 +1,4 @@
-import type { Catalog, OrderResult, Product } from "./types"
+import type { Catalog, OrderResult, Product, StaffProduct } from "./types"
 import { initData } from "./telegram"
 
 const ERRORS: Record<string, string> = {
@@ -12,6 +12,13 @@ const ERRORS: Record<string, string> = {
   price_changed: "Цена изменилась. Откройте товар ещё раз",
   invalid_init_data: "Откройте витрину из Telegram",
   bad_idempotency_key: "Повторите оформление",
+  staff_only: "Недостаточно прав",
+  price_locked: "Цену карточки из прайса здесь не меняют",
+  bad_title: "Название от 2 до 80 символов",
+  bad_price: "Не разобрал цену",
+  bad_family: "Неизвестная категория",
+  bad_photo: "Нужно фото JPEG, PNG или WebP до 8 МБ",
+  rate_limited: "Слишком много запросов. Подождите",
 }
 
 export function errorText(error: unknown): string {
@@ -23,13 +30,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   const data = initData()
   if (data) headers.set("X-Telegram-Init-Data", data)
-  if (init?.body) headers.set("Content-Type", "application/json")
+  const body = init?.body
+  if (body && !(body instanceof Blob) && !(body instanceof ArrayBuffer) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json")
+  }
   const response = await fetch(path, { ...init, headers })
   if (!response.ok) {
     let detail = ""
     try {
-      const body = (await response.json()) as { detail?: unknown }
-      if (typeof body.detail === "string") detail = body.detail
+      const payload = (await response.json()) as { detail?: unknown }
+      if (typeof payload.detail === "string") detail = payload.detail
     } catch {
       detail = ""
     }
@@ -55,4 +65,39 @@ export function createOrder(body: {
   items: { product_id: number; sku_key: string; qty: number }[]
 }): Promise<OrderResult> {
   return request<OrderResult>("/api/orders", { method: "POST", body: JSON.stringify(body) })
+}
+
+export function loadStaffMe(): Promise<{ staff: boolean }> {
+  return request<{ staff: boolean }>("/api/staff/me")
+}
+
+export function loadStaffProducts(): Promise<{ items: StaffProduct[] }> {
+  return request<{ items: StaffProduct[] }>("/api/staff/products")
+}
+
+export function createStaffProduct(body: {
+  title: string
+  family: string
+  price: string
+}): Promise<StaffProduct> {
+  return request<StaffProduct>("/api/staff/products", { method: "POST", body: JSON.stringify(body) })
+}
+
+export function patchStaffProduct(
+  id: number,
+  body: { title?: string; family?: string; price?: string; hidden?: boolean },
+): Promise<StaffProduct> {
+  return request<StaffProduct>(`/api/staff/products/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  })
+}
+
+export function uploadStaffPhoto(id: number, file: Blob, color = ""): Promise<StaffProduct> {
+  const query = color ? `?color=${encodeURIComponent(color)}` : ""
+  return request<StaffProduct>(`/api/staff/products/${id}/photo${query}`, {
+    method: "POST",
+    body: file,
+    headers: { "Content-Type": file.type || "image/jpeg" },
+  })
 }

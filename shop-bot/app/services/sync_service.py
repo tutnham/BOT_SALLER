@@ -197,7 +197,7 @@ async def apply_draft(session: AsyncSession, drafts: list[ProductDraft]) -> None
         row.image_file_id = next(iter(row.color_images.values()), None)
         row.row_hash = digest
         row.active = True
-        row.published = bool(row.color_images)
+        row.published = bool(row.color_images) and not bool(row.staff_hidden)
         row.updated_at = now
     for row in rows:
         if str(row.product_key).startswith("manual:"):

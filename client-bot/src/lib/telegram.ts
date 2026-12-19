@@ -1,8 +1,16 @@
+type SafeArea = { top: number; bottom: number; left: number; right: number }
+
 type TelegramWebApp = {
   initData: string
+  platform?: string
+  viewportStableHeight?: number
+  safeAreaInset?: SafeArea
+  contentSafeAreaInset?: SafeArea
   ready: () => void
   expand: () => void
   close: () => void
+  onEvent?: (event: string, handler: () => void) => void
+  offEvent?: (event: string, handler: () => void) => void
 }
 
 declare global {
@@ -23,4 +31,8 @@ export function bootTelegram(): void {
 
 export function closeBot(): void {
   window.Telegram?.WebApp?.close()
+}
+
+export function telegramApp(): TelegramWebApp | undefined {
+  return window.Telegram?.WebApp
 }

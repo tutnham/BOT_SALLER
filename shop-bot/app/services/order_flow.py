@@ -210,7 +210,7 @@ async def place_order(
     products = {
         int(row.id): (
             bool(row.active),
-            bool(row.published),
+            bool(row.published) and not bool(row.staff_hidden),
             row.title,
             list(row.variants) if isinstance(row.variants, list) else [],
         )

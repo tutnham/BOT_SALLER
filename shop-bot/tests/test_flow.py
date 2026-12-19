@@ -180,13 +180,15 @@ def test_webhook_secret_and_start(client) -> None:
 
 def test_catalog_and_idempotent_order(client) -> None:
     test_client, fake = client
-    catalog = test_client.get("/api/catalog").json()
+    home = test_client.get("/api/catalog").json()
+    family_codes = [row["code"] for row in home["families"]]
+    assert "Чехол" in family_codes
+    assert "other" not in family_codes
+    catalog = test_client.get("/api/catalog", params={"family": "iphone"}).json()
     item = catalog["items"][0]
     assert item["title"] == "iPhone 16 Pro"
     assert item["price_min"] == "100000.00"
-    assert "Чехол" in catalog["families"]
-    assert "other" not in catalog["families"]
-    manual = next(row for row in catalog["items"] if row["title"] == "Чехол")
+    manual = test_client.get("/api/catalog", params={"family": "Чехол"}).json()["items"][0]
     assert manual["family"] == "Чехол"
     body = {
         "idempotency_key": "order-key-1",
@@ -643,7 +645,7 @@ def test_order_total_matches_showcase_not_a_later_draft(client, tmp_path: Path) 
         await engine.dispose()
 
     asyncio.run(bump())
-    catalog = test_client.get("/api/catalog").json()
+    catalog = test_client.get("/api/catalog", params={"family": "iphone"}).json()
     item = catalog["items"][0]
     detail = test_client.get(f"/api/products/{item['id']}").json()
     variant = next(row for row in detail["variants"] if row["sku_key"] == "sku-black")
@@ -667,7 +669,7 @@ def test_order_total_matches_showcase_not_a_later_draft(client, tmp_path: Path) 
 
 def test_foreign_idempotency_key_does_not_return_other_order(client) -> None:
     test_client, fake = client
-    item = test_client.get("/api/catalog").json()["items"][0]
+    item = test_client.get("/api/catalog", params={"family": "iphone"}).json()["items"][0]
     body = {
         "idempotency_key": "shared-key-1",
         "name": "Анна",
@@ -794,7 +796,7 @@ def test_background_delivery_exception_alerts_owners(tmp_path: Path) -> None:
 
 def test_order_rate_limit(client) -> None:
     test_client, _fake = client
-    item = test_client.get("/api/catalog").json()["items"][0]
+    item = test_client.get("/api/catalog", params={"family": "iphone"}).json()["items"][0]
     headers = {"X-Telegram-Init-Data": _sign(77, "limit")}
     last = None
     for index in range(11):
